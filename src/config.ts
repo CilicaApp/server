@@ -55,6 +55,7 @@ const EnvSchema = z.object({
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
 
+  CILICA_WEBHOOKS_ALLOW_PRIVATE: z.stringbool().default(false),
   CILICA_MIGRATE_ON_START: z.stringbool().default(true),
   CILICA_TRUSTED_PROXIES: z.stringbool().default(false),
   CILICA_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),

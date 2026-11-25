@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
 import type { Database } from "../db/database.ts";
 import {
   entitlement,
@@ -62,6 +62,25 @@ export class Entitlements {
         : undefined,
     );
 
+    return this.resolve(subjects);
+  }
+
+  /** The effective entitlements for an organisation, from its own grants only. */
+  async forOrganization(
+    organizationId: string,
+  ): Promise<EffectiveEntitlements> {
+    return this.resolve(
+      and(
+        eq(entitlement.subjectType, "organization"),
+        eq(entitlement.subjectId, organizationId),
+      ),
+    );
+  }
+
+  /** Merges the grants matching `subjects` into what they can use. */
+  private async resolve(
+    subjects: SQL | undefined,
+  ): Promise<EffectiveEntitlements> {
     // Every entitlement with its (non-archived) plan
     const granted: Granted[] = await this.db.reader
       .select({ entitlement, plan })

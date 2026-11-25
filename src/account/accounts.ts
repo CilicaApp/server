@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, count, desc, eq, ilike, isNull, lt, or } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import { type AdminRole, asProvisioning, type Auth } from "../auth/auth.ts";
 import type { Database } from "../db/database.ts";
-import { user } from "../db/schema/index.ts";
+import { device, session, user } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 
 /** What's needed to create an account on someone's behalf. */
@@ -138,5 +138,106 @@ export class Accounts {
   private async endSessions(userId: string): Promise<void> {
     const ctx = await this.auth.$context;
     await ctx.internalAdapter.deleteUserSessions(userId);
+  }
+
+  // ---------- Reading ---------- //
+
+  /** Accounts matching an email or name fragment, newest first, cursor-paginated by id. */
+  async list(query: {
+    search?: string;
+    role?: string;
+    suspended?: boolean;
+    before?: string;
+    limit?: number;
+  }) {
+    // Build the filters from whichever fields were given
+    const filters = [];
+    if (query.search) {
+      const pattern = `%${query.search.replace(/[%_\\]/g, (char) => `\\${char}`)}%`;
+      filters.push(or(ilike(user.email, pattern), ilike(user.name, pattern)));
+    }
+    if (query.role) filters.push(eq(user.role, query.role));
+    if (query.suspended !== undefined)
+      filters.push(eq(user.banned, query.suspended));
+    if (query.before) filters.push(lt(user.id, query.before));
+
+    const limit = Math.min(query.limit ?? 50, 200);
+    const rows = await this.db.reader
+      .select({
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        emailVerified: user.emailVerified,
+        suspended: user.banned,
+        twoFactorEnabled: user.twoFactorEnabled,
+        createdAt: user.createdAt,
+      })
+      .from(user)
+      .where(and(...filters))
+      .orderBy(desc(user.id))
+      .limit(limit + 1);
+    return {
+      accounts: rows.slice(0, limit),
+      next: rows.length > limit ? rows[limit - 1]!.id : null,
+    };
+  }
+
+  /** One account with its device and session counts. Never content: the server has none. */
+  async detail(userId: string) {
+    const [row] = await this.db.reader
+      .select()
+      .from(user)
+      .where(eq(user.id, userId));
+    if (!row) throw HttpError.notFound("There's no account with that id.");
+    const [devices] = await this.db.reader
+      .select({ count: count() })
+      .from(device)
+      .where(and(eq(device.userId, userId), isNull(device.revokedAt)));
+    const [sessions] = await this.db.reader
+      .select({ count: count() })
+      .from(session)
+      .where(eq(session.userId, userId));
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      role: row.role ?? "user",
+      emailVerified: row.emailVerified,
+      twoFactorEnabled: row.twoFactorEnabled ?? false,
+      suspended: row.banned ?? false,
+      suspendedReason: row.banReason,
+      createdAt: row.createdAt,
+      devices: devices?.count ?? 0,
+      sessions: sessions?.count ?? 0,
+    };
+  }
+
+  /** Changes an account's name or server role. Role changes end the person's sessions. */
+  async update(
+    userId: string,
+    input: { name?: string; role?: AdminRole | "user" },
+    actor: Actor,
+  ): Promise<void> {
+    const before = await this.detail(userId);
+    await this.db.primary.transaction(async (tx) => {
+      await tx
+        .update(user)
+        .set({ name: input.name, role: input.role })
+        .where(eq(user.id, userId));
+      await this.audit.record(
+        actor,
+        {
+          action: "account.update",
+          targetType: "user",
+          targetId: userId,
+          before: { name: before.name, role: before.role },
+          after: input,
+        },
+        tx,
+      );
+    });
+    if (input.role && input.role !== before.role)
+      await this.endSessions(userId);
   }
 }

@@ -354,14 +354,12 @@ describe("plans", () => {
       .insert(plan)
       .values({ id: "test-local", name: "Local", features: {} })
       .onConflictDoNothing();
-    await services.db.primary
-      .insert(entitlement)
-      .values({
-        subjectType: "user",
-        subjectId: nosync.userId,
-        planId: "test-local",
-        source: "test",
-      });
+    await services.db.primary.insert(entitlement).values({
+      subjectType: "user",
+      subjectId: nosync.userId,
+      planId: "test-local",
+      source: "test",
+    });
     const id = Bun.randomUUIDv7();
     const push = await call(
       "/push",
@@ -403,14 +401,12 @@ describe("plans", () => {
         quotas: { storageBytes: 1000 },
       })
       .onConflictDoNothing();
-    await services.db.primary
-      .insert(entitlement)
-      .values({
-        subjectType: "user",
-        subjectId: tight.userId,
-        planId: "test-tiny",
-        source: "test",
-      });
+    await services.db.primary.insert(entitlement).values({
+      subjectType: "user",
+      subjectId: tight.userId,
+      planId: "test-tiny",
+      source: "test",
+    });
     const ticket = await call(
       "/blobs",
       BlobUploadSchema,

@@ -277,17 +277,15 @@ export class Sync {
           seq: firstSeq + index,
           envelope,
         }));
-        await tx
-          .insert(syncDocUpdate)
-          .values(
-            updates.map((update) => ({
-              spaceId,
-              docId: doc.docId,
-              seq: update.seq,
-              envelope: update.envelope,
-              authorDevice: actor.deviceId,
-            })),
-          );
+        await tx.insert(syncDocUpdate).values(
+          updates.map((update) => ({
+            spaceId,
+            docId: doc.docId,
+            seq: update.seq,
+            envelope: update.envelope,
+            authorDevice: actor.deviceId,
+          })),
+        );
         docResults.push({ docId: doc.docId, firstSeq, lastSeq: head.seq });
         appended.push({ docId: doc.docId, updates });
         addedBytes += bytes;

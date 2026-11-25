@@ -1,4 +1,9 @@
 import { Accounts } from "./account/accounts.ts";
+import { Organizations } from "./account/organizations.ts";
+import { AccountPurge } from "./account/purge.ts";
+import { ApiKeys } from "./manage/api-keys.ts";
+import { PlanAdmin } from "./plans/plan-admin.ts";
+import { Webhooks } from "./webhooks/webhooks.ts";
 import { AuditLog } from "./audit/audit-log.ts";
 import { type Auth, createAuth } from "./auth/auth.ts";
 import { Capabilities } from "./capabilities/capabilities.ts";
@@ -39,6 +44,11 @@ export interface ServiceParts {
   sync: Sync;
   hub: Hub;
   realtime: Realtime;
+  apiKeys: ApiKeys;
+  webhooks: Webhooks;
+  planAdmin: PlanAdmin;
+  organizations: Organizations;
+  purge: AccountPurge;
 }
 
 /**
@@ -66,6 +76,11 @@ export class Services implements ServiceParts {
   declare readonly sync: Sync;
   declare readonly hub: Hub;
   declare readonly realtime: Realtime;
+  declare readonly apiKeys: ApiKeys;
+  declare readonly webhooks: Webhooks;
+  declare readonly planAdmin: PlanAdmin;
+  declare readonly organizations: Organizations;
+  declare readonly purge: AccountPurge;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -121,7 +136,32 @@ export class Services implements ServiceParts {
       config.masterKey,
     );
 
+    // Administration: management API keys, webhooks, plans, organisations, account deletion
+    const apiKeys = new ApiKeys(db, box, audit);
+    const webhooks = new Webhooks(
+      db,
+      box,
+      queue,
+      audit,
+      logger.child({ component: "webhooks" }),
+      config.env.CILICA_WEBHOOKS_ALLOW_PRIVATE,
+    );
+    const planAdmin = new PlanAdmin(db, audit);
+    const organizations = new Organizations(db, entitlements, audit);
+    const purge = new AccountPurge(db, auth, blobStore, queue, audit);
+
+    // Entitlement changes reach the affected devices at once, and subscribed services
+    planAdmin.onChange(async (userIds, change) => {
+      for (const userId of userIds) await realtime.entitlementsChanged(userId);
+      await webhooks.emit("entitlement.changed", change);
+    });
+
     return new Services({
+      apiKeys,
+      webhooks,
+      planAdmin,
+      organizations,
+      purge,
       config,
       logger,
       db,

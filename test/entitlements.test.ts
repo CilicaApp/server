@@ -75,29 +75,25 @@ describe("Entitlements", () => {
 
   test("past its end date a plan is in grace, then lapses back to the default", async () => {
     const graceUser = await person();
-    await db
-      .insert(entitlement)
-      .values({
-        subjectType: "user",
-        subjectId: graceUser.id,
-        planId: "test-paid",
-        source: "test",
-        validUntil: new Date(Date.now() - DAY),
-      });
+    await db.insert(entitlement).values({
+      subjectType: "user",
+      subjectId: graceUser.id,
+      planId: "test-paid",
+      source: "test",
+      validUntil: new Date(Date.now() - DAY),
+    });
     const inGrace = await services.entitlements.forUser(graceUser.id);
     expect(inGrace.state).toBe("grace");
     expect(inGrace.plan.id).toBe("test-paid");
 
     const lapsedUser = await person();
-    await db
-      .insert(entitlement)
-      .values({
-        subjectType: "user",
-        subjectId: lapsedUser.id,
-        planId: "test-paid",
-        source: "test",
-        validUntil: new Date(Date.now() - 30 * DAY),
-      });
+    await db.insert(entitlement).values({
+      subjectType: "user",
+      subjectId: lapsedUser.id,
+      planId: "test-paid",
+      source: "test",
+      validUntil: new Date(Date.now() - 30 * DAY),
+    });
     const lapsed = await services.entitlements.forUser(lapsedUser.id);
     expect(lapsed.state).toBe("lapsed");
     expect(lapsed.plan.id).toBe("standard");
@@ -106,31 +102,25 @@ describe("Entitlements", () => {
   test("organisation plans cover their members", async () => {
     const user = await person();
     const orgId = Bun.randomUUIDv7();
-    await db
-      .insert(organization)
-      .values({
-        id: orgId,
-        name: "Team",
-        slug: `team-${orgId}`,
-        createdAt: new Date(),
-      });
-    await db
-      .insert(member)
-      .values({
-        id: Bun.randomUUIDv7(),
-        organizationId: orgId,
-        userId: user.id,
-        role: "member",
-        createdAt: new Date(),
-      });
-    await db
-      .insert(entitlement)
-      .values({
-        subjectType: "organization",
-        subjectId: orgId,
-        planId: "test-paid",
-        source: "test",
-      });
+    await db.insert(organization).values({
+      id: orgId,
+      name: "Team",
+      slug: `team-${orgId}`,
+      createdAt: new Date(),
+    });
+    await db.insert(member).values({
+      id: Bun.randomUUIDv7(),
+      organizationId: orgId,
+      userId: user.id,
+      role: "member",
+      createdAt: new Date(),
+    });
+    await db.insert(entitlement).values({
+      subjectType: "organization",
+      subjectId: orgId,
+      planId: "test-paid",
+      source: "test",
+    });
     expect((await services.entitlements.forUser(user.id)).plan.id).toBe(
       "test-paid",
     );

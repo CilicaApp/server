@@ -56,6 +56,10 @@ async function serve(config: Config): Promise<void> {
   if (config.has("worker")) {
     services.outbox.registerWorker(services.mailer);
     await new Housekeeping(services).register();
+    services.webhooks.registerWorker();
+    services.purge.registerWorker((userId) =>
+      services.webhooks.emit("account.deleted", { accountId: userId }),
+    );
     services.queue.start();
     stoppers.push(() => services.queue.stop());
   }

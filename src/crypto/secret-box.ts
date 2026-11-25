@@ -155,7 +155,7 @@ export function randomToken(bytes = 32): string {
 }
 
 /** SHA-256 hex digest, used to store tokens and API keys without keeping them. */
-export function sha256Hex(value: string | Uint8Array<ArrayBuffer>): string {
+export function sha256Hex(value: string | Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 

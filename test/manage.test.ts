@@ -1,0 +1,339 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SYSTEM } from "../src/audit/audit-log.ts";
+import { hmacHex, sha256Hex } from "../src/crypto/secret-box.ts";
+import { body, createTestServer, uniqueEmail } from "./harness.ts";
+
+const server = await createTestServer({
+  CILICA_WEBHOOKS_ALLOW_PRIVATE: "true",
+});
+const { services, request } = server;
+afterAll(() => services.close());
+
+let serviceAccountId: string;
+let key: string;
+
+/** Calls the management API with a key. */
+function manage(
+  path: string,
+  init: RequestInit & { json?: unknown } = {},
+  apiKey = key,
+) {
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${apiKey}`);
+  return request(`/api/manage/v1${path}`, { ...init, headers });
+}
+
+beforeAll(async () => {
+  serviceAccountId = (
+    await services.apiKeys.createServiceAccount({ name: "Billing" }, SYSTEM)
+  ).id;
+  key = (
+    await services.apiKeys.createKey(
+      serviceAccountId,
+      {
+        scopes: [
+          "accounts:read",
+          "accounts:write",
+          "plans:read",
+          "entitlements:read",
+          "entitlements:write",
+        ],
+      },
+      SYSTEM,
+    )
+  ).key;
+});
+
+describe("API keys", () => {
+  test("a bad or missing key is refused the same way", async () => {
+    expect((await manage("/accounts", {}, "cilica_nope.nope")).status).toBe(
+      401,
+    );
+    expect((await request("/api/manage/v1/accounts")).status).toBe(401);
+  });
+
+  test("scopes limit what a key can do", async () => {
+    expect((await manage("/accounts")).status).toBe(200);
+    const denied = await manage("/webhooks");
+    expect(denied.status).toBe(403);
+    expect((await body(denied)).error.message).toContain("webhooks:manage");
+  });
+
+  test("revoked keys stop working", async () => {
+    const extra = await services.apiKeys.createKey(
+      serviceAccountId,
+      { scopes: ["accounts:read"] },
+      SYSTEM,
+    );
+    expect((await manage("/accounts", {}, extra.key)).status).toBe(200);
+    await services.apiKeys.revokeKey(extra.id, SYSTEM);
+    expect((await manage("/accounts", {}, extra.key)).status).toBe(401);
+  });
+
+  test("keys limited to an address range refuse other addresses", async () => {
+    const limited = await services.apiKeys.createKey(
+      serviceAccountId,
+      { scopes: ["accounts:read"], allowedIps: ["203.0.113.0/24"] },
+      SYSTEM,
+    );
+    expect((await manage("/accounts", {}, limited.key)).status).toBe(401);
+  });
+
+  test("keys that require signatures refuse unsigned and wrongly signed requests", async () => {
+    const signed = await services.apiKeys.createKey(
+      serviceAccountId,
+      { scopes: ["accounts:read"], requireSignature: true },
+      SYSTEM,
+    );
+    expect((await manage("/accounts", {}, signed.key)).status).toBe(401);
+
+    const timestamp = String(Date.now());
+    const sign = (secret: string) =>
+      hmacHex(
+        secret,
+        `${timestamp}\nGET\n/api/manage/v1/accounts\n${sha256Hex(new Uint8Array())}`,
+      );
+    const good = await manage(
+      "/accounts",
+      {
+        headers: {
+          "x-cilica-timestamp": timestamp,
+          "x-cilica-signature": sign(signed.signingSecret!),
+        },
+      },
+      signed.key,
+    );
+    expect(good.status).toBe(200);
+    const bad = await manage(
+      "/accounts",
+      {
+        headers: {
+          "x-cilica-timestamp": timestamp,
+          "x-cilica-signature": sign("wrong"),
+        },
+      },
+      signed.key,
+    );
+    expect(bad.status).toBe(401);
+  });
+});
+
+describe("operations", () => {
+  test("a billing service creates an account and grants it a plan, which the person sees", async () => {
+    const email = uniqueEmail("buyer");
+    const created = await manage("/accounts", {
+      method: "POST",
+      json: { email, name: "Buyer", sendSignInLink: false },
+    });
+    expect(created.status).toBe(201);
+    const { id } = await body(created);
+
+    await services.db.primary.execute(
+      `INSERT INTO plan (id, name, features) VALUES ('test-cloud', 'Cloud', '{"sync": true}') ON CONFLICT DO NOTHING`,
+    );
+    const validUntil = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const granted = await manage("/entitlements", {
+      method: "PUT",
+      json: {
+        subjectType: "user",
+        subjectId: id,
+        planId: "test-cloud",
+        validUntil,
+        externalRef: "sub_123",
+      },
+    });
+    expect(granted.status).toBe(200);
+
+    const account = await body(await manage(`/accounts/${id}`));
+    expect(account.entitlements.plan.id).toBe("test-cloud");
+    expect(account.email).toBe(email);
+  });
+
+  test("an Idempotency-Key replays the first response instead of acting twice", async () => {
+    const email = uniqueEmail("idem");
+    const send = () =>
+      manage("/accounts", {
+        method: "POST",
+        headers: { "idempotency-key": `create-${email}` },
+        json: { email, name: "Once", sendSignInLink: false },
+      });
+    const first = await body(await send());
+    const second = await send();
+    expect(second.status).toBe(201);
+    expect((await body(second)).id).toBe(first.id);
+
+    // The same key for a different request is refused
+    const mismatch = await manage("/accounts", {
+      method: "POST",
+      headers: { "idempotency-key": `create-${email}` },
+      json: { email: uniqueEmail(), name: "Other", sendSignInLink: false },
+    });
+    expect(mismatch.status).toBe(409);
+  });
+
+  test("destructive operations need an Idempotency-Key through the API", async () => {
+    const deleteKey = await services.apiKeys.createKey(
+      serviceAccountId,
+      { scopes: ["accounts:write"] },
+      SYSTEM,
+    );
+    const target = await services.accounts.provision(
+      { email: uniqueEmail(), name: "Gone", sendSignInLink: false },
+      SYSTEM,
+    );
+    expect(
+      (
+        await manage(
+          `/accounts/${target.id}`,
+          { method: "DELETE" },
+          deleteKey.key,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await manage(
+          `/accounts/${target.id}`,
+          {
+            method: "DELETE",
+            headers: { "idempotency-key": `delete-${target.id}` },
+          },
+          deleteKey.key,
+        )
+      ).status,
+    ).toBe(202);
+  });
+
+  test("the OpenAPI document lists every operation with its scope", async () => {
+    const document = await body(await request("/api/manage/v1/openapi.json"));
+    expect(document.openapi).toBe("3.1.0");
+    expect(document.paths["/accounts"].post.operationId).toBe(
+      "accounts.create",
+    );
+    expect(document.paths["/accounts/{id}"].delete["x-cilica-scope"]).toBe(
+      "accounts:write",
+    );
+  });
+});
+
+describe("admin dashboard door", () => {
+  /** Signs in as a provisioned account and returns its session cookie. */
+  async function signIn(role: "owner" | "support" | "user") {
+    const email = uniqueEmail(role);
+    await services.accounts.provision(
+      { email, name: role, password: "correct horse battery", role },
+      SYSTEM,
+    );
+    const response = await request("/api/auth/sign-in/email", {
+      method: "POST",
+      json: { email, password: "correct horse battery" },
+    });
+    return {
+      email,
+      cookie: response.headers
+        .getSetCookie()
+        .map((value) => value.split(";")[0])
+        .join("; "),
+    };
+  }
+
+  test("non-admins and admins without a strong sign-in are refused", async () => {
+    const person = await signIn("user");
+    expect(
+      (
+        await request("/api/admin/accounts", {
+          headers: { cookie: person.cookie },
+        })
+      ).status,
+    ).toBe(403);
+
+    const owner = await signIn("owner");
+    const weak = await request("/api/admin/accounts", {
+      headers: { cookie: owner.cookie },
+    });
+    expect((await body(weak)).error.code).toBe("strong_sign_in_required");
+  });
+
+  test("roles limit what an admin can do", async () => {
+    const support = await signIn("support");
+    await services.db.primary.execute(
+      `UPDATE "user" SET two_factor_enabled = true WHERE email = '${support.email}'`,
+    );
+    expect(
+      (
+        await request("/api/admin/accounts", {
+          headers: { cookie: support.cookie },
+        })
+      ).status,
+    ).toBe(200);
+    const write = await request("/api/admin/plans", {
+      method: "POST",
+      headers: { cookie: support.cookie },
+      json: { id: "nope", name: "Nope" },
+    });
+    expect(write.status).toBe(403);
+  });
+
+  test("destructive actions need a fresh sign-in", async () => {
+    const owner = await signIn("owner");
+    await services.db.primary.execute(
+      `UPDATE "user" SET two_factor_enabled = true WHERE email = '${owner.email}'`,
+    );
+    const target = await services.accounts.provision(
+      { email: uniqueEmail(), name: "Target", sendSignInLink: false },
+      SYSTEM,
+    );
+
+    // Age the sign-in past the step-up window
+    await services.db.primary.execute(
+      `UPDATE session SET created_at = created_at - interval '10 minutes' WHERE user_id = (SELECT id FROM "user" WHERE email = '${owner.email}')`,
+    );
+    const stale = await request(`/api/admin/accounts/${target.id}`, {
+      method: "DELETE",
+      headers: { cookie: owner.cookie },
+    });
+    expect((await body(stale)).error.code).toBe("step_up_required");
+  });
+});
+
+describe("webhooks", () => {
+  test("deliveries are signed in the Standard Webhooks format", async () => {
+    // A local receiver standing in for a billing service
+    const received: Array<{ headers: Headers; body: string }> = [];
+    const receiver = Bun.serve({
+      port: 0,
+      fetch: async (req) => (
+        received.push({ headers: req.headers, body: await req.text() }),
+        new Response("ok")
+      ),
+    });
+
+    const { id, secret } = await services.webhooks.create(
+      {
+        url: `http://localhost:${receiver.port}/hook`,
+        events: ["account.created"],
+      },
+      SYSTEM,
+    );
+    services.webhooks.registerWorker();
+    services.queue.start();
+    await services.webhooks.emit("account.created", { accountId: "a1" });
+    for (let tries = 0; tries < 100 && received.length === 0; tries++)
+      await Bun.sleep(50);
+    await services.queue.stop();
+    receiver.stop(true);
+
+    // Verify the signature as a receiver would
+    const delivery = received[0]!;
+    const signed = `${delivery.headers.get("webhook-id")}.${delivery.headers.get("webhook-timestamp")}.${delivery.body}`;
+    const expected = new Bun.CryptoHasher(
+      "sha256",
+      Buffer.from(secret.slice(6), "base64url"),
+    )
+      .update(signed)
+      .digest("base64");
+    expect(delivery.headers.get("webhook-signature")).toBe(`v1,${expected}`);
+    expect(JSON.parse(delivery.body).data.accountId).toBe("a1");
+    await services.webhooks.remove(id, SYSTEM);
+  }, 15_000);
+});

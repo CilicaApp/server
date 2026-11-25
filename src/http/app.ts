@@ -4,6 +4,8 @@ import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
 import { keyRoutes } from "../keys/routes.ts";
+import { ManagementRouter } from "../manage/router.ts";
+import { OPERATIONS } from "../manage/operations/index.ts";
 import { realtimeRoutes } from "../realtime/routes.ts";
 import { DiskBlobStore } from "../storage/blob-store.ts";
 import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
@@ -131,6 +133,11 @@ export class HttpApp {
     }
     app.route("/api/v1/sync", syncRoutes(services));
     app.route("/api/v1/realtime", realtimeRoutes(services));
+
+    // Administration: the management API for services, and the same operations for the dashboard
+    const management = new ManagementRouter(services, OPERATIONS);
+    app.route("/api/manage/v1", management.apiKeyRoutes());
+    app.route("/api/admin", management.adminRoutes());
 
     // Account pages people see in a browser: sign in, device approval, password reset, welcome
     this.pages = new WebPages({ development: config.isDevelopment });
