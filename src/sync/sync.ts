@@ -1,0 +1,764 @@
+import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
+import { checkEnvelope, KIND } from "../crypto/envelope.ts";
+import { ROLE } from "../crypto/signatures.ts";
+import type { Database } from "../db/database.ts";
+import {
+  space,
+  spaceGrant,
+  spaceSync,
+  syncBlob,
+  syncDoc,
+  syncDocUpdate,
+  syncRecord,
+} from "../db/schema/index.ts";
+import { HttpError } from "../http/errors.ts";
+import type { Entitlements } from "../plans/entitlements.ts";
+import type { BlobStore, BlobTicket } from "../storage/blob-store.ts";
+
+// ---------- Limits ---------- //
+
+/** Largest single record envelope. Records are small structured data. */
+const MAX_RECORD_BYTES = 256 * 1024;
+
+/** Largest single document update. Typing produces tiny updates; pastes and imports can be big. */
+const MAX_UPDATE_BYTES = 1024 * 1024;
+
+/** Largest number of writes in one push. */
+const MAX_PUSH_ITEMS = 500;
+
+/** Snapshots larger than this go to blob storage instead of the database row. */
+const INLINE_SNAPSHOT_BYTES = 256 * 1024;
+
+/** Largest snapshot accepted. */
+const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+
+/** Largest blob accepted (matches the capabilities document). */
+const MAX_BLOB_BYTES = 512 * 1024 * 1024;
+
+/** Most updates returned by one document read. */
+const DOC_PAGE = 1000;
+
+// ---------- Types ---------- //
+
+/** Who is asking: the account and the registered device the request came from. */
+export interface SyncActor {
+  userId: string;
+  deviceId: string;
+}
+
+/** One record write in a push. */
+export interface RecordWriteInput {
+  id: string;
+  baseChange: number;
+  envelope: Uint8Array;
+  tombstone: boolean;
+}
+
+/** Outcome of one record write: accepted at a change, or refused with the current version. */
+export type RecordWriteResult =
+  | { id: string; change: number }
+  | {
+      id: string;
+      current: { change: number; envelope: Uint8Array; tombstone: boolean };
+    };
+
+/** Updates appended to one document. */
+export interface DocAppendInput {
+  docId: string;
+  envelopes: Uint8Array[];
+}
+
+/** Sequence numbers given to an append. */
+export interface DocAppendResult {
+  docId: string;
+  firstSeq: number;
+  lastSeq: number;
+}
+
+/** Called after a push commits, so realtime can tell other devices. */
+export type SyncListener = (event: {
+  spaceId: string;
+  change: number;
+  docs: Array<{
+    docId: string;
+    updates: Array<{ seq: number; envelope: Uint8Array }>;
+  }>;
+}) => void;
+
+/** A space as the sync layer needs it. */
+interface SpaceAccess {
+  spaceId: string;
+  ownerId: string;
+  epoch: number;
+  role: number;
+}
+
+// ---------- Sync ---------- //
+
+/**
+ * Stores and serves encrypted sync data (plan §8): records with compare-and-set writes,
+ * append-only document logs with snapshots, and blobs. The server never opens any of it.
+ *
+ * Every request is checked against the space's membership and role, and every envelope's header
+ * must match the space, item and device it arrives with. Writing needs the space owner's plan to
+ * include sync; reading never does, so a lapsed account can still download its data.
+ */
+export class Sync {
+  private readonly listeners: SyncListener[] = [];
+
+  constructor(
+    private readonly db: Database,
+    private readonly entitlements: Entitlements,
+    private readonly blobs: BlobStore,
+  ) {}
+
+  /** Registers a listener for committed pushes. */
+  onPush(listener: SyncListener): void {
+    this.listeners.push(listener);
+  }
+
+  // ---------- Push ---------- //
+
+  /**
+   * Writes records and appends document updates in one transaction. Each item gets its own change
+   * number from the space's counter, so a device's cursor never skips anything.
+   */
+  async push(
+    actor: SyncActor,
+    spaceId: string,
+    records: RecordWriteInput[],
+    docs: DocAppendInput[],
+  ) {
+    // Check the request before touching the database
+    if (records.length + docs.length === 0)
+      throw HttpError.badRequest("Nothing to push.");
+    if (records.length + docs.length > MAX_PUSH_ITEMS)
+      throw HttpError.badRequest(
+        `Push at most ${MAX_PUSH_ITEMS} items at a time.`,
+      );
+    const access = await this.access(actor.userId, spaceId, ROLE.editor);
+    await this.assertCanWrite(access);
+    for (const record of records) {
+      if (record.envelope.byteLength > MAX_RECORD_BYTES)
+        throw HttpError.badRequest("A record is too large.");
+      this.assertEnvelope(
+        record.envelope,
+        KIND.record,
+        access,
+        record.id,
+        actor.deviceId,
+      );
+    }
+    for (const doc of docs) {
+      if (doc.envelopes.length === 0)
+        throw HttpError.badRequest("An append has no updates.");
+      for (const envelope of doc.envelopes) {
+        if (envelope.byteLength > MAX_UPDATE_BYTES)
+          throw HttpError.badRequest("A note update is too large.");
+        this.assertEnvelope(
+          envelope,
+          KIND.docUpdate,
+          access,
+          doc.docId,
+          actor.deviceId,
+        );
+      }
+    }
+
+    const result = await this.db.primary.transaction(async (tx) => {
+      // Reserve change numbers for every item; this row lock orders pushes to the space
+      const items = records.length + docs.length;
+      const [counter] = await tx
+        .insert(spaceSync)
+        .values({ spaceId, change: items })
+        .onConflictDoUpdate({
+          target: spaceSync.spaceId,
+          set: { change: sql`${spaceSync.change} + ${items}` },
+        })
+        .returning({ change: spaceSync.change });
+      let next = counter!.change - items + 1;
+      let addedBytes = 0;
+
+      // Records: compare-and-set against the version the device last saw
+      const recordResults: RecordWriteResult[] = [];
+      for (const record of records) {
+        const [existing] = await tx
+          .select({
+            change: syncRecord.change,
+            envelope: syncRecord.envelope,
+            tombstone: syncRecord.tombstone,
+          })
+          .from(syncRecord)
+          .where(
+            and(eq(syncRecord.spaceId, spaceId), eq(syncRecord.id, record.id)),
+          )
+          .for("update");
+        if ((existing?.change ?? 0) !== record.baseChange) {
+          // Change 0 with no envelope means the record doesn't exist on the server
+          recordResults.push({
+            id: record.id,
+            current: existing ?? {
+              change: 0,
+              envelope: new Uint8Array(),
+              tombstone: true,
+            },
+          });
+          next++;
+          continue;
+        }
+        const change = next++;
+        const values = {
+          spaceId,
+          id: record.id,
+          change,
+          envelope: record.envelope,
+          tombstone: record.tombstone,
+          authorDevice: actor.deviceId,
+          updatedAt: new Date(),
+        };
+        await tx
+          .insert(syncRecord)
+          .values(values)
+          .onConflictDoUpdate({
+            target: [syncRecord.spaceId, syncRecord.id],
+            set: values,
+          });
+        addedBytes +=
+          record.envelope.byteLength - (existing?.envelope.byteLength ?? 0);
+        recordResults.push({ id: record.id, change });
+      }
+
+      // Documents: append updates under the next sequence numbers
+      const docResults: DocAppendResult[] = [];
+      const appended: Array<{
+        docId: string;
+        updates: Array<{ seq: number; envelope: Uint8Array }>;
+      }> = [];
+      for (const doc of docs) {
+        const change = next++;
+        const bytes = doc.envelopes.reduce(
+          (sum, envelope) => sum + envelope.byteLength,
+          0,
+        );
+
+        // Create the document on first write, refusing an id that belongs to another space
+        const [head] = await tx
+          .insert(syncDoc)
+          .values({
+            id: doc.docId,
+            spaceId,
+            seq: doc.envelopes.length,
+            change,
+            logBytes: bytes,
+          })
+          .onConflictDoUpdate({
+            target: syncDoc.id,
+            set: {
+              seq: sql`${syncDoc.seq} + ${doc.envelopes.length}`,
+              change,
+              logBytes: sql`${syncDoc.logBytes} + ${bytes}`,
+              updatedAt: new Date(),
+            },
+            where: and(
+              eq(syncDoc.spaceId, spaceId),
+              eq(syncDoc.deleted, false),
+            ),
+          })
+          .returning({ seq: syncDoc.seq });
+        if (!head)
+          throw HttpError.conflict(
+            "This note belongs to another space or was deleted. Sync and try again.",
+            "doc_moved",
+          );
+
+        // Insert the updates with their sequence numbers
+        const firstSeq = head.seq - doc.envelopes.length + 1;
+        const updates = doc.envelopes.map((envelope, index) => ({
+          seq: firstSeq + index,
+          envelope,
+        }));
+        await tx
+          .insert(syncDocUpdate)
+          .values(
+            updates.map((update) => ({
+              spaceId,
+              docId: doc.docId,
+              seq: update.seq,
+              envelope: update.envelope,
+              authorDevice: actor.deviceId,
+            })),
+          );
+        docResults.push({ docId: doc.docId, firstSeq, lastSeq: head.seq });
+        appended.push({ docId: doc.docId, updates });
+        addedBytes += bytes;
+      }
+
+      // Storage accounting
+      if (addedBytes !== 0)
+        await tx
+          .update(spaceSync)
+          .set({ bytes: sql`${spaceSync.bytes} + ${addedBytes}` })
+          .where(eq(spaceSync.spaceId, spaceId));
+      return {
+        records: recordResults,
+        docs: docResults,
+        change: counter!.change,
+        appended,
+      };
+    });
+
+    // Tell realtime after the commit
+    for (const listener of this.listeners)
+      listener({ spaceId, change: result.change, docs: result.appended });
+    return {
+      records: result.records,
+      docs: result.docs,
+      change: result.change,
+    };
+  }
+
+  // ---------- Pull ---------- //
+
+  /** Records and document heads that changed in a space after `since`, oldest first. */
+  async changes(actor: SyncActor, spaceId: string, since: number, limit = 500) {
+    await this.access(actor.userId, spaceId, ROLE.viewer);
+    const page = Math.min(Math.max(limit, 1), 1000);
+
+    // Take a page of each kind, then merge by change so the cursor never skips anything
+    const records = await this.db.primary
+      .select({
+        id: syncRecord.id,
+        change: syncRecord.change,
+        envelope: syncRecord.envelope,
+        tombstone: syncRecord.tombstone,
+      })
+      .from(syncRecord)
+      .where(and(eq(syncRecord.spaceId, spaceId), gt(syncRecord.change, since)))
+      .orderBy(asc(syncRecord.change))
+      .limit(page);
+    const docs = await this.db.primary
+      .select({
+        docId: syncDoc.id,
+        seq: syncDoc.seq,
+        snapshotSeq: syncDoc.snapshotSeq,
+        change: syncDoc.change,
+        deleted: syncDoc.deleted,
+      })
+      .from(syncDoc)
+      .where(and(eq(syncDoc.spaceId, spaceId), gt(syncDoc.change, since)))
+      .orderBy(asc(syncDoc.change))
+      .limit(page);
+
+    // A full page may have more behind it: stop at the lowest change either full page reached,
+    // so the next pull continues from there without skipping the other kind's items
+    const ends = [
+      records.length === page ? records.at(-1)!.change : null,
+      docs.length === page ? docs.at(-1)!.change : null,
+    ].filter((end) => end !== null);
+    const full = ends.length > 0;
+    const boundary = full ? Math.min(...ends) : Number.POSITIVE_INFINITY;
+    const keptRecords = records.filter((row) => row.change <= boundary);
+    const keptDocs = docs.filter((row) => row.change <= boundary);
+
+    // The cursor is that boundary, or the space's counter when everything was returned
+    const [counter] = await this.db.primary
+      .select({ change: spaceSync.change })
+      .from(spaceSync)
+      .where(eq(spaceSync.spaceId, spaceId));
+    const cursor = full ? boundary : Math.max(since, counter?.change ?? 0);
+    return { records: keptRecords, docs: keptDocs, cursor, more: full };
+  }
+
+  /** A document's snapshot (if the device is behind it) and updates after `after`. */
+  async docLog(actor: SyncActor, docId: string, after: number) {
+    const doc = await this.doc(docId);
+    await this.access(actor.userId, doc.spaceId, ROLE.viewer);
+
+    // Behind the snapshot: send it, then the updates that follow it
+    let snapshot: { seq: number; envelope: Uint8Array } | undefined;
+    let from = after;
+    if (after < doc.snapshotSeq) {
+      const envelope = doc.snapshotBlob
+        ? await this.blobs.read(doc.snapshotBlob)
+        : doc.snapshot!;
+      snapshot = { seq: doc.snapshotSeq, envelope };
+      from = doc.snapshotSeq;
+    }
+
+    // One page of updates
+    const updates = await this.db.primary
+      .select({ seq: syncDocUpdate.seq, envelope: syncDocUpdate.envelope })
+      .from(syncDocUpdate)
+      .where(
+        and(
+          eq(syncDocUpdate.spaceId, doc.spaceId),
+          eq(syncDocUpdate.docId, docId),
+          gt(syncDocUpdate.seq, from),
+        ),
+      )
+      .orderBy(asc(syncDocUpdate.seq))
+      .limit(DOC_PAGE + 1);
+    return {
+      docId,
+      snapshot,
+      updates: updates.slice(0, DOC_PAGE),
+      more: updates.length > DOC_PAGE,
+    };
+  }
+
+  // ---------- Compaction ---------- //
+
+  /**
+   * Replaces a document's snapshot with one covering every update up to `seq`, then drops those
+   * updates from the log. A snapshot older than the current one is ignored.
+   */
+  async snapshot(
+    actor: SyncActor,
+    docId: string,
+    seq: number,
+    envelope: Uint8Array,
+  ): Promise<number> {
+    const doc = await this.doc(docId);
+    const access = await this.access(actor.userId, doc.spaceId, ROLE.editor);
+    if (envelope.byteLength > MAX_SNAPSHOT_BYTES)
+      throw HttpError.badRequest("This note is too large to store.");
+    if (seq > doc.seq)
+      throw HttpError.badRequest(
+        "The snapshot covers updates the server doesn't have.",
+      );
+    if (seq <= doc.snapshotSeq) return doc.snapshotSeq;
+    this.assertEnvelope(envelope, KIND.snapshot, access, docId, actor.deviceId);
+
+    // Big snapshots go to blob storage under a fresh key, written before the row points at it
+    const blobKey =
+      envelope.byteLength > INLINE_SNAPSHOT_BYTES
+        ? `snapshots/${doc.spaceId}/${docId}/${seq}`
+        : null;
+    if (blobKey) await this.blobs.write(blobKey, envelope);
+
+    const replaced = await this.db.primary.transaction(async (tx) => {
+      // Swap the snapshot only if nobody compacted further meanwhile
+      const [updated] = await tx
+        .update(syncDoc)
+        .set({
+          snapshotSeq: seq,
+          snapshot: blobKey ? null : envelope,
+          snapshotBlob: blobKey,
+          snapshotBytes: envelope.byteLength,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(syncDoc.id, docId), lte(syncDoc.snapshotSeq, seq - 1)))
+        .returning({ id: syncDoc.id });
+      if (!updated) return false;
+
+      // Drop the covered log entries and fix up the byte counts
+      const removed = await tx
+        .delete(syncDocUpdate)
+        .where(
+          and(
+            eq(syncDocUpdate.spaceId, doc.spaceId),
+            eq(syncDocUpdate.docId, docId),
+            lte(syncDocUpdate.seq, seq),
+          ),
+        )
+        .returning({
+          size: sql<number>`octet_length(${syncDocUpdate.envelope})`,
+        });
+      const removedBytes = removed.reduce(
+        (sum, row) => sum + Number(row.size),
+        0,
+      );
+      await tx
+        .update(syncDoc)
+        .set({
+          logBytes: sql`greatest(${syncDoc.logBytes} - ${removedBytes}, 0)`,
+        })
+        .where(eq(syncDoc.id, docId));
+      await tx
+        .update(spaceSync)
+        .set({
+          bytes: sql`${spaceSync.bytes} + ${envelope.byteLength - doc.snapshotBytes - removedBytes}`,
+        })
+        .where(eq(spaceSync.spaceId, doc.spaceId));
+      return true;
+    });
+
+    // Clean up whichever snapshot is no longer referenced
+    if (replaced && doc.snapshotBlob) await this.blobs.delete(doc.snapshotBlob);
+    if (!replaced && blobKey) await this.blobs.delete(blobKey);
+    return replaced ? seq : (await this.doc(docId)).snapshotSeq;
+  }
+
+  /**
+   * Deletes a note body for good once its note is deleted: the log and snapshot go, and other
+   * devices see `deleted` in the space's changes and drop their copy.
+   */
+  async deleteDoc(actor: SyncActor, docId: string): Promise<void> {
+    const doc = await this.doc(docId);
+    await this.access(actor.userId, doc.spaceId, ROLE.editor);
+    if (doc.deleted) return;
+
+    await this.db.primary.transaction(async (tx) => {
+      // Take a change number so the deletion reaches other devices
+      const [counter] = await tx
+        .update(spaceSync)
+        .set({
+          change: sql`${spaceSync.change} + 1`,
+          bytes: sql`greatest(${spaceSync.bytes} - ${doc.logBytes + doc.snapshotBytes}, 0)`,
+        })
+        .where(eq(spaceSync.spaceId, doc.spaceId))
+        .returning({ change: spaceSync.change });
+      await tx
+        .delete(syncDocUpdate)
+        .where(
+          and(
+            eq(syncDocUpdate.spaceId, doc.spaceId),
+            eq(syncDocUpdate.docId, docId),
+          ),
+        );
+      await tx
+        .update(syncDoc)
+        .set({
+          deleted: true,
+          snapshot: null,
+          snapshotBlob: null,
+          snapshotBytes: 0,
+          logBytes: 0,
+          change: counter!.change,
+          updatedAt: new Date(),
+        })
+        .where(eq(syncDoc.id, docId));
+    });
+    if (doc.snapshotBlob) await this.blobs.delete(doc.snapshotBlob);
+  }
+
+  // ---------- Blobs ---------- //
+
+  /** Registers a blob upload and returns where to send the bytes. Over quota, refuses. */
+  async startBlobUpload(
+    actor: SyncActor,
+    spaceId: string,
+    blobId: string,
+    size: number,
+  ): Promise<BlobTicket> {
+    const access = await this.access(actor.userId, spaceId, ROLE.editor);
+    await this.assertCanWrite(access);
+    if (size <= 0 || size > MAX_BLOB_BYTES)
+      throw HttpError.badRequest("That file is too large to sync.");
+    await this.assertStorageRoom(access.ownerId, size);
+
+    // Record the pending blob; a retry of the same upload gets a fresh ticket
+    const inserted = await this.db.primary
+      .insert(syncBlob)
+      .values({ id: blobId, spaceId, size, authorDevice: actor.deviceId })
+      .onConflictDoNothing()
+      .returning({ id: syncBlob.id });
+    if (inserted.length === 0) {
+      const [existing] = await this.db.primary
+        .select()
+        .from(syncBlob)
+        .where(eq(syncBlob.id, blobId));
+      if (
+        !existing ||
+        existing.spaceId !== spaceId ||
+        existing.status !== "pending"
+      )
+        throw HttpError.conflict(
+          "That file is already uploaded.",
+          "blob_exists",
+        );
+    }
+    return this.blobs.uploadTicket(blobKey(spaceId, blobId), size);
+  }
+
+  /** Confirms an upload: checks the stored size matches what was declared and counts it. */
+  async finishBlobUpload(actor: SyncActor, blobId: string): Promise<void> {
+    const [row] = await this.db.primary
+      .select()
+      .from(syncBlob)
+      .where(eq(syncBlob.id, blobId));
+    if (!row) throw HttpError.notFound();
+    await this.access(actor.userId, row.spaceId, ROLE.editor);
+    if (row.status === "stored") return;
+
+    // The bytes must be there, and no larger than declared
+    const key = blobKey(row.spaceId, blobId);
+    const stored = await this.blobs.size(key);
+    if (stored === null)
+      throw HttpError.conflict(
+        "The file hasn't finished uploading. Try again.",
+        "blob_missing",
+      );
+    if (stored > row.size) {
+      await this.blobs.delete(key);
+      await this.db.primary.delete(syncBlob).where(eq(syncBlob.id, blobId));
+      throw HttpError.badRequest(
+        "The uploaded file was larger than declared, so it was removed.",
+      );
+    }
+
+    await this.db.primary.transaction(async (tx) => {
+      await tx
+        .update(syncBlob)
+        .set({ status: "stored", size: stored })
+        .where(eq(syncBlob.id, blobId));
+      await tx
+        .update(spaceSync)
+        .set({ bytes: sql`${spaceSync.bytes} + ${stored}` })
+        .where(eq(spaceSync.spaceId, row.spaceId));
+    });
+  }
+
+  /** Where to download a stored blob from. */
+  async blobDownload(
+    actor: SyncActor,
+    blobId: string,
+  ): Promise<BlobTicket & { size: number }> {
+    const [row] = await this.db.primary
+      .select()
+      .from(syncBlob)
+      .where(and(eq(syncBlob.id, blobId), eq(syncBlob.status, "stored")));
+    if (!row) throw HttpError.notFound();
+    await this.access(actor.userId, row.spaceId, ROLE.viewer);
+    return {
+      ...(await this.blobs.downloadTicket(blobKey(row.spaceId, blobId))),
+      size: row.size,
+    };
+  }
+
+  /** Removes uploads that were started but never finished. Run by a scheduled job. */
+  async sweepPendingBlobs(olderThanMs = 24 * 60 * 60 * 1000): Promise<number> {
+    const stale = await this.db.primary
+      .delete(syncBlob)
+      .where(
+        and(
+          eq(syncBlob.status, "pending"),
+          lte(syncBlob.createdAt, new Date(Date.now() - olderThanMs)),
+        ),
+      )
+      .returning({ id: syncBlob.id, spaceId: syncBlob.spaceId });
+    for (const row of stale)
+      await this.blobs.delete(blobKey(row.spaceId, row.id));
+    return stale.length;
+  }
+
+  // ---------- Usage ---------- //
+
+  /** Ciphertext bytes stored across every space a person owns. */
+  async storageUsed(ownerId: string): Promise<number> {
+    const [row] = await this.db.primary
+      .select({ bytes: sql<string>`coalesce(sum(${spaceSync.bytes}), 0)` })
+      .from(spaceSync)
+      .innerJoin(space, eq(space.id, spaceSync.spaceId))
+      .where(eq(space.ownerId, ownerId));
+    return Number(row?.bytes ?? 0);
+  }
+
+  // ---------- Realtime support ---------- //
+
+  /** Throws 404 unless the person can read the space. Used when subscribing to live updates. */
+  async assertReadable(userId: string, spaceId: string): Promise<void> {
+    await this.access(userId, spaceId, ROLE.viewer);
+  }
+
+  /** The space a document belongs to, if the person can read it; otherwise 404. */
+  async readableDocSpace(userId: string, docId: string): Promise<string> {
+    const doc = await this.doc(docId);
+    await this.access(userId, doc.spaceId, ROLE.viewer);
+    return doc.spaceId;
+  }
+
+  // ---------- Checks ---------- //
+
+  /** The caller's access to a space, or 404 when they aren't a member with at least `role`. */
+  private async access(
+    userId: string,
+    spaceId: string,
+    role: number,
+  ): Promise<SpaceAccess> {
+    const [row] = await this.db.primary
+      .select({
+        spaceId: space.id,
+        ownerId: space.ownerId,
+        epoch: space.epoch,
+        role: spaceGrant.role,
+      })
+      .from(space)
+      .innerJoin(
+        spaceGrant,
+        and(
+          eq(spaceGrant.spaceId, space.id),
+          eq(spaceGrant.epoch, space.epoch),
+        ),
+      )
+      .where(and(eq(space.id, spaceId), eq(spaceGrant.userId, userId)));
+    if (!row || row.role < role) throw HttpError.notFound();
+    return row;
+  }
+
+  /** Writing needs the space owner's plan to include sync. */
+  private async assertCanWrite(access: SpaceAccess): Promise<void> {
+    const owner = await this.entitlements.forUser(access.ownerId);
+    if (!owner.features.sync) {
+      throw new HttpError(
+        402,
+        "sync_unavailable",
+        "Sync isn't included in this plan, so changes stay on your devices. You can still download everything.",
+      );
+    }
+  }
+
+  /** Refuses new blobs that would take the owner over their storage quota. Text keeps syncing. */
+  private async assertStorageRoom(
+    ownerId: string,
+    adding: number,
+  ): Promise<void> {
+    const limit = (await this.entitlements.forUser(ownerId)).quotas
+      .storageBytes;
+    if (limit === undefined) return;
+    if ((await this.storageUsed(ownerId)) + adding > limit) {
+      throw new HttpError(
+        507,
+        "storage_full",
+        "Your storage is full, so new files won't sync until you make room or upgrade. Text keeps syncing.",
+      );
+    }
+  }
+
+  /** Throws when an envelope's header doesn't match the request. */
+  private assertEnvelope(
+    envelope: Uint8Array,
+    kind: (typeof KIND)[keyof typeof KIND],
+    access: SpaceAccess,
+    objectId: string,
+    deviceId: string,
+  ): void {
+    const problem = checkEnvelope(envelope, {
+      kind,
+      spaceId: access.spaceId,
+      objectId,
+      deviceId,
+      currentEpoch: access.epoch,
+    });
+    if (problem)
+      throw HttpError.badRequest(
+        `An encrypted item ${problem}.`,
+        "bad_envelope",
+      );
+  }
+
+  /** Loads a document's head or 404s. */
+  private async doc(docId: string) {
+    const [row] = await this.db.primary
+      .select()
+      .from(syncDoc)
+      .where(eq(syncDoc.id, docId));
+    if (!row) throw HttpError.notFound();
+    return row;
+  }
+}
+
+/** Storage key for a blob's bytes. */
+export function blobKey(spaceId: string, blobId: string): string {
+  return `blobs/${spaceId}/${blobId}`;
+}

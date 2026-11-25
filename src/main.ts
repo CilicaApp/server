@@ -7,6 +7,8 @@
  */
 import { Config, ConfigError } from "./config.ts";
 import { HttpApp } from "./http/app.ts";
+import { Housekeeping } from "./jobs/housekeeping.ts";
+import type { Connection } from "./realtime/realtime.ts";
 import { Services } from "./services.ts";
 
 // ---------- Commands ---------- //
@@ -20,24 +22,40 @@ async function serve(config: Config): Promise<void> {
   // Self-hosted servers migrate on start; Cilica Cloud runs `migrate` as its own deploy step
   if (config.env.CILICA_MIGRATE_ON_START) await services.db.migrate(logger);
 
-  // API role: HTTP
+  // API and realtime roles share one listener: HTTP for the API, WebSocket upgrades for realtime
   const stoppers: Array<() => Promise<void>> = [];
-  if (config.has("api")) {
-    const app = new HttpApp(services);
-    const server = Bun.serve({
+  if (config.has("api") || config.has("realtime")) {
+    const app = config.has("api") ? new HttpApp(services) : undefined;
+    const server = Bun.serve<Connection>({
       hostname: config.env.CILICA_HOST,
       port: config.env.CILICA_PORT,
-      fetch: app.hono.fetch,
       maxRequestBodySize: 512 * 1024 * 1024,
       development: config.isDevelopment,
+      websocket: services.realtime.handlers,
+      fetch(request, server) {
+        const { pathname } = new URL(request.url);
+        if (config.has("realtime") && pathname === "/api/v1/realtime")
+          return services.realtime.upgrade(request, server);
+        if (app) return app.hono.fetch(request, server);
+        return pathname === "/healthz"
+          ? Response.json({ ok: true })
+          : new Response("Not found", { status: 404 });
+      },
     });
-    logger.info("http listening", { url: server.url.href });
-    stoppers.push(async () => server.stop());
+    services.realtime.attach(server);
+    logger.info("listening", { url: server.url.href });
+
+    // On shutdown, hand sockets off to other nodes first, then stop taking requests
+    stoppers.push(async () => {
+      await services.realtime.drain();
+      await server.stop();
+    });
   }
 
   // Worker role: background jobs
   if (config.has("worker")) {
     services.outbox.registerWorker(services.mailer);
+    await new Housekeeping(services).register();
     services.queue.start();
     stoppers.push(() => services.queue.stop());
   }

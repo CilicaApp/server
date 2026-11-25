@@ -7,6 +7,7 @@ import {
   deviceCertificateMessage,
   ROLE,
   spaceGrantMessage,
+  uuidBytes,
 } from "../../src/crypto/signatures.ts";
 
 /** An Ed25519 key pair with its raw public key. */
@@ -20,7 +21,7 @@ export async function signingKey(): Promise<SigningKey> {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
     "verify",
-  ])) as CryptoKeyPair;
+  ])) as unknown as CryptoKeyPair;
   return {
     publicKey: new Uint8Array(
       await crypto.subtle.exportKey("raw", pair.publicKey),
@@ -33,7 +34,7 @@ export async function signingKey(): Promise<SigningKey> {
 }
 
 /** Random bytes standing in for a sealed value or an X25519 public key. */
-export function random(length: number): Uint8Array {
+export function random(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(length));
 }
 
@@ -77,6 +78,7 @@ export async function certifiedDevice(
 /** A signed grant of a space key to a member. */
 export async function grant(
   deviceKey: SigningKey,
+  deviceId: string,
   spaceId: string,
   epoch: number,
   memberId: string,
@@ -84,7 +86,14 @@ export async function grant(
 ) {
   const wrapped = random(80);
   const signature = await deviceKey.sign(
-    await spaceGrantMessage({ spaceId, epoch, memberId, role, wrapped }),
+    await spaceGrantMessage({
+      spaceId,
+      epoch,
+      memberId,
+      role,
+      granterDeviceId: deviceId,
+      wrapped,
+    }),
   );
   return {
     userId: memberId,
@@ -92,4 +101,27 @@ export async function grant(
     wrapped: b64(wrapped),
     signature: b64(signature),
   };
+}
+
+/** Builds a content envelope with a real header (crypto.md §7) and random ciphertext. */
+export function envelope(input: {
+  kind: number;
+  spaceId: string;
+  epoch: number;
+  objectId: string;
+  deviceId: string;
+  bodyBytes?: number;
+}): Uint8Array<ArrayBuffer> {
+  const header = new Uint8Array(54);
+  header[0] = 1;
+  header[1] = input.kind;
+  header.set(uuidBytes(input.spaceId), 2);
+  new DataView(header.buffer).setUint32(18, input.epoch);
+  header.set(uuidBytes(input.objectId), 22);
+  header.set(uuidBytes(input.deviceId), 38);
+  const rest = random(24 + (input.bodyBytes ?? 32) + 16 + 64);
+  const out = new Uint8Array(header.byteLength + rest.byteLength);
+  out.set(header);
+  out.set(rest, header.byteLength);
+  return out;
 }

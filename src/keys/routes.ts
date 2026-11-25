@@ -65,7 +65,7 @@ export interface DeviceEnv extends SessionEnv {
  * Requires the request to come from a registered device of the signed-in account, named in the
  * `X-Cilica-Device` header and bound to this session.
  */
-function requireDevice(services: Services) {
+export function requireDevice(services: Services) {
   return createMiddleware<DeviceEnv>(async (c, next) => {
     const deviceId = c.req.header("x-cilica-device");
     if (!deviceId || !uuid.safeParse(deviceId).success)
@@ -263,7 +263,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
   routes.post("/spaces/:id/rotate", device, async (c) => {
     const body = await parse(
       z.object({
-        epoch: z.number().int().min(2),
+        epoch: z.number().int().min(1),
         grants: z.array(grantSchema).min(1).max(1000),
         wrappedPrevious: b64,
       }),

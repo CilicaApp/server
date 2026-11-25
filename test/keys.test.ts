@@ -75,7 +75,13 @@ describe("first device", () => {
         device: forged.json,
         personalSpace: {
           id: personalSpaceId,
-          grant: await grant(forged.key, personalSpaceId, 1, userId),
+          grant: await grant(
+            forged.key,
+            forged.json.id,
+            personalSpaceId,
+            0,
+            userId,
+          ),
         },
       },
     });
@@ -91,7 +97,13 @@ describe("first device", () => {
       device: deviceA.json,
       personalSpace: {
         id: personalSpaceId,
-        grant: await grant(deviceA.key, personalSpaceId, 1, userId),
+        grant: await grant(
+          deviceA.key,
+          deviceA.json.id,
+          personalSpaceId,
+          0,
+          userId,
+        ),
       },
     };
     expect(
@@ -230,17 +242,25 @@ describe("space keys", () => {
         device: deviceA.json.id,
         json: {
           epoch,
-          grants: [await grant(deviceA.key, personalSpaceId, epoch, userId)],
+          grants: [
+            await grant(
+              deviceA.key,
+              deviceA.json.id,
+              personalSpaceId,
+              epoch,
+              userId,
+            ),
+          ],
           wrappedPrevious: b64(random(72)),
         },
       });
-    expect((await rotate(2)).status).toBe(200);
-    expect((await rotate(2)).status).toBe(409);
+    expect((await rotate(1)).status).toBe(200);
+    expect((await rotate(1)).status).toBe(409);
 
     const spaces = await body(
       await api("/spaces", tokenA, { device: deviceA.json.id }),
     );
-    expect(spaces.spaces[0].epoch).toBe(2);
+    expect(spaces.spaces[0].epoch).toBe(1);
     const chain = await body(
       await api(`/spaces/${personalSpaceId}/chain`, tokenA, {
         device: deviceA.json.id,
@@ -256,7 +276,9 @@ describe("space keys", () => {
       device: deviceA.json.id,
       json: {
         epoch: 3,
-        grants: [await grant(stranger, personalSpaceId, 3, userId)],
+        grants: [
+          await grant(stranger, deviceA.json.id, personalSpaceId, 2, userId),
+        ],
         wrappedPrevious: b64(random(72)),
       },
     });

@@ -1,0 +1,231 @@
+// The Cilica sync protocol, version 1.
+//
+// Everything the server stores or relays here is ciphertext: content envelopes as defined in
+// Cilica/docs/sync/crypto.md §7, sealed on devices with space keys the server never has. The server
+// assigns sequence numbers and change counters, enforces membership and roles, and fans updates out.
+//
+// HTTP endpoints (all under /api/v1/sync, body and response `application/x-protobuf`, requests made
+// as a registered device: bearer token + X-Cilica-Device):
+//   POST /push                      PushRequest -> PushResponse
+//   GET  /spaces/{space}/changes?since={change}&limit={n}  -> Changes
+//   GET  /docs/{doc}?after={seq}    -> DocLog
+//   POST /docs/{doc}/snapshot       Snapshot -> SnapshotAck
+//   POST /blobs                     BlobUpload -> BlobTicket
+//   GET  /blobs/{blob}              -> BlobTicket (download)
+// Realtime: a WebSocket at /api/v1/realtime carrying ClientFrame and ServerFrame binary messages.
+//
+// Identifiers are lowercase UUID strings. Sequence numbers and change counters are uint64 and only
+// ever grow.
+
+syntax = "proto3";
+
+package cilica.sync.v1;
+
+// ---------- Records ---------- //
+
+// One encrypted record: anything that isn't a note body (categories, people, voiceprints,
+// transcripts, tasks, settings that follow the person). The collection and fields are inside the
+// envelope; the server sees only the id.
+message Record {
+  string id = 1;
+  // The space's change counter when this version was written.
+  uint64 change = 2;
+  bytes envelope = 3;
+  // Deleted. The envelope still carries the encrypted deletion (with its clock) for other devices.
+  bool tombstone = 4;
+}
+
+// A write of one record. The server accepts it only if the record hasn't changed since
+// `base_change` (0 for a new record); otherwise it answers with the current version so the device
+// can merge and try again.
+message RecordWrite {
+  string id = 1;
+  uint64 base_change = 2;
+  bytes envelope = 3;
+  bool tombstone = 4;
+}
+
+message RecordResult {
+  string id = 1;
+  oneof outcome {
+    // Accepted, at this change.
+    uint64 change = 2;
+    // Refused: someone else wrote first. Merge with this and retry.
+    Record current = 3;
+  }
+}
+
+// ---------- Documents ---------- //
+
+// One encrypted CRDT update to a note body.
+message DocUpdate {
+  uint64 seq = 1;
+  bytes envelope = 2;
+}
+
+// Updates to append to a document's log. CRDT updates commute, so appends never conflict.
+message DocAppend {
+  string doc_id = 1;
+  repeated bytes envelopes = 2;
+}
+
+message DocAppendResult {
+  string doc_id = 1;
+  // Sequence numbers given to the appended updates, in order: first_seq .. last_seq.
+  uint64 first_seq = 2;
+  uint64 last_seq = 3;
+}
+
+// A compacted document: the merge of every update up to and including `seq`.
+message Snapshot {
+  string doc_id = 1;
+  uint64 seq = 2;
+  bytes envelope = 3;
+}
+
+message SnapshotAck {
+  string doc_id = 1;
+  uint64 seq = 2;
+}
+
+// Where a document stands, as listed in a space's changes.
+message DocHead {
+  string doc_id = 1;
+  // Newest update.
+  uint64 seq = 2;
+  // Updates up to here are folded into the snapshot.
+  uint64 snapshot_seq = 3;
+  // The space's change counter when this document last changed.
+  uint64 change = 4;
+  // The document was deleted; devices drop their copy.
+  bool deleted = 5;
+}
+
+// A document's log after a given sequence number. When `after` is older than the snapshot, the
+// snapshot comes first and `updates` continue from it.
+message DocLog {
+  string doc_id = 1;
+  optional Snapshot snapshot = 2;
+  repeated DocUpdate updates = 3;
+  // More updates remain; ask again with `after` set to the last seq received.
+  bool more = 4;
+}
+
+// ---------- Push and pull ---------- //
+
+message PushRequest {
+  string space_id = 1;
+  repeated RecordWrite records = 2;
+  repeated DocAppend docs = 3;
+}
+
+message PushResponse {
+  repeated RecordResult records = 1;
+  repeated DocAppendResult docs = 2;
+  // The space's change counter after this push.
+  uint64 change = 3;
+}
+
+// What changed in a space since a device's cursor.
+message Changes {
+  string space_id = 1;
+  repeated Record records = 2;
+  repeated DocHead docs = 3;
+  // Pass as `since` next time.
+  uint64 cursor = 4;
+  bool more = 5;
+}
+
+// ---------- Blobs ---------- //
+
+// Asks to upload an encrypted blob (crypto.md §8) into a space.
+message BlobUpload {
+  string blob_id = 1;
+  string space_id = 2;
+  uint64 size = 3;
+}
+
+// Where to send or fetch the blob's bytes: a pre-signed storage URL, or this server's own blob
+// endpoint when it stores blobs on disk. Valid for a few minutes.
+message BlobTicket {
+  string blob_id = 1;
+  string url = 2;
+  string method = 3;
+  map<string, string> headers = 4;
+  uint64 size = 5;
+}
+
+// ---------- Realtime ---------- //
+
+message Subscribe {
+  repeated string space_ids = 1;
+  repeated string doc_ids = 2;
+}
+
+message Unsubscribe {
+  repeated string space_ids = 1;
+  repeated string doc_ids = 2;
+}
+
+// Encrypted presence (who's here, cursors, selections), relayed and never stored.
+message Presence {
+  string doc_id = 1;
+  bytes envelope = 2;
+}
+
+message ClientFrame {
+  // Echoed in the Ack or Error that answers this frame.
+  uint32 ref = 1;
+  oneof message {
+    Subscribe subscribe = 2;
+    Unsubscribe unsubscribe = 3;
+    DocAppend append = 4;
+    Presence presence = 5;
+    Ping ping = 6;
+  }
+}
+
+message Ping {}
+
+message SpaceChanged {
+  string space_id = 1;
+  uint64 change = 2;
+}
+
+message DocUpdates {
+  string doc_id = 1;
+  repeated DocUpdate updates = 2;
+}
+
+message Ack {
+  uint32 ref = 1;
+  optional DocAppendResult append = 2;
+}
+
+message Error {
+  uint32 ref = 1;
+  string code = 2;
+  // Written for people: what went wrong and what to do next.
+  string message = 3;
+}
+
+// The account's plan or features changed; fetch /api/v1/me again.
+message EntitlementsChanged {}
+
+// The server is about to close this connection (deploy, overload). Reconnect after `retry_after_ms`.
+message GoingAway {
+  uint32 retry_after_ms = 1;
+}
+
+message ServerFrame {
+  oneof message {
+    SpaceChanged space_changed = 1;
+    DocUpdates updates = 2;
+    Presence presence = 3;
+    Ack ack = 4;
+    Error error = 5;
+    EntitlementsChanged entitlements_changed = 6;
+    GoingAway going_away = 7;
+    Ping pong = 8;
+  }
+}

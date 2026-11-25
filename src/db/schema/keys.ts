@@ -125,7 +125,7 @@ export const space = pgTable(
     ownerId: text()
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    epoch: integer().notNull().default(1),
+    epoch: integer().notNull().default(0),
     createdAt: createdAt(),
   },
   (table) => [

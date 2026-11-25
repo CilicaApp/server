@@ -13,6 +13,10 @@ import { Logger } from "./logger.ts";
 import { Keys } from "./keys/keys.ts";
 import { Entitlements } from "./plans/entitlements.ts";
 import { Settings } from "./settings/settings.ts";
+import { type BlobStore, createBlobStore } from "./storage/blob-store.ts";
+import { Sync } from "./sync/sync.ts";
+import { type Hub, LocalHub, ValkeyHub } from "./realtime/hub.ts";
+import { Realtime } from "./realtime/realtime.ts";
 
 /** Every service, by name. */
 export interface ServiceParts {
@@ -31,6 +35,10 @@ export interface ServiceParts {
   entitlements: Entitlements;
   accounts: Accounts;
   keys: Keys;
+  blobStore: BlobStore;
+  sync: Sync;
+  hub: Hub;
+  realtime: Realtime;
 }
 
 /**
@@ -54,6 +62,10 @@ export class Services implements ServiceParts {
   declare readonly entitlements: Entitlements;
   declare readonly accounts: Accounts;
   declare readonly keys: Keys;
+  declare readonly blobStore: BlobStore;
+  declare readonly sync: Sync;
+  declare readonly hub: Hub;
+  declare readonly realtime: Realtime;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -91,6 +103,24 @@ export class Services implements ServiceParts {
     // Encryption keys and devices
     const keys = await Keys.create(db, auth, audit, config.masterKey);
 
+    // Encrypted sync data
+    const blobStore = await createBlobStore(config);
+    const sync = new Sync(db, entitlements, blobStore);
+
+    // Live updates, fanned out through Valkey when there's more than one node
+    const hub = config.env.VALKEY_URL
+      ? new ValkeyHub(
+          config.env.VALKEY_URL,
+          logger.child({ component: "realtime" }),
+        )
+      : new LocalHub();
+    const realtime = await Realtime.create(
+      sync,
+      hub,
+      logger.child({ component: "realtime" }),
+      config.masterKey,
+    );
+
     return new Services({
       config,
       logger,
@@ -107,6 +137,10 @@ export class Services implements ServiceParts {
       entitlements,
       accounts,
       keys,
+      blobStore,
+      sync,
+      hub,
+      realtime,
     });
   }
 

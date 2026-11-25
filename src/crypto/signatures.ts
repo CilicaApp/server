@@ -102,6 +102,7 @@ export async function spaceGrantMessage(input: {
   epoch: number;
   memberId: string;
   role: number;
+  granterDeviceId: string;
   wrapped: Uint8Array;
 }): Promise<Uint8Array<ArrayBuffer>> {
   const digest = new Uint8Array(
@@ -113,13 +114,14 @@ export async function spaceGrantMessage(input: {
     u32(input.epoch),
     uuidBytes(input.memberId),
     Uint8Array.of(input.role),
+    uuidBytes(input.granterDeviceId),
     digest,
   );
 }
 
 /**
  * The bytes a device signs to re-attach itself to a new session after signing in again, proving
- * it still holds its device key. The server issues `challenge` and accepts each one once.
+ * it still holds its device key. The server issues `challenge` and accepts it for five minutes; replaying it within that time only repeats the same rebind.
  */
 export function deviceRebindMessage(
   deviceId: string,

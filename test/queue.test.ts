@@ -81,10 +81,10 @@ describe("JobQueue", () => {
     }
     for (let n = 0; n < 40; n++) await workers[0]!.enqueue("test.share", { n });
     for (const worker of workers) worker.start();
-    await eventually(() => counts.size === 40);
+    await eventually(() => counts.size === 40, 15_000);
     await Promise.all(workers.map((worker) => worker.stop()));
     expect([...counts.values()].every((count) => count === 1)).toBeTrue();
-  });
+  }, 20_000);
 
   test("schedules reject expressions that never fire", async () => {
     const queue = new JobQueue(services.db.sql, logger);

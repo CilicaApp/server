@@ -142,8 +142,9 @@ export async function createAuth(deps: AuthDependencies) {
       cookieCache: { enabled: false },
     },
 
+    // Tests sign in many times from one address; everywhere else the limits apply
     rateLimit: {
-      enabled: true,
+      enabled: config.env.NODE_ENV !== "test",
       storage: deps.secondaryStorage ? "secondary-storage" : "memory",
       window: 60,
       max: 100,

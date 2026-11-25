@@ -151,9 +151,9 @@ export class Keys {
     await this.assertCertificate(userId, input.signPk, input.device);
     await this.assertGrant(
       input.personalSpace.id,
-      1,
+      0,
       { ...input.personalSpace.grant, userId, role: ROLE.owner },
-      input.device.signPk,
+      { id: input.device.id, signPk: input.device.signPk },
     );
 
     await this.db.primary.transaction(async (tx) => {
@@ -176,18 +176,16 @@ export class Keys {
       await tx
         .insert(device)
         .values({ ...deviceRow(userId, input.device), sessionId });
-      await tx
-        .insert(space)
-        .values({
-          id: input.personalSpace.id,
-          kind: "personal",
-          ownerId: userId,
-          epoch: 1,
-        });
+      await tx.insert(space).values({
+        id: input.personalSpace.id,
+        kind: "personal",
+        ownerId: userId,
+        epoch: 0,
+      });
       await tx.insert(spaceGrant).values({
         spaceId: input.personalSpace.id,
         userId,
-        epoch: 1,
+        epoch: 0,
         role: ROLE.owner,
         wrapped: input.personalSpace.grant.wrapped,
         grantedBy: input.device.id,
@@ -319,12 +317,10 @@ export class Keys {
           approvedBy: approverDeviceId,
         })
         .where(eq(deviceApproval.id, approvalId));
-      await tx
-        .insert(device)
-        .values({
-          ...deviceRow(userId, candidate),
-          sessionId: request.sessionId,
-        });
+      await tx.insert(device).values({
+        ...deviceRow(userId, candidate),
+        sessionId: request.sessionId,
+      });
       await this.audit.record(
         { type: "user", id: userId },
         {
@@ -679,7 +675,10 @@ export class Keys {
       .where(eq(device.id, deviceId));
     if (!actor) throw HttpError.forbidden();
     for (const grant of input.grants)
-      await this.assertGrant(spaceId, input.epoch, grant, actor.signPk);
+      await this.assertGrant(spaceId, input.epoch, grant, {
+        id: deviceId,
+        signPk: actor.signPk,
+      });
 
     await this.db.primary.transaction(async (tx) => {
       // Move the epoch forward by exactly one, so two rotations can't race
@@ -695,26 +694,22 @@ export class Keys {
         );
 
       // New grants and the chain link
-      await tx
-        .insert(spaceGrant)
-        .values(
-          input.grants.map((grant) => ({
-            spaceId,
-            userId: grant.userId,
-            epoch: input.epoch,
-            role: grant.role,
-            wrapped: grant.wrapped,
-            grantedBy: deviceId,
-            signature: grant.signature,
-          })),
-        );
-      await tx
-        .insert(spaceEpochChain)
-        .values({
+      await tx.insert(spaceGrant).values(
+        input.grants.map((grant) => ({
           spaceId,
+          userId: grant.userId,
           epoch: input.epoch,
-          wrappedPrevious: input.wrappedPrevious,
-        });
+          role: grant.role,
+          wrapped: grant.wrapped,
+          grantedBy: deviceId,
+          signature: grant.signature,
+        })),
+      );
+      await tx.insert(spaceEpochChain).values({
+        spaceId,
+        epoch: input.epoch,
+        wrappedPrevious: input.wrappedPrevious,
+      });
       await this.audit.record(
         { type: "user", id: userId },
         {
@@ -754,12 +749,12 @@ export class Keys {
     }
   }
 
-  /** Throws unless the grant is signed by the given device key and well formed. */
+  /** Throws unless the grant is well formed and signed by the granting device, which it names. */
   private async assertGrant(
     spaceId: string,
     epoch: number,
     grant: GrantInput,
-    deviceSignPk: Uint8Array,
+    granter: { id: string; signPk: Uint8Array },
   ): Promise<void> {
     assertWrapped(grant.wrapped);
     if (
@@ -771,9 +766,10 @@ export class Keys {
       epoch,
       memberId: grant.userId,
       role: grant.role,
+      granterDeviceId: granter.id,
       wrapped: grant.wrapped,
     });
-    if (!(await verifyEd25519(deviceSignPk, grant.signature, message))) {
+    if (!(await verifyEd25519(granter.signPk, grant.signature, message))) {
       throw HttpError.badRequest(
         "A key grant isn't signed by this device.",
         "bad_grant",
