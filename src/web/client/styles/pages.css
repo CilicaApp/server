@@ -1,0 +1,791 @@
+/*
+ * The account pages. Built from Cilica's tokens and the component styles in the app's
+ * docs/design-system/components/bundle.css (buttons, fields, focus ring), arranged like the
+ * setup window: one column on the canvas, Newsreader headings, the ridgeline at the bottom.
+ * No glass, no inner light, springs for everything that moves.
+ */
+@import "./fonts.css";
+@import "./tokens.css";
+
+/* ───────── Base ───────── */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
+  scrollbar-color: var(--ink-4) transparent;
+}
+body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: -0.006em;
+  font-optical-sizing: auto;
+  font-feature-settings: "cv05", "cv08";
+  caret-color: var(--accent-text);
+}
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+:where(button, input) {
+  font: inherit;
+  color: inherit;
+}
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+[tabindex="-1"]:focus {
+  outline: none;
+  box-shadow: none;
+}
+a {
+  color: var(--ink);
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  transition: text-decoration-color var(--dur-fast) var(--ease-out);
+}
+a:hover {
+  text-decoration-color: currentColor;
+}
+strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ───────── Frame ───────── */
+
+.shell {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shell-band {
+  position: relative;
+  z-index: 2;
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-5);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  background: url("../icon.svg") center / contain no-repeat;
+}
+.brand-name {
+  font-size: 15px;
+  font-weight: 640;
+  letter-spacing: -0.012em;
+}
+.brand-server {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.brand-server::before {
+  content: "";
+  width: 1px;
+  height: 14px;
+  background: var(--line-strong);
+}
+.shell-main {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  padding: clamp(24px, 9vh, 96px) var(--space-4) clamp(160px, 28vh, 260px);
+}
+.page {
+  width: min(384px, 100%);
+}
+.shell-foot {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  gap: var(--space-5);
+  padding: var(--space-4);
+  font-size: 12.5px;
+}
+.shell-foot a {
+  color: var(--ink-2);
+  font-weight: 450;
+}
+
+/* The ridgeline: Cilica's icon, stretched across the bottom of the page. Far ridges take the
+   canvas tinted with the scene colour; near ones darken towards ink (or night, in dark). */
+.ridgeline {
+  --ridge-far: color-mix(in oklab, var(--scene-tint) 16%, var(--bg-canvas));
+  --ridge-near: var(--ink);
+  position: absolute;
+  z-index: 0;
+  inset: auto 0 0;
+  height: clamp(130px, 24vh, 240px);
+  pointer-events: none;
+  opacity: 0.4;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 55%);
+  mask-image: linear-gradient(to bottom, transparent, black 55%);
+  animation: ridge-rise 1400ms var(--ease-out) 200ms both;
+}
+.ridgeline svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ridge-1 {
+  fill: color-mix(in oklab, var(--ridge-near) 4%, var(--ridge-far));
+}
+.ridge-2 {
+  fill: color-mix(in oklab, var(--ridge-near) 14%, var(--ridge-far));
+}
+.ridge-3 {
+  fill: color-mix(in oklab, var(--ridge-near) 28%, var(--ridge-far));
+}
+.ridge-4 {
+  fill: color-mix(in oklab, var(--ridge-near) 44%, var(--ridge-far));
+}
+.ridge-5 {
+  fill: color-mix(in oklab, var(--ridge-near) 64%, var(--ridge-far));
+}
+.ridge-6 {
+  fill: color-mix(in oklab, var(--ridge-near) 86%, var(--ridge-far));
+}
+@media (prefers-color-scheme: dark) {
+  .ridgeline {
+    --ridge-far: color-mix(in oklab, var(--scene-tint) 22%, var(--bg-raised));
+    --ridge-near: #0b0a09;
+    opacity: 0.7;
+  }
+}
+@keyframes ridge-rise {
+  from {
+    opacity: 0;
+    transform: translateY(32px);
+  }
+}
+
+/* ───────── Steps ───────── */
+
+.step {
+  display: flex;
+  flex-direction: column;
+  animation: step-in var(--spring-gentle-dur) var(--spring-gentle) both;
+}
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.step h1 {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-serif);
+  font-weight: 500;
+  font-size: 34px;
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.lead {
+  margin: 0 0 var(--space-6);
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.step h1 + .form,
+.step h1 + .notice-region {
+  margin-top: var(--space-3);
+}
+.fine {
+  margin: var(--space-4) 0 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+.form + .fine {
+  margin-top: var(--space-5);
+}
+.with-icon {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+}
+.with-icon .icon {
+  margin-top: 1px;
+}
+.aside {
+  margin: var(--space-8) 0 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.account-line {
+  padding-top: var(--space-5);
+  border-top: 0.5px solid var(--line-strong);
+}
+.stack {
+  display: grid;
+  gap: var(--space-2);
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: var(--space-4) calc(var(--space-3) * -1) 0;
+}
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+}
+.loading {
+  display: grid;
+  place-items: center;
+  min-height: 240px;
+  color: var(--ink-3);
+}
+.divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-5) 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 0.5px;
+  background: var(--line-strong);
+}
+
+/* Finished steps: a soft success disc with a tick that draws itself */
+.done-mark {
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--space-5);
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--success-soft);
+  color: var(--success);
+  animation: done-pop var(--spring-bouncy-dur) var(--spring-bouncy) both;
+}
+@keyframes done-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+.done-tick path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: tick-draw 420ms var(--ease-out) 180ms forwards;
+}
+@keyframes tick-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Numbered next steps on the welcome page */
+.steps {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 22px;
+}
+.steps li + li {
+  margin-top: var(--space-1);
+}
+.steps li::marker {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───────── Fields ───────── */
+
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+.form > .button {
+  margin-top: var(--space-1);
+}
+.field {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.field-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+.field-label label {
+  font-weight: 550;
+}
+.field-label a {
+  font-weight: 450;
+  color: var(--ink-2);
+}
+.input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--size-control-lg);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border-radius: calc(var(--radius-md) * var(--sq));
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  transition:
+    box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+.input:hover {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.input:focus-within {
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-text),
+    0 0 0 3px var(--accent-soft);
+}
+.input input {
+  all: unset;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  font-size: 15px;
+  color: var(--ink);
+  caret-color: var(--accent-text);
+}
+.input input::placeholder {
+  color: var(--ink-4);
+}
+.input-error,
+.input-error:hover {
+  box-shadow:
+    inset 0 0 0 1px var(--danger),
+    0 0 0 3px var(--danger-soft);
+  animation: shake 320ms var(--ease-out);
+}
+@keyframes shake {
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-2px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+.input-code input {
+  font-size: 18px;
+  font-weight: 550;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum", "case";
+}
+.field-hint,
+.field-error {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.field-hint {
+  color: var(--ink-3);
+}
+.field-hint [data-ok] {
+  color: var(--ink-2);
+}
+.field-error {
+  color: var(--danger);
+}
+
+/* ───────── Buttons ───────── */
+
+.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--size-control-lg);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: calc(var(--radius-lg) * var(--sq) - 2px);
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: -0.006em;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out),
+    transform var(--spring-snappy-dur) var(--spring-snappy);
+}
+.button:active {
+  transform: scale(0.97);
+  transition-duration: var(--dur-instant);
+  transition-timing-function: var(--ease-out);
+}
+.button[disabled] {
+  pointer-events: none;
+}
+.button[disabled]:not([aria-busy]) {
+  opacity: 0.45;
+}
+.button-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.button-label[data-hidden] {
+  opacity: 0;
+}
+.button > .spinner {
+  position: absolute;
+}
+.stack > .button,
+.form > .button {
+  width: 100%;
+}
+.button-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 500;
+  box-shadow: var(--shadow-xs);
+}
+.button-primary:hover {
+  background: var(--accent-hover);
+  box-shadow: var(--shadow-sm);
+}
+.button-secondary {
+  background: var(--bg-raised);
+  color: var(--ink);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--shadow-xs);
+}
+.button-secondary:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--shadow-sm);
+}
+.button-secondary:active {
+  transform: translateY(0) scale(0.97);
+}
+.button-secondary .icon {
+  color: var(--ink-2);
+}
+.button-ghost {
+  height: var(--size-control);
+  padding: 0 var(--space-3);
+  align-self: flex-start;
+  border-radius: calc(var(--radius-md) * var(--sq));
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.step > .button-ghost {
+  margin-left: calc(var(--space-3) * -1);
+}
+.stack > .button-ghost {
+  justify-self: center;
+  width: auto;
+}
+.button-ghost:hover {
+  background: var(--fill-hover);
+  color: var(--ink);
+}
+.button-ghost:active {
+  background: var(--fill-press);
+}
+.button-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.button-danger:hover {
+  background: var(--danger);
+  color: var(--bg-canvas);
+}
+.step > .button-primary {
+  align-self: stretch;
+  margin-top: var(--space-2);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-control);
+  height: var(--size-control);
+  border: 0;
+  border-radius: calc(var(--radius-sm) * var(--sq));
+  background: transparent;
+  color: var(--ink-3);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--spring-snappy-dur) var(--spring-snappy);
+}
+.icon-button:hover {
+  background: var(--fill-hover);
+  color: var(--ink);
+}
+.icon-button:active {
+  transform: scale(0.92);
+  transition-duration: var(--dur-instant);
+}
+.link-button {
+  all: unset;
+  font-weight: 550;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.link-button:hover {
+  text-decoration-color: currentColor;
+}
+.link-button:focus-visible {
+  box-shadow: var(--focus);
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.75px solid currentColor;
+  border-top-color: transparent;
+  animation: spin 700ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ───────── Notices ───────── */
+
+.notice-region:empty {
+  display: none;
+}
+.notice-region {
+  margin-bottom: var(--space-4);
+}
+.notice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 10px var(--space-3);
+  border-radius: calc(var(--radius-md) * var(--sq));
+  font-size: 13.5px;
+  line-height: 19px;
+  animation: notice-in var(--spring-snappy-dur) var(--spring-snappy) both;
+}
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.notice .icon {
+  margin-top: 1.5px;
+}
+.notice-danger {
+  background: var(--danger-soft);
+  color: var(--ink);
+}
+.notice-danger .icon {
+  color: var(--danger);
+}
+.notice-info {
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--success-soft);
+  color: var(--ink);
+}
+
+/* ───────── Device code and server address ───────── */
+
+.user-code {
+  margin: var(--space-3) 0 var(--space-4);
+  padding: var(--space-5) var(--space-4);
+  border-radius: calc(var(--radius-lg) * var(--sq));
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--shadow-sm);
+  text-align: center;
+  font-size: 34px;
+  line-height: 40px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum", "case", "cv05", "cv08";
+  white-space: nowrap;
+}
+.step h1 + .user-code {
+  margin-top: var(--space-4);
+}
+.user-code + .lead {
+  margin-bottom: var(--space-3);
+  color: var(--ink);
+}
+.address {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--size-control-lg);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border-radius: calc(var(--radius-md) * var(--sq));
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+.address code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* ───────── Squircles where the engine draws them ───────── */
+
+@supports (corner-shape: squircle) {
+  .input,
+  .button,
+  .icon-button,
+  .notice,
+  .user-code,
+  .address {
+    corner-shape: squircle;
+  }
+}
+
+/* ───────── Phones ───────── */
+
+@media (max-width: 520px) {
+  .shell-band {
+    padding: 0 var(--space-4);
+  }
+  .step h1 {
+    font-size: 30px;
+  }
+  /* 16px keeps iOS from zooming into the field */
+  .input input {
+    font-size: 16px;
+  }
+  .user-code {
+    font-size: 28px;
+    letter-spacing: 0.06em;
+  }
+}
+
+/* ───────── Reduce motion: keep feedback, drop travel ───────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .step,
+  .notice,
+  .done-mark,
+  .ridgeline {
+    animation: fade-in var(--dur-fast) linear both;
+  }
+  .input-error {
+    animation: none;
+  }
+  .done-tick path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .button,
+  .icon-button {
+    transition-duration: var(--dur-fast) !important;
+    transition-timing-function: linear !important;
+  }
+  .button:active,
+  .button-secondary:hover,
+  .icon-button:active {
+    transform: none;
+  }
+  .spinner {
+    animation: pulse 1.2s linear infinite;
+    border-top-color: currentColor;
+    border-right-color: transparent;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}

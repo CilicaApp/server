@@ -1,0 +1,93 @@
+/**
+ * The account pages' entry: loads the server's capabilities, then shows the page for the path.
+ */
+import { StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ApiError, type Capabilities, getCapabilities } from "./api.ts";
+import { DevicePage } from "./pages/Device.tsx";
+import { ForgotPasswordPage, ResetPasswordPage } from "./pages/Password.tsx";
+import { SignInPage } from "./pages/SignIn.tsx";
+import { SignUpPage } from "./pages/SignUp.tsx";
+import { WelcomePage } from "./pages/Welcome.tsx";
+import { useLocation } from "./router.ts";
+import { Button, Loading, Notice, ServerContext, Shell, Step } from "./ui.tsx";
+
+/** Browser tab titles, by page. */
+const TITLES: Record<string, (server: string) => string> = {
+  "/signin": (server) => `Sign in to ${server}`,
+  "/signup": (server) => `Create an account on ${server}`,
+  "/device": () => "Sign in to Cilica",
+  "/forgot-password": () => "Reset your password",
+  "/reset-password": () => "Choose a new password",
+  "/welcome": (server) => `Welcome to ${server}`,
+};
+
+/** Picks the page for the current path. Unknown paths show sign in. */
+function Page({ path, params }: { path: string; params: URLSearchParams }) {
+  switch (path) {
+    case "/signup":
+      return <SignUpPage params={params} />;
+    case "/device":
+      return <DevicePage params={params} />;
+    case "/forgot-password":
+      return <ForgotPasswordPage />;
+    case "/reset-password":
+      return <ResetPasswordPage params={params} />;
+    case "/welcome":
+      return <WelcomePage params={params} />;
+    default:
+      return <SignInPage params={params} />;
+  }
+}
+
+/** The app: capabilities first, then the page in the frame. */
+function App() {
+  const { path, params } = useLocation();
+  const [server, setServer] = useState<Capabilities | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    setError(null);
+    getCapabilities()
+      .then(setServer)
+      .catch((caught) =>
+        setError(caught instanceof ApiError ? caught.message : String(caught)),
+      );
+  };
+  useEffect(load, []);
+
+  // The tab says where you are
+  useEffect(() => {
+    document.title = (TITLES[path] ?? TITLES["/signin"]!)(
+      server?.name ?? "Cilica",
+    );
+  }, [path, server]);
+
+  return (
+    <ServerContext.Provider value={server}>
+      <Shell server={server?.name ?? null}>
+        {server ? (
+          // The key restarts a page's state (and its entrance) when the path changes
+          <div className="page" key={`${path}?${params}`}>
+            <Page path={path} params={params} />
+          </div>
+        ) : error ? (
+          <Step title="Couldn't load this page">
+            <Notice>{error}</Notice>
+            <Button variant="primary" onClick={load}>
+              Try again
+            </Button>
+          </Step>
+        ) : (
+          <Loading />
+        )}
+      </Shell>
+    </ServerContext.Provider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

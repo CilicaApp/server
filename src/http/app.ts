@@ -4,7 +4,11 @@ import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
 import { keyRoutes } from "../keys/routes.ts";
+import { realtimeRoutes } from "../realtime/routes.ts";
+import { DiskBlobStore } from "../storage/blob-store.ts";
+import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
 import type { Services } from "../services.ts";
+import { WebPages } from "../web/pages.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
 /** Per-request values shared by middleware and handlers. */
@@ -24,6 +28,7 @@ const DEFAULT_BODY_LIMIT = 1024 * 1024;
  */
 export class HttpApp {
   readonly hono = new Hono<AppEnv>();
+  readonly pages: WebPages;
 
   constructor(private readonly services: Services) {
     const { config, logger } = services;
@@ -44,17 +49,23 @@ export class HttpApp {
         referrerPolicy: "no-referrer",
         crossOriginResourcePolicy: "same-origin",
         permissionsPolicy: { camera: [], microphone: [], geolocation: [] },
+        // Routes that need their own policy (the account pages) set it, and it's kept
+        overwrite: false,
       }),
     );
 
-    // Small bodies by default
-    app.use(
-      bodyLimit({
-        maxSize: DEFAULT_BODY_LIMIT,
-        onError: () => {
-          throw new HttpError(413, "too_large", "That request is too large.");
-        },
-      }),
+    // Small bodies by default; sync sets its own, larger limits
+    const smallBodies = bodyLimit({
+      maxSize: DEFAULT_BODY_LIMIT,
+      onError: () => {
+        throw new HttpError(413, "too_large", "That request is too large.");
+      },
+    });
+    app.use((c, next) =>
+      c.req.path.startsWith("/api/v1/sync/") ||
+      c.req.path.startsWith("/blob-data/")
+        ? next()
+        : smallBodies(c, next),
     );
 
     // Errors become `{ error: { code, message } }`; unexpected ones are logged, never echoed
@@ -113,7 +124,17 @@ export class HttpApp {
 
     // Versioned client API
     app.route("/api/v1", accountRoutes(services));
+
     app.route("/api/v1", keyRoutes(services));
+    if (services.blobStore instanceof DiskBlobStore) {
+      app.route("/blob-data", diskBlobRoutes(services.blobStore));
+    }
+    app.route("/api/v1/sync", syncRoutes(services));
+    app.route("/api/v1/realtime", realtimeRoutes(services));
+
+    // Account pages people see in a browser: sign in, device approval, password reset, welcome
+    this.pages = new WebPages({ development: config.isDevelopment });
+    app.route("/", this.pages.routes());
   }
 
   /** Mounts a feature module's routes under `path`. */

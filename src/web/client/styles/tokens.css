@@ -1,0 +1,267 @@
+/*
+ * Cilica's design tokens, the subset the account pages use.
+ *
+ * Copied by hand from the app's generated tokens.css (Cilica repo: docs/design-system/tokens.json,
+ * built by tools/build-tokens.py) and the motion variables in components/bundle.css. Values must
+ * stay identical to the app's; when the app's tokens change, copy the changed lines here. Names are
+ * the same as the app's so component styles read the same in both places.
+ *
+ * Light is the base; dark follows the system setting. There's no theme switch on these pages.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Grounds and ink (light) */
+  --bg-window: #eeecea;
+  --bg-canvas: #fdfbfa;
+  --bg-raised: #ffffff;
+  --bg-sunken: #f5f3f1;
+  --ink: #1c1a18;
+  --ink-2: #585551;
+  --ink-3: #6b6763;
+  --ink-4: #a7a4a1;
+  --fill-hover: #1c1a180d;
+  --fill-press: #1c1a1817;
+  --line: #1c1a1817;
+  --line-strong: #1c1a1829;
+
+  /* Accent and status (light) */
+  --accent: #302d2b;
+  --accent-hover: #262321;
+  --on-accent: #fdfbfa;
+  --accent-text: #383532;
+  --accent-soft: #eae7e5;
+  --success: #007760;
+  --success-soft: #e4f9f1;
+  --danger: #c22826;
+  --danger-soft: #ffeae8;
+  --warning: #846100;
+  --warning-soft: #faf2d4;
+  --scene-tint: #fa9524;
+
+  /* Elevation (light) */
+  --shadow-xs: 0 1px 1px rgba(28, 25, 22, 0.06);
+  --shadow-sm:
+    0 1px 2px rgba(28, 25, 22, 0.06), 0 2px 6px rgba(28, 25, 22, 0.05);
+
+  /* Spacing, radius and size */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --radius-xs: 5px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+  --size-control-sm: 28px;
+  --size-control: 32px;
+  --size-control-lg: 40px;
+  --size-icon: 18px;
+  --size-icon-sm: 16px;
+
+  /* Type families: Inter and Newsreader are bundled and served from this origin */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, sans-serif;
+  --font-serif: "Newsreader Variable", "Newsreader", ui-serif, Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Motion: springs generated from Motion's { type: "spring", visualDuration, bounce } */
+  --spring-snappy: linear(
+    0,
+    0.0351,
+    0.1194,
+    0.2283,
+    0.3452,
+    0.4595,
+    0.5646,
+    0.6575,
+    0.7366,
+    0.8023,
+    0.8554,
+    0.8974,
+    0.9298,
+    0.9542,
+    0.9722,
+    0.985,
+    0.9939,
+    0.9997,
+    1.0033,
+    1.0053,
+    1.0061,
+    1.0063,
+    1.0059,
+    1.0054,
+    1.0047,
+    1.0039,
+    1.0032,
+    1.0026,
+    1
+  );
+  --spring-snappy-dur: 330ms;
+  --spring-smooth: linear(
+    0,
+    0.0188,
+    0.0666,
+    0.1327,
+    0.2091,
+    0.2898,
+    0.3706,
+    0.4487,
+    0.5221,
+    0.5897,
+    0.6509,
+    0.7054,
+    0.7535,
+    0.7954,
+    0.8316,
+    0.8625,
+    0.8887,
+    0.9107,
+    0.929,
+    0.9442,
+    0.9566,
+    0.9668,
+    0.9749,
+    0.9814,
+    0.9866,
+    0.9906,
+    0.9937,
+    0.9961,
+    1
+  );
+  --spring-smooth-dur: 380ms;
+  --spring-bouncy: linear(
+    0,
+    0.0235,
+    0.0841,
+    0.1689,
+    0.2676,
+    0.3719,
+    0.4756,
+    0.5742,
+    0.6649,
+    0.7456,
+    0.8155,
+    0.8745,
+    0.923,
+    0.9616,
+    0.9913,
+    1.0132,
+    1.0286,
+    1.0385,
+    1.0439,
+    1.0459,
+    1.0453,
+    1.0429,
+    1.0392,
+    1.0347,
+    1.03,
+    1.0252,
+    1.0206,
+    1.0163,
+    1.0125,
+    1.0092,
+    1.0063,
+    1.004,
+    1.0021,
+    1.0007,
+    0.9996,
+    0.9988,
+    0.9983,
+    0.998,
+    0.9979,
+    0.9979,
+    1
+  );
+  --spring-bouncy-dur: 720ms;
+  --spring-gentle: linear(
+    0,
+    0.0373,
+    0.1231,
+    0.2294,
+    0.3399,
+    0.4451,
+    0.5403,
+    0.6235,
+    0.6946,
+    0.7542,
+    0.8035,
+    0.8437,
+    0.8764,
+    0.9026,
+    0.9236,
+    0.9402,
+    0.9534,
+    0.9637,
+    0.9719,
+    0.9782,
+    0.9832,
+    0.987,
+    0.99,
+    0.9923,
+    0.9941,
+    0.9955,
+    0.9965,
+    0.9974,
+    1
+  );
+  --spring-gentle-dur: 650ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+  --dur-instant: 80ms;
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 280ms;
+
+  /* Squircle multiplier and the keyboard focus ring */
+  --sq: 1;
+  --focus: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent-text);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-window: #131110;
+    --bg-canvas: #1b1917;
+    --bg-raised: #242220;
+    --bg-sunken: #171514;
+    --ink: #ebe9e7;
+    --ink-2: #b7b4b0;
+    --ink-3: #989591;
+    --ink-4: #575552;
+    --fill-hover: #ffffff0f;
+    --fill-press: #ffffff1a;
+    --line: #ffffff14;
+    --line-strong: #ffffff24;
+    --accent: #dad7d5;
+    --accent-hover: #e7e4e2;
+    --on-accent: #1b1917;
+    --accent-text: #d3d0ce;
+    --accent-soft: #353230;
+    --success: #52caa5;
+    --success-soft: #12352a;
+    --danger: #f97770;
+    --danger-soft: #47211e;
+    --warning: #e9c85e;
+    --warning-soft: #3a2f0f;
+    --scene-tint: #f79c36;
+    --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.4);
+    --shadow-sm:
+      0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  }
+}
+
+@supports (corner-shape: squircle) {
+  :root {
+    --sq: 1.45;
+  }
+}
