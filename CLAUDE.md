@@ -1,113 +1,35 @@
-Default to using Bun instead of Node.js.
+# Cilica Server
 
-- Use `bun <file>` instead of `node <file>` or `ts-node <file>`
-- Use `bun test` instead of `jest` or `vitest`
-- Use `bun check` instead of `tsc --noEmit`
-- Use `bun build <file.html|file.ts|file.css>` instead of `webpack` or `esbuild`
-- Use `bun install` instead of `npm install` or `yarn install` or `pnpm install`
-- Use `bun run <script>` instead of `npm run <script>` or `yarn run <script>` or `pnpm run <script>`
-- Use `bunx <package> <command>` instead of `npx <package> <command>`
-- Bun automatically loads .env, so don't use dotenv.
+The sync server for Cilica, a private, local-first notes app. It adds end-to-end encrypted sync and backup, sharing and realtime collaboration, cloud transcription and AI gateways, remote scheduled tasks, a built-in admin dashboard and a management API. Cilica Cloud and self-hosters run the **exact same build**.
 
-## APIs
+Read before writing code:
 
-- `Bun.serve()` supports WebSockets, HTTPS, and routes. Don't use `express`.
-- `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
-- `Bun.redis` for Redis. Don't use `ioredis`.
-- `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- `WebSocket` is built-in. Don't use `ws`.
-- Prefer `Bun.file` over `node:fs`'s readFile/writeFile
-- Bun.$`ls` instead of execa.
+- The plan: `../Cilica/docs/proposals/server-plan.md` (in the app repo). It decides the shape of every system here.
+- The encryption format: `../Cilica/docs/sync/crypto.md`. The server never decrypts content; clients do.
+- `docs/admin-design-system/` for anything in the admin dashboard (approved design system only).
 
-## Testing
+## Commands
 
-Use `bun test` to run tests.
+| What | Command |
+| --- | --- |
+| Run in development (hot reload) | `bun run dev` (needs `.env`; copy `.env.example` and fill `CILICA_MASTER_KEY` from `bun src/main.ts keygen`) |
+| Typecheck | `bun run typecheck` |
+| Format | `bun fmt` |
+| Test (needs a local Postgres with a `cilica_test` database) | `bun test` |
+| Generate a migration after changing `src/db/schema/` | `bun run db:generate --name <what_changed>` |
+| Regenerate Better Auth's tables after changing plugins | `bun run db:auth-schema`, then `db:generate` |
 
-```ts#index.test.ts
-import { test, expect } from "bun:test";
+## Rules
 
-test("hello world", () => {
-  expect(1).toBe(1);
-});
-```
-
-## Type checking
-
-Use `bun check` to type check the project. It reads `tsconfig.json` and reports the same errors as `tsc`.
-
-- `bun check src/index.ts` checks one file and what it imports
-- `bun --check src/index.ts`, `bun test --check` and `bun build --check` type check first, and do nothing else if there is an error
-
-## Frontend
-
-Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.
-
-Server:
-
-```ts#index.ts
-import index from "./index.html"
-
-Bun.serve({
-  routes: {
-    "/": index,
-    "/api/users/:id": {
-      GET: (req) => {
-        return new Response(JSON.stringify({ id: req.params.id }));
-      },
-    },
-  },
-  // optional websocket support
-  websocket: {
-    open: (ws) => {
-      ws.send("Hello, world!");
-    },
-    message: (ws, message) => {
-      ws.send(message);
-    },
-    close: (ws) => {
-      // handle close
-    }
-  },
-  development: {
-    hmr: true,
-    console: true,
-  }
-})
-```
-
-HTML files can import .tsx, .jsx or .js files directly and Bun's bundler will transpile & bundle automatically. `<link>` tags can point to stylesheets and Bun's CSS bundler will bundle.
-
-```html#index.html
-<html>
-  <body>
-    <h1>Hello, world!</h1>
-    <script type="module" src="./frontend.tsx"></script>
-  </body>
-</html>
-```
-
-With the following `frontend.tsx`:
-
-```tsx#frontend.tsx
-import React from "react";
-import { createRoot } from "react-dom/client";
-
-// import .css files directly and it works
-import './index.css';
-
-const root = createRoot(document.body);
-
-export default function Frontend() {
-  return <h1>Hello, world!</h1>;
-}
-
-root.render(<Frontend />);
-```
-
-Then, run index.ts
-
-```sh
-bun --hot ./index.ts
-```
-
-For more information, read the Bun API docs in `node_modules/bun-types/docs/**.mdx`.
+- **Bun first.** Use Bun's built-ins before adding a package: `Bun.serve`, `Bun.sql`, `Bun.redis`, `Bun.s3`, `Bun.password`, `Bun.CryptoHasher`, Web Crypto, `Bun.cron`, `bun test`, HTML imports for frontends (no Vite), `Bun.file`, `Bun.$`. A new dependency needs a stated reason a built-in can't meet. Add with `bun add` (never hand-type versions). Bun's API docs are in `node_modules/bun-types/docs/`.
+- **No content, keys or tokens in the server's hands.** Content arrives encrypted and stays that way. Never add an endpoint, log line, job payload or audit entry that could hold plaintext content or keys. One-time secrets that must pass through a job are sealed with `SecretBox`.
+- **One build for every scale.** Nothing Cilica-only lives here (payments are in a separate billing service that uses the management API). Anything that needs shared state across nodes goes through an adapter with a single-node implementation, so self-hosters only need Postgres.
+- **Logs** go through `Logger` with structured fields, never values interpolated into messages. Redaction is by field name.
+- **Admin actions are audited.** Every change made from the dashboard or management API calls `AuditLog.record` in the same transaction.
+- **Errors** thrown to clients are `HttpError`s whose messages are written for people: what went wrong and what to do next. Sentence case, plain verbs, no emoji.
+- **Code style:** related state and behaviour grouped in classes; a `/** */` doc comment on every class, function and method (purpose and non-obvious contract, minimal); brief heading comments above each group of lines inside bodies; `// ---------- Section ---------- //` dividers in multi-section files.
+- **IDs** are UUIDv7 (`Bun.randomUUIDv7()`).
+- **Migrations** are generated by drizzle-kit and must be safe to run online (expand, migrate, contract; no long locks).
+- **Tests** run against a real Postgres. Every feature gets tests, including a check that sensitive values never reach logs.
+- **Git:** never push. Never add attribution lines to commits.
+- **Licence:** the Cilica Server License (`LICENSE.md`). It's source-available; never call it open source.
