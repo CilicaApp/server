@@ -4,7 +4,14 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { defaultAc, userAc } from "better-auth/plugins/admin/access";
-import { admin, bearer, deviceAuthorization, magicLink, organization, twoFactor } from "better-auth/plugins";
+import {
+  admin,
+  bearer,
+  deviceAuthorization,
+  magicLink,
+  organization,
+  twoFactor,
+} from "better-auth/plugins";
 import type { SecondaryStorage } from "@better-auth/core/db";
 import type { Config } from "../config.ts";
 import { deriveKey } from "../crypto/secret-box.ts";
@@ -27,8 +34,14 @@ export type AdminRole = (typeof ADMIN_ROLES)[number];
  */
 const authRoles = {
   user: userAc,
-  owner: defaultAc.newRole({ user: ["list", "get", "update", "ban", "delete", "set-role"], session: ["list", "revoke"] }),
-  admin: defaultAc.newRole({ user: ["list", "get", "update", "ban", "delete"], session: ["list", "revoke"] }),
+  owner: defaultAc.newRole({
+    user: ["list", "get", "update", "ban", "delete", "set-role"],
+    session: ["list", "revoke"],
+  }),
+  admin: defaultAc.newRole({
+    user: ["list", "get", "update", "ban", "delete"],
+    session: ["list", "revoke"],
+  }),
   support: defaultAc.newRole({ user: ["list", "get"], session: ["list"] }),
   billing: defaultAc.newRole({ user: ["list", "get"] }),
 };
@@ -70,9 +83,13 @@ export async function createAuth(deps: AuthDependencies) {
   const publicUrl = config.publicUrl;
 
   // Better Auth's signing secret is derived from the master key, so operators manage one secret
-  const secret = Buffer.from(await deriveKey(config.masterKey, "better-auth")).toString("base64");
+  const secret = Buffer.from(
+    await deriveKey(config.masterKey, "better-auth"),
+  ).toString("base64");
   const previousSecret = config.previousMasterKey
-    ? Buffer.from(await deriveKey(config.previousMasterKey, "better-auth")).toString("base64")
+    ? Buffer.from(
+        await deriveKey(config.previousMasterKey, "better-auth"),
+      ).toString("base64")
     : undefined;
 
   const options = {
@@ -80,7 +97,12 @@ export async function createAuth(deps: AuthDependencies) {
     baseURL: publicUrl.origin,
     basePath: "/api/auth",
     secret,
-    secrets: previousSecret ? [{ version: 2, value: secret }, { version: 1, value: previousSecret }] : undefined,
+    secrets: previousSecret
+      ? [
+          { version: 2, value: secret },
+          { version: 1, value: previousSecret },
+        ]
+      : undefined,
     database: drizzleAdapter(db.primary, { provider: "pg", schema }),
     secondaryStorage: deps.secondaryStorage,
     trustedOrigins: [publicUrl.origin],
@@ -95,7 +117,8 @@ export async function createAuth(deps: AuthDependencies) {
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: 60 * 60,
       password: {
-        hash: (password) => Bun.password.hash(password, { algorithm: "argon2id" }),
+        hash: (password) =>
+          Bun.password.hash(password, { algorithm: "argon2id" }),
         verify: ({ hash, password }) => Bun.password.verify(password, hash),
       },
       sendResetPassword: async ({ user, url }) => {
@@ -111,11 +134,12 @@ export async function createAuth(deps: AuthDependencies) {
       },
     },
 
-    // Sessions: long-lived for apps, refreshed daily, cached in a signed cookie for 5 minutes
+    // Sessions: long-lived for apps and refreshed daily. No cookie cache, so suspending an
+    // account or signing it out takes effect on its very next request
     session: {
       expiresIn: 60 * 60 * 24 * 30,
       updateAge: 60 * 60 * 24,
-      cookieCache: { enabled: true, maxAge: 5 * 60 },
+      cookieCache: { enabled: false },
     },
 
     rateLimit: {
@@ -177,10 +201,18 @@ export async function createAuth(deps: AuthDependencies) {
           await outbox.send(await templates.signInLink(email, url));
         },
       }),
-      passkey({ rpID: publicUrl.hostname, rpName: "Cilica", origin: publicUrl.origin }),
+      passkey({
+        rpID: publicUrl.hostname,
+        rpName: "Cilica",
+        origin: publicUrl.origin,
+      }),
       twoFactor({ issuer: "Cilica" }),
       organization({ allowUserToCreateOrganization: false }),
-      admin({ defaultRole: "user", adminRoles: [...ADMIN_ROLES], roles: authRoles }),
+      admin({
+        defaultRole: "user",
+        adminRoles: [...ADMIN_ROLES],
+        roles: authRoles,
+      }),
     ],
 
     // Request-level checks, which surface clear errors to the person signing up or in
@@ -192,11 +224,23 @@ export async function createAuth(deps: AuthDependencies) {
         }
 
         // Sign-in methods the admin turned off
-        if (ctx.path === "/sign-in/email" && !(await settings.get("auth.password"))) {
-          throw new APIError("FORBIDDEN", { message: "Signing in with a password is turned off on this server. Use a sign-in link or a passkey." });
+        if (
+          ctx.path === "/sign-in/email" &&
+          !(await settings.get("auth.password"))
+        ) {
+          throw new APIError("FORBIDDEN", {
+            message:
+              "Signing in with a password is turned off on this server. Use a sign-in link or a passkey.",
+          });
         }
-        if (ctx.path.startsWith("/sign-in/magic-link") && !(await settings.get("auth.magicLink"))) {
-          throw new APIError("FORBIDDEN", { message: "Sign-in links are turned off on this server. Use your password or a passkey." });
+        if (
+          ctx.path.startsWith("/sign-in/magic-link") &&
+          !(await settings.get("auth.magicLink"))
+        ) {
+          throw new APIError("FORBIDDEN", {
+            message:
+              "Sign-in links are turned off on this server. Use your password or a passkey.",
+          });
         }
       }),
     },
@@ -222,7 +266,10 @@ export async function createAuth(deps: AuthDependencies) {
 export type Auth = Awaited<ReturnType<typeof createAuth>>;
 
 /** Throws a Better Auth error when the server's sign-up policy doesn't let this email sign up. */
-async function assertSignupAllowed(settings: Settings, email: string): Promise<void> {
+async function assertSignupAllowed(
+  settings: Settings,
+  email: string,
+): Promise<void> {
   const policy = await settings.get("signup.policy");
 
   switch (policy) {
@@ -235,13 +282,20 @@ async function assertSignupAllowed(settings: Settings, email: string): Promise<v
       const domain = email.split("@").pop()?.toLowerCase() ?? "";
       const allowed = await settings.get("signup.allowedDomains");
       if (allowed.includes(domain)) return;
-      throw new APIError("FORBIDDEN", { message: "This server only lets people with certain email addresses sign up. Ask its admin for an invite." });
+      throw new APIError("FORBIDDEN", {
+        message:
+          "This server only lets people with certain email addresses sign up. Ask its admin for an invite.",
+      });
     }
 
     // Invite only, or closed
     case "invite":
-      throw new APIError("FORBIDDEN", { message: "This server is invite only. Ask its admin for an invite." });
+      throw new APIError("FORBIDDEN", {
+        message: "This server is invite only. Ask its admin for an invite.",
+      });
     case "closed":
-      throw new APIError("FORBIDDEN", { message: "This server isn't taking new accounts." });
+      throw new APIError("FORBIDDEN", {
+        message: "This server isn't taking new accounts.",
+      });
   }
 }

@@ -27,7 +27,9 @@ export class HttpError extends Error {
     return new HttpError(403, "forbidden", message);
   }
 
-  static notFound(message = "That doesn't exist, or you don't have access to it."): HttpError {
+  static notFound(
+    message = "That doesn't exist, or you don't have access to it.",
+  ): HttpError {
     return new HttpError(404, "not_found", message);
   }
 
@@ -36,9 +38,14 @@ export class HttpError extends Error {
   }
 
   static tooManyRequests(retryAfterSeconds: number): HttpError {
-    return new HttpError(429, "rate_limited", "Too many requests. Wait a moment and try again.", {
-      "retry-after": String(Math.ceil(retryAfterSeconds)),
-    });
+    return new HttpError(
+      429,
+      "rate_limited",
+      "Too many requests. Wait a moment and try again.",
+      {
+        "retry-after": String(Math.ceil(retryAfterSeconds)),
+      },
+    );
   }
 }
 

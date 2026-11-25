@@ -10,14 +10,14 @@ Read before writing code:
 
 ## Commands
 
-| What | Command |
-| --- | --- |
-| Run in development (hot reload) | `bun run dev` (needs `.env`; copy `.env.example` and fill `CILICA_MASTER_KEY` from `bun src/main.ts keygen`) |
-| Typecheck | `bun run typecheck` |
-| Format | `bun fmt` |
-| Test (needs a local Postgres with a `cilica_test` database) | `bun test` |
-| Generate a migration after changing `src/db/schema/` | `bun run db:generate --name <what_changed>` |
-| Regenerate Better Auth's tables after changing plugins | `bun run db:auth-schema`, then `db:generate` |
+| What                                                        | Command                                                                                                      |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Run in development (hot reload)                             | `bun run dev` (needs `.env`; copy `.env.example` and fill `CILICA_MASTER_KEY` from `bun src/main.ts keygen`) |
+| Typecheck                                                   | `bun run typecheck`                                                                                          |
+| Format                                                      | `bun fmt`                                                                                                    |
+| Test (needs a local Postgres with a `cilica_test` database) | `bun test`                                                                                                   |
+| Generate a migration after changing `src/db/schema/`        | `bun run db:generate --name <what_changed>`                                                                  |
+| Regenerate Better Auth's tables after changing plugins      | `bun run db:auth-schema`, then `db:generate`                                                                 |
 
 ## Rules
 

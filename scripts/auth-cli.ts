@@ -26,4 +26,10 @@ const box = await SecretBox.create(config.masterKey);
 const settings = new Settings(db, box, new AuditLog(db));
 const outbox = new EmailOutbox(new JobQueue(db.sql, new Logger()), box);
 
-export const auth = await createAuth({ config, db, settings, outbox, templates: new EmailTemplates(async () => "Cilica") });
+export const auth = await createAuth({
+  config,
+  db,
+  settings,
+  outbox,
+  templates: new EmailTemplates(async () => "Cilica"),
+});

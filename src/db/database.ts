@@ -27,9 +27,17 @@ export class Database {
   private readonly clients: SQL[];
 
   private constructor(primaryClient: SQL, replicaClient: SQL | undefined) {
-    this.primary = drizzle({ client: primaryClient, schema, casing: "snake_case" });
-    this.reader = replicaClient ? drizzle({ client: replicaClient, schema, casing: "snake_case" }) : this.primary;
-    this.clients = replicaClient ? [primaryClient, replicaClient] : [primaryClient];
+    this.primary = drizzle({
+      client: primaryClient,
+      schema,
+      casing: "snake_case",
+    });
+    this.reader = replicaClient
+      ? drizzle({ client: replicaClient, schema, casing: "snake_case" })
+      : this.primary;
+    this.clients = replicaClient
+      ? [primaryClient, replicaClient]
+      : [primaryClient];
   }
 
   /** Opens the pools described by the config. Nothing connects until the first query. */
@@ -40,12 +48,17 @@ export class Database {
       idleTimeout: 30,
       connectionTimeout: 10,
       // Every statement gets a ceiling; long jobs set their own with SET LOCAL
-      connection: { statement_timeout: "15000", application_name: "cilica-server" },
+      connection: {
+        statement_timeout: "15000",
+        application_name: "cilica-server",
+      },
     };
 
     // Primary always, replica only if configured
     const primary = new SQL(config.env.DATABASE_URL, options);
-    const replica = config.env.DATABASE_REPLICA_URL ? new SQL(config.env.DATABASE_REPLICA_URL, options) : undefined;
+    const replica = config.env.DATABASE_REPLICA_URL
+      ? new SQL(config.env.DATABASE_REPLICA_URL, options)
+      : undefined;
     return new Database(primary, replica);
   }
 
@@ -70,7 +83,9 @@ export class Database {
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
     } finally {
       // Release the lock and hand the connection back even if a migration failed
-      await connection`SELECT pg_advisory_unlock(${MIGRATION_LOCK})`.catch(() => undefined);
+      await connection`SELECT pg_advisory_unlock(${MIGRATION_LOCK})`.catch(
+        () => undefined,
+      );
       connection.release();
     }
     logger.info("database migrations are up to date");
@@ -88,6 +103,8 @@ export class Database {
 
   /** Closes every pool, waiting for queries in flight. */
   async close(): Promise<void> {
-    await Promise.all(this.clients.map((client) => client.close({ timeout: 10 })));
+    await Promise.all(
+      this.clients.map((client) => client.close({ timeout: 10 })),
+    );
   }
 }

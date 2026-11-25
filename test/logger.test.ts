@@ -3,7 +3,10 @@ import { Logger } from "../src/logger.ts";
 
 test("secrets, content and plain emails never reach a log line", () => {
   const lines: string[] = [];
-  const logger = new Logger({ sink: (line) => lines.push(line), fingerprintKey: new Uint8Array(32).fill(3) });
+  const logger = new Logger({
+    sink: (line) => lines.push(line),
+    fingerprintKey: new Uint8Array(32).fill(3),
+  });
 
   // Marker strings sent through every kind of sensitive field
   logger.info("marker test", {
@@ -17,7 +20,15 @@ test("secrets, content and plain emails never reach a log line", () => {
   });
 
   const output = lines.join("\n");
-  for (const marker of ["MARKER-1", "MARKER-2", "MARKER-3", "MARKER-4", "MARKER-5", "marker6@example.com", "MARKER-7"]) {
+  for (const marker of [
+    "MARKER-1",
+    "MARKER-2",
+    "MARKER-3",
+    "MARKER-4",
+    "MARKER-5",
+    "marker6@example.com",
+    "MARKER-7",
+  ]) {
     expect(output).not.toContain(marker);
   }
   expect(output).toContain("email:");
@@ -25,7 +36,10 @@ test("secrets, content and plain emails never reach a log line", () => {
 
 test("levels below the threshold are dropped", () => {
   const lines: string[] = [];
-  const logger = new Logger({ level: "warn", sink: (line) => lines.push(line) });
+  const logger = new Logger({
+    level: "warn",
+    sink: (line) => lines.push(line),
+  });
   logger.info("quiet");
   logger.warn("loud");
   expect(lines).toHaveLength(1);

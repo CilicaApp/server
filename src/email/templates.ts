@@ -9,8 +9,20 @@ function escape(value: string): string {
  * Builds a short, plain email with one action link. Plain text first; the HTML version is the
  * same words with the link as a button. No tracking pixels, no remote images.
  */
-function actionEmail(to: string, subject: string, lines: string[], action: { label: string; url: string }, footer: string): Email {
-  const text = [...lines, "", `${action.label}: ${action.url}`, "", footer].join("\n");
+function actionEmail(
+  to: string,
+  subject: string,
+  lines: string[],
+  action: { label: string; url: string },
+  footer: string,
+): Email {
+  const text = [
+    ...lines,
+    "",
+    `${action.label}: ${action.url}`,
+    "",
+    footer,
+  ].join("\n");
   const html = `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:15px;line-height:1.5;color:#1d1d1f;max-width:520px;margin:32px auto;padding:0 16px">
 ${lines.map((line) => `<p>${escape(line)}</p>`).join("\n")}
 <p><a href="${escape(action.url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#1d1d1f;color:#fff;text-decoration:none">${escape(action.label)}</a></p>
@@ -32,7 +44,9 @@ export class EmailTemplates {
     return actionEmail(
       to,
       `Confirm your email for ${name}`,
-      [`Confirm this is your email address to finish setting up your ${name} account.`],
+      [
+        `Confirm this is your email address to finish setting up your ${name} account.`,
+      ],
       { label: "Confirm email", url },
       "If you didn't create an account, you can ignore this email.",
     );
@@ -44,7 +58,9 @@ export class EmailTemplates {
     return actionEmail(
       to,
       `Sign in to ${name}`,
-      [`Use this link to sign in to ${name}. It works once and expires in 10 minutes.`],
+      [
+        `Use this link to sign in to ${name}. It works once and expires in 10 minutes.`,
+      ],
       { label: "Sign in", url },
       "If you didn't ask to sign in, you can ignore this email. Nobody can sign in without the link.",
     );

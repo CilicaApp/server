@@ -6,5 +6,7 @@ export default defineConfig({
   schema: "./src/db/schema/index.ts",
   out: "./drizzle",
   casing: "snake_case",
-  dbCredentials: { url: process.env.DATABASE_URL ?? "postgres://localhost/cilica" },
+  dbCredentials: {
+    url: process.env.DATABASE_URL ?? "postgres://localhost/cilica",
+  },
 });

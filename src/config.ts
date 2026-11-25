@@ -7,14 +7,20 @@ export const ROLES = ["api", "realtime", "worker"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Comma-separated list parser for environment variables. */
-const csv = z
-  .string()
-  .transform((value) => value.split(",").map((part) => part.trim()).filter(Boolean));
+const csv = z.string().transform((value) =>
+  value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean),
+);
 
 /** Base64 string that must decode to exactly 32 bytes. */
-const key32 = z.string().refine((value) => Buffer.from(value, "base64").byteLength === 32, {
-  message: "must be 32 random bytes, base64-encoded (generate one with `cilica-server keygen`)",
-});
+const key32 = z
+  .string()
+  .refine((value) => Buffer.from(value, "base64").byteLength === 32, {
+    message:
+      "must be 32 random bytes, base64-encoded (generate one with `cilica-server keygen`)",
+  });
 
 /**
  * Environment schema. Every setting the server needs before it can reach its database lives here.
@@ -76,23 +82,31 @@ export class Config {
     this.env = env;
 
     // Expand `all` into every role
-    const roles = env.CILICA_ROLES.includes("all") ? [...ROLES] : (env.CILICA_ROLES as Role[]);
+    const roles = env.CILICA_ROLES.includes("all")
+      ? [...ROLES]
+      : (env.CILICA_ROLES as Role[]);
     this.roles = new Set(roles);
 
     this.publicUrl = new URL(env.CILICA_PUBLIC_URL);
-    this.masterKey = new Uint8Array(Buffer.from(env.CILICA_MASTER_KEY, "base64"));
+    this.masterKey = new Uint8Array(
+      Buffer.from(env.CILICA_MASTER_KEY, "base64"),
+    );
     this.previousMasterKey = env.CILICA_MASTER_KEY_PREVIOUS
       ? new Uint8Array(Buffer.from(env.CILICA_MASTER_KEY_PREVIOUS, "base64"))
       : undefined;
   }
 
   /** Parses the given environment (defaults to `process.env`) or throws a `ConfigError`. */
-  static load(source: Record<string, string | undefined> = process.env): Config {
+  static load(
+    source: Record<string, string | undefined> = process.env,
+  ): Config {
     const parsed = EnvSchema.safeParse(source);
 
     // Collect every problem so the operator can fix them in one go
     if (!parsed.success) {
-      const problems = parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+      const problems = parsed.error.issues.map(
+        (issue) => `${issue.path.join(".")}: ${issue.message}`,
+      );
       throw new ConfigError(problems);
     }
 
@@ -102,7 +116,10 @@ export class Config {
     if (env.CILICA_STORAGE === "s3" && !env.S3_BUCKET) {
       problems.push("S3_BUCKET: required when CILICA_STORAGE is s3");
     }
-    if (env.NODE_ENV === "production" && new URL(env.CILICA_PUBLIC_URL).protocol !== "https:") {
+    if (
+      env.NODE_ENV === "production" &&
+      new URL(env.CILICA_PUBLIC_URL).protocol !== "https:"
+    ) {
       problems.push("CILICA_PUBLIC_URL: must use https in production");
     }
     if (problems.length > 0) throw new ConfigError(problems);
@@ -131,7 +148,9 @@ export class Config {
       roles: [...this.roles],
       publicUrl: this.publicUrl.origin,
       port: this.env.CILICA_PORT,
-      admin: this.env.CILICA_ADMIN_ENABLED ? (this.env.CILICA_ADMIN_PORT ?? "same port") : "off",
+      admin: this.env.CILICA_ADMIN_ENABLED
+        ? (this.env.CILICA_ADMIN_PORT ?? "same port")
+        : "off",
       storage: this.env.CILICA_STORAGE,
       clustered: this.isClustered,
       replica: this.env.DATABASE_REPLICA_URL !== undefined,
@@ -142,7 +161,9 @@ export class Config {
 /** Raised when the environment is missing or has invalid settings. */
 export class ConfigError extends Error {
   constructor(readonly problems: string[]) {
-    super(`The server's settings have problems:\n  - ${problems.join("\n  - ")}`);
+    super(
+      `The server's settings have problems:\n  - ${problems.join("\n  - ")}`,
+    );
     this.name = "ConfigError";
   }
 }

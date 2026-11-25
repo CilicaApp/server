@@ -32,7 +32,9 @@ export class EmailOutbox {
     this.queue.register<{ sealed: string }>(
       QUEUE,
       async (job) => {
-        const email = JSON.parse(await this.box.open(job.payload.sealed, CONTEXT)) as Email;
+        const email = JSON.parse(
+          await this.box.open(job.payload.sealed, CONTEXT),
+        ) as Email;
         await mailer.send(email);
       },
       { concurrency: 8, leaseMs: 60_000 },

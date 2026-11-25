@@ -20,13 +20,23 @@ const FORMAT = "cs1";
  * Derives independent 32-byte subkeys from a master key with HKDF-SHA-256, one per purpose.
  * Two purposes never share key material, so leaking one derived key exposes nothing else.
  */
-export async function deriveKey(master: Uint8Array<ArrayBuffer>, purpose: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function deriveKey(
+  master: Uint8Array<ArrayBuffer>,
+  purpose: string,
+): Promise<Uint8Array<ArrayBuffer>> {
   // Import the master key as HKDF input keying material
-  const ikm = await crypto.subtle.importKey("raw", master, "HKDF", false, ["deriveBits"]);
+  const ikm = await crypto.subtle.importKey("raw", master, "HKDF", false, [
+    "deriveBits",
+  ]);
 
   // Expand with the purpose as the info string
   const bits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: encoder.encode("cilica-server/v1"), info: encoder.encode(purpose) },
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: encoder.encode("cilica-server/v1"),
+      info: encoder.encode(purpose),
+    },
     ikm,
     256,
   );
@@ -62,15 +72,26 @@ export class SecretBox {
   ) {}
 
   /** Builds a box from the master key (and the previous one during a rotation). */
-  static async create(master: Uint8Array<ArrayBuffer>, previousMaster?: Uint8Array<ArrayBuffer>): Promise<SecretBox> {
+  static async create(
+    master: Uint8Array<ArrayBuffer>,
+    previousMaster?: Uint8Array<ArrayBuffer>,
+  ): Promise<SecretBox> {
     // Derive the at-rest key from each master key
-    const ring = async (masterKey: Uint8Array<ArrayBuffer>): Promise<Keyring> => {
+    const ring = async (
+      masterKey: Uint8Array<ArrayBuffer>,
+    ): Promise<Keyring> => {
       const raw = await deriveKey(masterKey, "secrets-at-rest");
-      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+      const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+        "encrypt",
+        "decrypt",
+      ]);
       return { id: keyId(raw), key };
     };
 
-    return new SecretBox(await ring(master), previousMaster ? await ring(previousMaster) : undefined);
+    return new SecretBox(
+      await ring(master),
+      previousMaster ? await ring(previousMaster) : undefined,
+    );
   }
 
   /** Encrypts `plaintext` bound to `context`. Returns `cs1.<keyId>.<base64url(iv || ciphertext)>`. */
@@ -94,14 +115,24 @@ export class SecretBox {
   async open(sealed: string, context: string): Promise<string> {
     // Parse the envelope and pick the key that sealed it
     const [format, id, body] = sealed.split(".");
-    if (format !== FORMAT || !id || !body) throw new Error("Not a sealed value.");
-    const ring = [this.current, this.previous].find((candidate) => candidate?.id === id);
-    if (!ring) throw new Error("This value was sealed with a key the server no longer has.");
+    if (format !== FORMAT || !id || !body)
+      throw new Error("Not a sealed value.");
+    const ring = [this.current, this.previous].find(
+      (candidate) => candidate?.id === id,
+    );
+    if (!ring)
+      throw new Error(
+        "This value was sealed with a key the server no longer has.",
+      );
 
     // Split nonce from ciphertext and decrypt
     const packed = Buffer.from(body, "base64url");
     const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: packed.subarray(0, 12), additionalData: encoder.encode(context) },
+      {
+        name: "AES-GCM",
+        iv: packed.subarray(0, 12),
+        additionalData: encoder.encode(context),
+      },
       ring.key,
       packed.subarray(12),
     );
@@ -118,7 +149,9 @@ export class SecretBox {
 
 /** A random URL-safe token with `bytes` bytes of entropy. */
 export function randomToken(bytes = 32): string {
-  return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url");
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString(
+    "base64url",
+  );
 }
 
 /** SHA-256 hex digest, used to store tokens and API keys without keeping them. */
@@ -127,7 +160,10 @@ export function sha256Hex(value: string | Uint8Array<ArrayBuffer>): string {
 }
 
 /** HMAC-SHA-256 hex digest. */
-export function hmacHex(key: string | Uint8Array<ArrayBuffer>, message: string | Uint8Array<ArrayBuffer>): string {
+export function hmacHex(
+  key: string | Uint8Array<ArrayBuffer>,
+  message: string | Uint8Array<ArrayBuffer>,
+): string {
   return new Bun.CryptoHasher("sha256", key).update(message).digest("hex");
 }
 

@@ -9,7 +9,8 @@ import { Logger } from "../src/logger.ts";
 import { Services } from "../src/services.ts";
 
 /** Database URL for tests. */
-export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? "postgres://localhost/cilica_test";
+export const TEST_DATABASE_URL =
+  process.env.TEST_DATABASE_URL ?? "postgres://localhost/cilica_test";
 
 /** Public URL the test server pretends to have. */
 export const TEST_ORIGIN = "http://localhost:8080";
@@ -22,7 +23,9 @@ let reset: Promise<void> | undefined;
 /** Drops and recreates the test schema once per process, then applies migrations. */
 async function resetDatabase(): Promise<void> {
   const sql = new SQL(TEST_DATABASE_URL);
-  await sql.unsafe("DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public;");
+  await sql.unsafe(
+    "DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public;",
+  );
   await sql.close();
 }
 
@@ -42,16 +45,26 @@ export async function createTestServer(env: Record<string, string> = {}) {
     ...env,
   });
   const services = await Services.create(config);
-  await services.db.migrate(new Logger({ level: "error", sink: () => undefined }));
+  await services.db.migrate(
+    new Logger({ level: "error", sink: () => undefined }),
+  );
   const app = new HttpApp(services);
 
   /** Sends a request through the app as a client on the server's own origin would. */
-  const request = (path: string, init: RequestInit & { json?: unknown } = {}) => {
+  const request = (
+    path: string,
+    init: RequestInit & { json?: unknown } = {},
+  ) => {
     const headers = new Headers(init.headers);
     headers.set("origin", TEST_ORIGIN);
-    if (init.json !== undefined) headers.set("content-type", "application/json");
+    if (init.json !== undefined)
+      headers.set("content-type", "application/json");
     return app.hono.fetch(
-      new Request(`${TEST_ORIGIN}${path}`, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body }),
+      new Request(`${TEST_ORIGIN}${path}`, {
+        ...init,
+        headers,
+        body: init.json !== undefined ? JSON.stringify(init.json) : init.body,
+      }),
     );
   };
 
@@ -61,4 +74,9 @@ export async function createTestServer(env: Record<string, string> = {}) {
 /** A unique email for one test. */
 export function uniqueEmail(label = "person"): string {
   return `${label}-${Bun.randomUUIDv7().slice(-12)}@example.com`;
+}
+
+/** Reads a JSON response body loosely typed, for assertions. */
+export async function body(response: Response): Promise<any> {
+  return response.json();
 }

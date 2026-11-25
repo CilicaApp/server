@@ -52,7 +52,8 @@ export class Settings {
 
     // Then a fresh cached copy
     const cached = this.cache.get(key);
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.value as SettingValue<K>;
+    if (cached && Date.now() - cached.at < CACHE_MS)
+      return cached.value as SettingValue<K>;
 
     // Then the database, then the default
     const value = (await this.fromDatabase(key)) ?? SETTINGS[key].default;
@@ -61,34 +62,56 @@ export class Settings {
   }
 
   /** Changes a setting and records it in the audit log. Throws `SettingError` for bad input. */
-  async set<K extends SettingKey>(key: K, value: unknown, actor: Actor): Promise<void> {
+  async set<K extends SettingKey>(
+    key: K,
+    value: unknown,
+    actor: Actor,
+  ): Promise<void> {
     const definition = SETTINGS[key];
 
     // Refuse changes to environment-locked settings
     if (definition.env && this.env[definition.env] !== undefined) {
-      throw new SettingError(`This setting is fixed by the ${definition.env} environment variable. Change it there.`);
+      throw new SettingError(
+        `This setting is fixed by the ${definition.env} environment variable. Change it there.`,
+      );
     }
 
     // Validate against the setting's schema
     const parsed = definition.schema.safeParse(value);
     if (!parsed.success) {
-      throw new SettingError(`That value isn't valid: ${parsed.error.issues[0]?.message ?? "check the format"}.`);
+      throw new SettingError(
+        `That value isn't valid: ${parsed.error.issues[0]?.message ?? "check the format"}.`,
+      );
     }
 
     // Seal secrets, store plain values as JSON
     const row = definition.secret
-      ? { key, value: null, sealed: await this.box.seal(JSON.stringify(parsed.data), `setting:${key}`) }
+      ? {
+          key,
+          value: null,
+          sealed: await this.box.seal(
+            JSON.stringify(parsed.data),
+            `setting:${key}`,
+          ),
+        }
       : { key, value: parsed.data as object, sealed: null };
 
     // Write and audit together
-    const before = definition.secret ? undefined : { value: await this.get(key) };
+    const before = definition.secret
+      ? undefined
+      : { value: await this.get(key) };
     await this.db.primary.transaction(async (tx) => {
       await tx
         .insert(serverSetting)
         .values({ ...row, updatedBy: actor.id, updatedAt: new Date() })
         .onConflictDoUpdate({
           target: serverSetting.key,
-          set: { value: row.value, sealed: row.sealed, updatedBy: actor.id, updatedAt: new Date() },
+          set: {
+            value: row.value,
+            sealed: row.sealed,
+            updatedBy: actor.id,
+            updatedAt: new Date(),
+          },
         });
       await this.audit.record(
         actor,
@@ -97,7 +120,9 @@ export class Settings {
           targetType: "setting",
           targetId: key,
           before,
-          after: definition.secret ? { secret: "replaced" } : { value: parsed.data },
+          after: definition.secret
+            ? { secret: "replaced" }
+            : { value: parsed.data },
         },
         tx,
       );
@@ -115,8 +140,12 @@ export class Settings {
         key,
         description: definition.description,
         secret: definition.secret === true,
-        value: "secret" in definition && definition.secret ? value !== "" : value,
-        lockedBy: definition.env && this.env[definition.env] !== undefined ? definition.env : undefined,
+        value:
+          "secret" in definition && definition.secret ? value !== "" : value,
+        lockedBy:
+          definition.env && this.env[definition.env] !== undefined
+            ? definition.env
+            : undefined,
       });
     }
     return views;
@@ -129,8 +158,14 @@ export class Settings {
     for (const row of rows) {
       if (!row.sealed || !this.box.needsReseal(row.sealed)) continue;
       const context = `setting:${row.key}`;
-      const sealed = await this.box.seal(await this.box.open(row.sealed, context), context);
-      await this.db.primary.update(serverSetting).set({ sealed }).where(eq(serverSetting.key, row.key));
+      const sealed = await this.box.seal(
+        await this.box.open(row.sealed, context),
+        context,
+      );
+      await this.db.primary
+        .update(serverSetting)
+        .set({ sealed })
+        .where(eq(serverSetting.key, row.key));
       count++;
     }
     return count;
@@ -150,20 +185,31 @@ export class Settings {
       typeof defaultValue === "string"
         ? raw
         : Array.isArray(defaultValue)
-          ? raw.split(",").map((part) => part.trim()).filter(Boolean)
+          ? raw
+              .split(",")
+              .map((part) => part.trim())
+              .filter(Boolean)
           : JSON.parse(raw);
     const parsed = definition.schema.safeParse(candidate);
-    if (!parsed.success) throw new SettingError(`${definition.env} isn't valid: ${parsed.error.issues[0]?.message}.`);
+    if (!parsed.success)
+      throw new SettingError(
+        `${definition.env} isn't valid: ${parsed.error.issues[0]?.message}.`,
+      );
     return parsed.data;
   }
 
   /** Reads a stored value, opening it if it's a secret. Invalid stored values fall back to the default. */
   private async fromDatabase(key: SettingKey): Promise<unknown> {
-    const [row] = await this.db.primary.select().from(serverSetting).where(eq(serverSetting.key, key));
+    const [row] = await this.db.primary
+      .select()
+      .from(serverSetting)
+      .where(eq(serverSetting.key, key));
     if (!row) return undefined;
 
     // Open sealed secrets
-    const raw = row.sealed ? JSON.parse(await this.box.open(row.sealed, `setting:${key}`)) : row.value;
+    const raw = row.sealed
+      ? JSON.parse(await this.box.open(row.sealed, `setting:${key}`))
+      : row.value;
     const parsed = SETTINGS[key].schema.safeParse(raw);
     return parsed.success ? parsed.data : undefined;
   }

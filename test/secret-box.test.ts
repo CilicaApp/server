@@ -9,7 +9,9 @@ describe("SecretBox", () => {
     const box = await SecretBox.create(master);
     const sealed = await box.seal("smtp password", "setting:email.smtpUrl");
     expect(sealed.startsWith("cs1.")).toBeTrue();
-    expect(await box.open(sealed, "setting:email.smtpUrl")).toBe("smtp password");
+    expect(await box.open(sealed, "setting:email.smtpUrl")).toBe(
+      "smtp password",
+    );
   });
 
   test("refuses a value moved to another context", async () => {
@@ -22,7 +24,9 @@ describe("SecretBox", () => {
     const box = await SecretBox.create(master);
     const sealed = await box.seal("secret", "ctx");
     const last = sealed.at(-2) === "A" ? "B" : "A";
-    expect(box.open(`${sealed.slice(0, -2)}${last}${sealed.at(-1)}`, "ctx")).rejects.toThrow();
+    expect(
+      box.open(`${sealed.slice(0, -2)}${last}${sealed.at(-1)}`, "ctx"),
+    ).rejects.toThrow();
   });
 
   test("opens values sealed with the previous key during a rotation and flags them for resealing", async () => {
@@ -31,7 +35,9 @@ describe("SecretBox", () => {
     const rotated = await SecretBox.create(master, other);
     expect(await rotated.open(sealed, "ctx")).toBe("secret");
     expect(rotated.needsReseal(sealed)).toBeTrue();
-    expect(rotated.needsReseal(await rotated.seal("secret", "ctx"))).toBeFalse();
+    expect(
+      rotated.needsReseal(await rotated.seal("secret", "ctx")),
+    ).toBeFalse();
   });
 
   test("derived keys differ by purpose", async () => {

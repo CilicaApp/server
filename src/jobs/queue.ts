@@ -13,7 +13,10 @@ export interface Job<Payload = unknown> {
 }
 
 /** Does the work for one job. Throwing schedules a retry with backoff, or fails the job for good. */
-export type JobHandler<Payload = unknown> = (job: Job<Payload>, signal: AbortSignal) => Promise<void>;
+export type JobHandler<Payload = unknown> = (
+  job: Job<Payload>,
+  signal: AbortSignal,
+) => Promise<void>;
 
 /** Options when adding a job. */
 export interface EnqueueOptions {
@@ -74,7 +77,11 @@ export class JobQueue {
   ) {}
 
   /** Adds a job. Returns its id, or `undefined` when a duplicate was dropped. */
-  async enqueue(queue: string, payload: unknown, options: EnqueueOptions = {}): Promise<string | undefined> {
+  async enqueue(
+    queue: string,
+    payload: unknown,
+    options: EnqueueOptions = {},
+  ): Promise<string | undefined> {
     const rows = await this.sql`
       INSERT INTO job (id, queue, payload, run_at, dedupe_key, fairness_key, max_attempts)
       VALUES (${Bun.randomUUIDv7()}, ${queue}, ${payload as object}, ${options.runAt ?? new Date()},
@@ -85,7 +92,11 @@ export class JobQueue {
   }
 
   /** Registers the handler for a queue. Call before `start()`. */
-  register<Payload>(queue: string, handler: JobHandler<Payload>, options: WorkerOptions = {}): void {
+  register<Payload>(
+    queue: string,
+    handler: JobHandler<Payload>,
+    options: WorkerOptions = {},
+  ): void {
     this.registrations.set(queue, {
       handler: handler as JobHandler,
       concurrency: options.concurrency ?? 4,
@@ -98,10 +109,18 @@ export class JobQueue {
    * Creates or updates a recurring schedule that enqueues a job on `queue` whenever `cron` fires.
    * Safe to call from every node on every start: an unchanged schedule keeps its next run time.
    */
-  async schedule(name: string, cron: string, queue: string, payload: unknown = {}): Promise<void> {
+  async schedule(
+    name: string,
+    cron: string,
+    queue: string,
+    payload: unknown = {},
+  ): Promise<void> {
     // Validate the expression and work out the first run
     const next = Bun.cron.parse(cron);
-    if (!next) throw new Error(`The schedule "${name}" has a cron expression that never fires: ${cron}`);
+    if (!next)
+      throw new Error(
+        `The schedule "${name}" has a cron expression that never fires: ${cron}`,
+      );
 
     // Insert, or update only if the expression or target changed
     await this.sql`
@@ -130,11 +149,15 @@ export class JobQueue {
 
     // Recurring schedules
     const tick = async () => {
-      await this.fireSchedules().catch((error) => this.logger.error("schedule tick failed", { error }));
+      await this.fireSchedules().catch((error) =>
+        this.logger.error("schedule tick failed", { error }),
+      );
     };
     void tick();
     this.timers.push(setInterval(tick, SCHEDULE_TICK_MS));
-    this.logger.info("job worker started", { queues: [...this.registrations.keys()] });
+    this.logger.info("job worker started", {
+      queues: [...this.registrations.keys()],
+    });
   }
 
   /** Stops claiming new jobs and waits (up to `timeoutMs`) for running ones to finish. */
@@ -145,13 +168,19 @@ export class JobQueue {
     this.timers = [];
 
     // Let running jobs finish; unfinished ones are retried elsewhere when their lease lapses
-    await Promise.race([Promise.allSettled([...this.inFlight]), Bun.sleep(timeoutMs)]);
+    await Promise.race([
+      Promise.allSettled([...this.inFlight]),
+      Bun.sleep(timeoutMs),
+    ]);
   }
 
   // ---------- Claiming and running ---------- //
 
   /** Claims up to the free concurrency for one queue and starts running them. Returns how many. */
-  private async poll(queue: string, registration: Registration): Promise<number> {
+  private async poll(
+    queue: string,
+    registration: Registration,
+  ): Promise<number> {
     const free = registration.concurrency - registration.running;
     if (free <= 0) return 0;
 
@@ -178,7 +207,9 @@ export class JobQueue {
 
     // Run each claimed job without blocking the poller
     for (const row of jobs) {
-      const run = this.run(row, registration).finally(() => this.inFlight.delete(run));
+      const run = this.run(row, registration).finally(() =>
+        this.inFlight.delete(run),
+      );
       this.inFlight.add(run);
     }
     return jobs.length;
@@ -186,7 +217,13 @@ export class JobQueue {
 
   /** Runs one claimed job, renewing its lease while it works, then completes or fails it. */
   private async run(
-    row: { id: string; queue: string; payload: unknown; attempts: number; max_attempts: number },
+    row: {
+      id: string;
+      queue: string;
+      payload: unknown;
+      attempts: number;
+      max_attempts: number;
+    },
     registration: Registration,
   ): Promise<void> {
     registration.running++;
@@ -195,16 +232,24 @@ export class JobQueue {
     const renew = setInterval(() => {
       void this.sql`
         UPDATE job SET locked_until = now() + make_interval(secs => ${registration.leaseMs / 1000})
-        WHERE id = ${row.id} AND locked_by = ${this.workerId}`.catch(() => undefined);
+        WHERE id = ${row.id} AND locked_by = ${this.workerId}`.catch(
+        () => undefined,
+      );
     }, registration.leaseMs / 2);
 
     try {
       // Hand the job to its handler
       await registration.handler(
-        { id: row.id, queue: row.queue, payload: row.payload, attempt: row.attempts },
+        {
+          id: row.id,
+          queue: row.queue,
+          payload: row.payload,
+          attempt: row.attempts,
+        },
         this.controller.signal,
       );
-      await this.sql`DELETE FROM job WHERE id = ${row.id} AND locked_by = ${this.workerId}`;
+      await this
+        .sql`DELETE FROM job WHERE id = ${row.id} AND locked_by = ${this.workerId}`;
     } catch (error) {
       await this.fail(row, error);
     } finally {
@@ -215,12 +260,25 @@ export class JobQueue {
 
   /** Schedules a retry with exponential backoff and jitter, or moves the job to `failed_job`. */
   private async fail(
-    row: { id: string; queue: string; payload: unknown; attempts: number; max_attempts: number },
+    row: {
+      id: string;
+      queue: string;
+      payload: unknown;
+      attempts: number;
+      max_attempts: number;
+    },
     error: unknown,
   ): Promise<void> {
     // Keep a short, log-safe description of what went wrong
-    const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 500);
-    this.logger.warn("job failed", { queue: row.queue, jobId: row.id, attempt: row.attempts, error: message });
+    const message = (
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    ).slice(0, 500);
+    this.logger.warn("job failed", {
+      queue: row.queue,
+      jobId: row.id,
+      attempt: row.attempts,
+      error: message,
+    });
 
     // Out of attempts: archive it for the dashboard
     if (row.attempts >= row.max_attempts) {
@@ -234,7 +292,9 @@ export class JobQueue {
     }
 
     // Otherwise release the lease and try again later
-    const backoff = Math.min(MAX_BACKOFF_MS, 2 ** row.attempts * 1000) * (0.5 + Math.random() / 2);
+    const backoff =
+      Math.min(MAX_BACKOFF_MS, 2 ** row.attempts * 1000) *
+      (0.5 + Math.random() / 2);
     await this.sql`
       UPDATE job SET locked_until = NULL, locked_by = NULL, last_error = ${message},
                      run_at = now() + make_interval(secs => ${backoff / 1000})
@@ -269,7 +329,8 @@ export class JobQueue {
   /** Puts a failed job back on its queue, for the dashboard's retry button. */
   async retryFailed(id: string): Promise<boolean> {
     return this.sql.begin(async (tx) => {
-      const [row] = await tx`DELETE FROM failed_job WHERE id = ${id} RETURNING queue, payload`;
+      const [row] =
+        await tx`DELETE FROM failed_job WHERE id = ${id} RETURNING queue, payload`;
       if (!row) return false;
       await tx`INSERT INTO job (id, queue, payload) VALUES (${Bun.randomUUIDv7()}, ${row.queue}, ${row.payload})`;
       return true;

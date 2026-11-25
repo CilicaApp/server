@@ -1,3 +1,4 @@
+import { Accounts } from "./account/accounts.ts";
 import { AuditLog } from "./audit/audit-log.ts";
 import { type Auth, createAuth } from "./auth/auth.ts";
 import { Capabilities } from "./capabilities/capabilities.ts";
@@ -9,6 +10,7 @@ import { EmailOutbox } from "./email/outbox.ts";
 import { EmailTemplates } from "./email/templates.ts";
 import { JobQueue } from "./jobs/queue.ts";
 import { Logger } from "./logger.ts";
+import { Entitlements } from "./plans/entitlements.ts";
 import { Settings } from "./settings/settings.ts";
 
 /**
@@ -30,6 +32,8 @@ export class Services {
     readonly templates: EmailTemplates,
     readonly auth: Auth,
     readonly capabilities: Capabilities,
+    readonly entitlements: Entitlements,
+    readonly accounts: Accounts,
   ) {}
 
   /** Builds all services from the configuration. Connects lazily; the first query opens the pool. */
@@ -42,7 +46,10 @@ export class Services {
 
     // Storage and secrets
     const db = Database.open(config);
-    const box = await SecretBox.create(config.masterKey, config.previousMasterKey);
+    const box = await SecretBox.create(
+      config.masterKey,
+      config.previousMasterKey,
+    );
     const audit = new AuditLog(db);
     const settings = new Settings(db, box, audit);
 
@@ -55,8 +62,25 @@ export class Services {
     // Accounts and the public description of this server
     const auth = await createAuth({ config, db, settings, outbox, templates });
     const capabilities = new Capabilities(settings);
+    const entitlements = new Entitlements(db);
+    const accounts = new Accounts(db, auth, audit);
 
-    return new Services(config, logger, db, box, audit, settings, queue, mailer, outbox, templates, auth, capabilities);
+    return new Services(
+      config,
+      logger,
+      db,
+      box,
+      audit,
+      settings,
+      queue,
+      mailer,
+      outbox,
+      templates,
+      auth,
+      capabilities,
+      entitlements,
+      accounts,
+    );
   }
 
   /** Closes connections. Call after every role has stopped. */

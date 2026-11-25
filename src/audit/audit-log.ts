@@ -48,7 +48,11 @@ export class AuditLog {
   constructor(private readonly db: Database) {}
 
   /** Records one entry. Call inside the same transaction as the change when there is one. */
-  async record(actor: Actor, entry: AuditEntry, db = this.db.primary): Promise<void> {
+  async record(
+    actor: Actor,
+    entry: AuditEntry,
+    db = this.db.primary,
+  ): Promise<void> {
     await db.insert(auditEvent).values({
       actorType: actor.type,
       actorId: actor.id,
@@ -57,8 +61,12 @@ export class AuditLog {
       action: entry.action,
       targetType: entry.targetType,
       targetId: entry.targetId,
-      before: entry.before ? (redactAudit(entry.before) as Record<string, unknown>) : null,
-      after: entry.after ? (redactAudit(entry.after) as Record<string, unknown>) : null,
+      before: entry.before
+        ? (redactAudit(entry.before) as Record<string, unknown>)
+        : null,
+      after: entry.after
+        ? (redactAudit(entry.after) as Record<string, unknown>)
+        : null,
     });
   }
 
@@ -66,7 +74,8 @@ export class AuditLog {
   async list(query: AuditQuery = {}) {
     // Build the filter from whichever fields were given
     const filters: SQL[] = [];
-    if (query.targetType) filters.push(eq(auditEvent.targetType, query.targetType));
+    if (query.targetType)
+      filters.push(eq(auditEvent.targetType, query.targetType));
     if (query.targetId) filters.push(eq(auditEvent.targetId, query.targetId));
     if (query.actorId) filters.push(eq(auditEvent.actorId, query.actorId));
     if (query.before) filters.push(lt(auditEvent.id, query.before));

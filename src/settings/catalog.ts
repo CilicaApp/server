@@ -16,7 +16,9 @@ export interface SettingDefinition<S extends z.ZodType> {
 }
 
 /** Helper that keeps the value type attached to each definition. */
-function setting<S extends z.ZodType>(definition: SettingDefinition<S>): SettingDefinition<S> {
+function setting<S extends z.ZodType>(
+  definition: SettingDefinition<S>,
+): SettingDefinition<S> {
   return definition;
 }
 
@@ -39,10 +41,19 @@ export const SETTINGS = {
     schema: z.enum(["open", "invite", "domains", "closed"]),
     default: "invite",
     env: "CILICA_SIGNUP_POLICY",
-    description: "Who can create an account: anyone, only people invited, people with an allowed email domain, or nobody.",
+    description:
+      "Who can create an account: anyone, only people invited, people with an allowed email domain, or nobody.",
   }),
   "signup.allowedDomains": setting({
-    schema: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(200),
+    schema: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/),
+      )
+      .max(200),
     default: [],
     env: "CILICA_SIGNUP_DOMAINS",
     description: "Email domains that can sign up when the policy is 'domains'.",
@@ -63,7 +74,8 @@ export const SETTINGS = {
     schema: z.enum(["log", "smtp", "resend", "postmark"]),
     default: "log",
     env: "CILICA_EMAIL_TRANSPORT",
-    description: "How the server sends email. 'log' only writes that an email would have been sent, for trying things out.",
+    description:
+      "How the server sends email. 'log' only writes that an email would have been sent, for trying things out.",
   }),
   "email.from": setting({
     schema: z.string().trim().max(200),
@@ -72,7 +84,10 @@ export const SETTINGS = {
     description: "The From address, for example: Cilica <hello@example.com>.",
   }),
   "email.smtpUrl": setting({
-    schema: z.string().trim().regex(/^smtps?:\/\//),
+    schema: z
+      .string()
+      .trim()
+      .regex(/^smtps?:\/\//),
     default: "",
     secret: true,
     env: "SMTP_URL",
@@ -114,4 +129,6 @@ export const SETTINGS = {
 
 export type SettingKey = keyof typeof SETTINGS;
 /** The value type of a setting. */
-export type SettingValue<K extends SettingKey> = z.output<(typeof SETTINGS)[K]["schema"]>;
+export type SettingValue<K extends SettingKey> = z.output<
+  (typeof SETTINGS)[K]["schema"]
+>;

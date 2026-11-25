@@ -15,6 +15,20 @@
       "when": 1795614990549,
       "tag": "0001_audit_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795615321017,
+      "tag": "0002_plans",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795615321100,
+      "tag": "0003_default_plan",
+      "breakpoints": true
     }
   ]
 }

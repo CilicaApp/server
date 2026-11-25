@@ -69,7 +69,11 @@ const command = process.argv[2] ?? "serve";
 try {
   switch (command) {
     case "keygen":
-      console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"));
+      console.log(
+        Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
+          "base64",
+        ),
+      );
       break;
     case "serve":
       await serve(Config.load());
@@ -78,7 +82,9 @@ try {
       await migrate(Config.load());
       break;
     default:
-      console.error(`Unknown command "${command}". Use serve, migrate or keygen.`);
+      console.error(
+        `Unknown command "${command}". Use serve, migrate or keygen.`,
+      );
       process.exit(2);
   }
 } catch (error) {

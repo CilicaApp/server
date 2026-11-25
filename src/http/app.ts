@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
+import { accountRoutes } from "../account/routes.ts";
 import type { Services } from "../services.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
@@ -31,8 +32,14 @@ export class HttpApp {
     app.use(requestId());
     app.use(
       secureHeaders({
-        strictTransportSecurity: config.publicUrl.protocol === "https:" ? "max-age=63072000; includeSubDomains" : false,
-        contentSecurityPolicy: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] },
+        strictTransportSecurity:
+          config.publicUrl.protocol === "https:"
+            ? "max-age=63072000; includeSubDomains"
+            : false,
+        contentSecurityPolicy: {
+          defaultSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+        },
         referrerPolicy: "no-referrer",
         crossOriginResourcePolicy: "same-origin",
         permissionsPolicy: { camera: [], microphone: [], geolocation: [] },
@@ -40,22 +47,50 @@ export class HttpApp {
     );
 
     // Small bodies by default
-    app.use(bodyLimit({ maxSize: DEFAULT_BODY_LIMIT, onError: () => { throw new HttpError(413, "too_large", "That request is too large."); } }));
+    app.use(
+      bodyLimit({
+        maxSize: DEFAULT_BODY_LIMIT,
+        onError: () => {
+          throw new HttpError(413, "too_large", "That request is too large.");
+        },
+      }),
+    );
 
     // Errors become `{ error: { code, message } }`; unexpected ones are logged, never echoed
     app.onError((error, c) => {
       const id = c.get("requestId");
       if (error instanceof HttpError) {
-        const body: ErrorBody = { error: { code: error.code, message: error.message, requestId: id } };
+        const body: ErrorBody = {
+          error: { code: error.code, message: error.message, requestId: id },
+        };
         return c.json(body, error.status, error.headers);
       }
-      logger.error("unhandled request error", { requestId: id, path: c.req.path, error });
+      logger.error("unhandled request error", {
+        requestId: id,
+        path: c.req.path,
+        error,
+      });
       const body: ErrorBody = {
-        error: { code: "internal", message: "Something went wrong on the server. Try again, and if it keeps happening, contact the server's admin.", requestId: id },
+        error: {
+          code: "internal",
+          message:
+            "Something went wrong on the server. Try again, and if it keeps happening, contact the server's admin.",
+          requestId: id,
+        },
       };
       return c.json(body, 500);
     });
-    app.notFound((c) => c.json<ErrorBody>({ error: { code: "not_found", message: "There's nothing at this address." } }, 404));
+    app.notFound((c) =>
+      c.json<ErrorBody>(
+        {
+          error: {
+            code: "not_found",
+            message: "There's nothing at this address.",
+          },
+        },
+        404,
+      ),
+    );
 
     // Health: liveness never touches dependencies; readiness checks the database
     app.get("/healthz", (c) => c.json({ ok: true }));
@@ -71,7 +106,12 @@ export class HttpApp {
     });
 
     // Better Auth owns everything under /api/auth
-    app.on(["GET", "POST"], "/api/auth/*", (c) => services.auth.handler(c.req.raw));
+    app.on(["GET", "POST"], "/api/auth/*", (c) =>
+      services.auth.handler(c.req.raw),
+    );
+
+    // Versioned client API
+    app.route("/api/v1", accountRoutes(services));
   }
 
   /** Mounts a feature module's routes under `path`. */

@@ -7,10 +7,20 @@ export const PROTOCOL_VERSION = 1;
 export const MIN_PROTOCOL_VERSION = 1;
 
 /** Server version, from package.json at build time. */
-export const SERVER_VERSION: string = (await import("../../package.json")).version ?? "0.0.0";
+export const SERVER_VERSION: string =
+  (await import("../../package.json")).version ?? "0.0.0";
 
 /** Names of the features a server can offer. The client builds its UI from these. */
-export type FeatureName = "sync" | "backup" | "webEditor" | "sharing" | "linkSharing" | "collaboration" | "transcription" | "ai" | "remoteTasks";
+export type FeatureName =
+  | "sync"
+  | "backup"
+  | "webEditor"
+  | "sharing"
+  | "linkSharing"
+  | "collaboration"
+  | "transcription"
+  | "ai"
+  | "remoteTasks";
 
 /** What one feature looks like in the capabilities document. */
 export interface FeatureDescriptor {
@@ -26,10 +36,20 @@ export interface CapabilitiesDocument {
   name: string;
   version: string;
   protocol: { current: number; minimum: number };
-  signIn: { password: boolean; magicLink: boolean; passkey: boolean; social: string[] };
+  signIn: {
+    password: boolean;
+    magicLink: boolean;
+    passkey: boolean;
+    social: string[];
+  };
   signUp: "open" | "invite" | "domains" | "closed";
   features: Partial<Record<FeatureName, FeatureDescriptor>>;
-  links: { upgrade?: string; billing?: string; privacy?: string; support?: string };
+  links: {
+    upgrade?: string;
+    billing?: string;
+    privacy?: string;
+    support?: string;
+  };
   limits: { maxUploadBytes: number };
 }
 

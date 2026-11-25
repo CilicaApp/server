@@ -1,10 +1,23 @@
-import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 /** New ids are UUIDv7: time-ordered, so inserts stay index-friendly at scale. */
-export const id = () => uuid().primaryKey().$defaultFn(() => Bun.randomUUIDv7());
+export const id = () =>
+  uuid()
+    .primaryKey()
+    .$defaultFn(() => Bun.randomUUIDv7());
 
 /** Timestamp column with time zone, defaulting to now. */
-export const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow();
+export const createdAt = () =>
+  timestamp({ withTimezone: true }).notNull().defaultNow();
 
 // ---------- Settings ---------- //
 
