@@ -1,0 +1,81 @@
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { requestId } from "hono/request-id";
+import { secureHeaders } from "hono/secure-headers";
+import type { Services } from "../services.ts";
+import { type ErrorBody, HttpError } from "./errors.ts";
+
+/** Per-request values shared by middleware and handlers. */
+export interface AppEnv {
+  Variables: {
+    requestId: string;
+  };
+}
+
+/** Default cap on request bodies. Routes that take uploads set their own. */
+const DEFAULT_BODY_LIMIT = 1024 * 1024;
+
+/**
+ * Builds the public HTTP application: security headers, request ids, body limits, consistent JSON
+ * errors, Better Auth, the capabilities document and health checks. Feature modules add their
+ * routes through `mount`.
+ */
+export class HttpApp {
+  readonly hono = new Hono<AppEnv>();
+
+  constructor(private readonly services: Services) {
+    const { config, logger } = services;
+    const app = this.hono;
+
+    // Every response gets a request id and strict security headers
+    app.use(requestId());
+    app.use(
+      secureHeaders({
+        strictTransportSecurity: config.publicUrl.protocol === "https:" ? "max-age=63072000; includeSubDomains" : false,
+        contentSecurityPolicy: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] },
+        referrerPolicy: "no-referrer",
+        crossOriginResourcePolicy: "same-origin",
+        permissionsPolicy: { camera: [], microphone: [], geolocation: [] },
+      }),
+    );
+
+    // Small bodies by default
+    app.use(bodyLimit({ maxSize: DEFAULT_BODY_LIMIT, onError: () => { throw new HttpError(413, "too_large", "That request is too large."); } }));
+
+    // Errors become `{ error: { code, message } }`; unexpected ones are logged, never echoed
+    app.onError((error, c) => {
+      const id = c.get("requestId");
+      if (error instanceof HttpError) {
+        const body: ErrorBody = { error: { code: error.code, message: error.message, requestId: id } };
+        return c.json(body, error.status, error.headers);
+      }
+      logger.error("unhandled request error", { requestId: id, path: c.req.path, error });
+      const body: ErrorBody = {
+        error: { code: "internal", message: "Something went wrong on the server. Try again, and if it keeps happening, contact the server's admin.", requestId: id },
+      };
+      return c.json(body, 500);
+    });
+    app.notFound((c) => c.json<ErrorBody>({ error: { code: "not_found", message: "There's nothing at this address." } }, 404));
+
+    // Health: liveness never touches dependencies; readiness checks the database
+    app.get("/healthz", (c) => c.json({ ok: true }));
+    app.get("/readyz", async (c) => {
+      const ok = await services.db.ping();
+      return c.json({ ok }, ok ? 200 : 503);
+    });
+
+    // Public description of this server
+    app.get("/.well-known/cilica", async (c) => {
+      c.header("cache-control", "public, max-age=60");
+      return c.json(await services.capabilities.document());
+    });
+
+    // Better Auth owns everything under /api/auth
+    app.on(["GET", "POST"], "/api/auth/*", (c) => services.auth.handler(c.req.raw));
+  }
+
+  /** Mounts a feature module's routes under `path`. */
+  mount(path: string, routes: Hono<AppEnv>): void {
+    this.hono.route(path, routes);
+  }
+}

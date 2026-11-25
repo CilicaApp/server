@@ -1,0 +1,148 @@
+import { z } from "zod";
+
+// ---------- Schema ---------- //
+
+/** The process roles one server binary can take on. `all` runs every role in one process. */
+export const ROLES = ["api", "realtime", "worker"] as const;
+export type Role = (typeof ROLES)[number];
+
+/** Comma-separated list parser for environment variables. */
+const csv = z
+  .string()
+  .transform((value) => value.split(",").map((part) => part.trim()).filter(Boolean));
+
+/** Base64 string that must decode to exactly 32 bytes. */
+const key32 = z.string().refine((value) => Buffer.from(value, "base64").byteLength === 32, {
+  message: "must be 32 random bytes, base64-encoded (generate one with `cilica-server keygen`)",
+});
+
+/**
+ * Environment schema. Every setting the server needs before it can reach its database lives here.
+ * Settings that can change at runtime (email, providers, sign-up policy) live in the database and
+ * are managed from the admin dashboard; see `settings/`.
+ */
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("production"),
+
+  CILICA_ROLES: csv.default(["all"]).pipe(z.array(z.enum([...ROLES, "all"]))),
+  CILICA_PUBLIC_URL: z.url(),
+  CILICA_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
+  CILICA_HOST: z.string().default("0.0.0.0"),
+
+  CILICA_ADMIN_ENABLED: z.stringbool().default(true),
+  CILICA_ADMIN_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+
+  CILICA_MASTER_KEY: key32,
+  CILICA_MASTER_KEY_PREVIOUS: key32.optional(),
+
+  DATABASE_URL: z.url(),
+  DATABASE_REPLICA_URL: z.url().optional(),
+  DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(500).default(20),
+
+  VALKEY_URL: z.url().optional(),
+
+  CILICA_STORAGE: z.enum(["disk", "s3"]).default("disk"),
+  CILICA_STORAGE_DIR: z.string().default("./data/blobs"),
+  S3_BUCKET: z.string().optional(),
+  S3_ENDPOINT: z.url().optional(),
+  S3_REGION: z.string().optional(),
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
+
+  CILICA_MIGRATE_ON_START: z.stringbool().default(true),
+  CILICA_TRUSTED_PROXIES: z.stringbool().default(false),
+  CILICA_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+});
+
+export type Env = z.infer<typeof EnvSchema>;
+
+// ---------- Config ---------- //
+
+/**
+ * Validated, immutable server configuration read from the environment at start-up.
+ *
+ * Construction fails with a readable list of problems rather than letting a bad value surface
+ * later as an obscure runtime error. Secrets are held as raw bytes and never included in
+ * `describe()`, which is what gets logged.
+ */
+export class Config {
+  readonly env: Env;
+  readonly roles: ReadonlySet<Role>;
+  readonly publicUrl: URL;
+  readonly masterKey: Uint8Array<ArrayBuffer>;
+  readonly previousMasterKey: Uint8Array<ArrayBuffer> | undefined;
+
+  private constructor(env: Env) {
+    this.env = env;
+
+    // Expand `all` into every role
+    const roles = env.CILICA_ROLES.includes("all") ? [...ROLES] : (env.CILICA_ROLES as Role[]);
+    this.roles = new Set(roles);
+
+    this.publicUrl = new URL(env.CILICA_PUBLIC_URL);
+    this.masterKey = new Uint8Array(Buffer.from(env.CILICA_MASTER_KEY, "base64"));
+    this.previousMasterKey = env.CILICA_MASTER_KEY_PREVIOUS
+      ? new Uint8Array(Buffer.from(env.CILICA_MASTER_KEY_PREVIOUS, "base64"))
+      : undefined;
+  }
+
+  /** Parses the given environment (defaults to `process.env`) or throws a `ConfigError`. */
+  static load(source: Record<string, string | undefined> = process.env): Config {
+    const parsed = EnvSchema.safeParse(source);
+
+    // Collect every problem so the operator can fix them in one go
+    if (!parsed.success) {
+      const problems = parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+      throw new ConfigError(problems);
+    }
+
+    // Cross-field rules zod can't express cleanly
+    const env = parsed.data;
+    const problems: string[] = [];
+    if (env.CILICA_STORAGE === "s3" && !env.S3_BUCKET) {
+      problems.push("S3_BUCKET: required when CILICA_STORAGE is s3");
+    }
+    if (env.NODE_ENV === "production" && new URL(env.CILICA_PUBLIC_URL).protocol !== "https:") {
+      problems.push("CILICA_PUBLIC_URL: must use https in production");
+    }
+    if (problems.length > 0) throw new ConfigError(problems);
+
+    return new Config(env);
+  }
+
+  /** True outside production; enables dev-only conveniences such as HMR and verbose errors. */
+  get isDevelopment(): boolean {
+    return this.env.NODE_ENV !== "production";
+  }
+
+  /** True when more than one node may be running, so shared state must go through Valkey. */
+  get isClustered(): boolean {
+    return this.env.VALKEY_URL !== undefined;
+  }
+
+  /** Whether this process runs the given role. */
+  has(role: Role): boolean {
+    return this.roles.has(role);
+  }
+
+  /** A log-safe summary of the configuration. Never includes secrets or credentials. */
+  describe(): Record<string, unknown> {
+    return {
+      roles: [...this.roles],
+      publicUrl: this.publicUrl.origin,
+      port: this.env.CILICA_PORT,
+      admin: this.env.CILICA_ADMIN_ENABLED ? (this.env.CILICA_ADMIN_PORT ?? "same port") : "off",
+      storage: this.env.CILICA_STORAGE,
+      clustered: this.isClustered,
+      replica: this.env.DATABASE_REPLICA_URL !== undefined,
+    };
+  }
+}
+
+/** Raised when the environment is missing or has invalid settings. */
+export class ConfigError extends Error {
+  constructor(readonly problems: string[]) {
+    super(`The server's settings have problems:\n  - ${problems.join("\n  - ")}`);
+    this.name = "ConfigError";
+  }
+}

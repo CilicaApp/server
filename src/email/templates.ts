@@ -1,0 +1,80 @@
+import type { Email } from "./mailer.ts";
+
+/** Escapes text for safe inclusion in HTML. */
+function escape(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/**
+ * Builds a short, plain email with one action link. Plain text first; the HTML version is the
+ * same words with the link as a button. No tracking pixels, no remote images.
+ */
+function actionEmail(to: string, subject: string, lines: string[], action: { label: string; url: string }, footer: string): Email {
+  const text = [...lines, "", `${action.label}: ${action.url}`, "", footer].join("\n");
+  const html = `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:15px;line-height:1.5;color:#1d1d1f;max-width:520px;margin:32px auto;padding:0 16px">
+${lines.map((line) => `<p>${escape(line)}</p>`).join("\n")}
+<p><a href="${escape(action.url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#1d1d1f;color:#fff;text-decoration:none">${escape(action.label)}</a></p>
+<p style="color:#6e6e73;font-size:13px">${escape(footer)}</p>
+</body></html>`;
+  return { to, subject, text, html };
+}
+
+/**
+ * The emails the server sends. Copy follows Cilica's voice: sentence case, plain verbs, says why
+ * the person got the email and what to do if they didn't expect it.
+ */
+export class EmailTemplates {
+  constructor(private readonly serverName: () => Promise<string>) {}
+
+  /** Confirms an email address after sign-up. */
+  async verifyEmail(to: string, url: string): Promise<Email> {
+    const name = await this.serverName();
+    return actionEmail(
+      to,
+      `Confirm your email for ${name}`,
+      [`Confirm this is your email address to finish setting up your ${name} account.`],
+      { label: "Confirm email", url },
+      "If you didn't create an account, you can ignore this email.",
+    );
+  }
+
+  /** A one-time sign-in link. */
+  async signInLink(to: string, url: string): Promise<Email> {
+    const name = await this.serverName();
+    return actionEmail(
+      to,
+      `Sign in to ${name}`,
+      [`Use this link to sign in to ${name}. It works once and expires in 10 minutes.`],
+      { label: "Sign in", url },
+      "If you didn't ask to sign in, you can ignore this email. Nobody can sign in without the link.",
+    );
+  }
+
+  /** A password reset link. Resetting a password never touches encryption keys. */
+  async resetPassword(to: string, url: string): Promise<Email> {
+    const name = await this.serverName();
+    return actionEmail(
+      to,
+      `Reset your ${name} password`,
+      [
+        `Use this link to choose a new password for ${name}. It expires in 1 hour.`,
+        "Your notes stay locked with your own keys, so you'll still unlock them with one of your devices or your recovery key.",
+      ],
+      { label: "Choose a new password", url },
+      "If you didn't ask for this, you can ignore this email. Your password hasn't changed.",
+    );
+  }
+
+  /** Invites someone to create an account on this server. */
+  async invite(to: string, url: string, inviter?: string): Promise<Email> {
+    const name = await this.serverName();
+    const who = inviter ? `${inviter} invited you` : "You've been invited";
+    return actionEmail(
+      to,
+      `${who} to ${name}`,
+      [`${who} to create an account on ${name}.`],
+      { label: "Create your account", url },
+      "If you weren't expecting this, you can ignore this email.",
+    );
+  }
+}

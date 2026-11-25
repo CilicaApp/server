@@ -1,0 +1,117 @@
+import { z } from "zod";
+
+/**
+ * One runtime setting: its schema, default, whether it's a secret, and the environment variable
+ * that fixes it. A setting fixed by the environment can't be changed from the dashboard or API.
+ */
+export interface SettingDefinition<S extends z.ZodType> {
+  schema: S;
+  default: z.output<S>;
+  /** Secrets are sealed at rest and never returned by the dashboard or API, only replaced. */
+  secret?: boolean;
+  /** Environment variable that overrides the stored value. Parsed with `schema` (JSON for non-strings). */
+  env?: string;
+  /** Short description shown in the dashboard. */
+  description: string;
+}
+
+/** Helper that keeps the value type attached to each definition. */
+function setting<S extends z.ZodType>(definition: SettingDefinition<S>): SettingDefinition<S> {
+  return definition;
+}
+
+/** Optional absolute https URL, or empty for none. */
+const optionalUrl = z.union([z.url({ protocol: /^https?$/ }), z.literal("")]);
+
+/**
+ * Every runtime setting the server knows. Settings needed before the database is reachable live in
+ * `Config` instead. Adding a setting here makes it appear in the dashboard and the management API.
+ */
+export const SETTINGS = {
+  "server.name": setting({
+    schema: z.string().trim().min(1).max(60),
+    default: "Cilica",
+    env: "CILICA_SERVER_NAME",
+    description: "Shown in the app when people sign in, and in emails.",
+  }),
+
+  "signup.policy": setting({
+    schema: z.enum(["open", "invite", "domains", "closed"]),
+    default: "invite",
+    env: "CILICA_SIGNUP_POLICY",
+    description: "Who can create an account: anyone, only people invited, people with an allowed email domain, or nobody.",
+  }),
+  "signup.allowedDomains": setting({
+    schema: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(200),
+    default: [],
+    env: "CILICA_SIGNUP_DOMAINS",
+    description: "Email domains that can sign up when the policy is 'domains'.",
+  }),
+
+  "auth.password": setting({
+    schema: z.boolean(),
+    default: true,
+    description: "Allow signing in with an email and password.",
+  }),
+  "auth.magicLink": setting({
+    schema: z.boolean(),
+    default: true,
+    description: "Allow signing in with a link sent by email.",
+  }),
+
+  "email.transport": setting({
+    schema: z.enum(["log", "smtp", "resend", "postmark"]),
+    default: "log",
+    env: "CILICA_EMAIL_TRANSPORT",
+    description: "How the server sends email. 'log' only writes that an email would have been sent, for trying things out.",
+  }),
+  "email.from": setting({
+    schema: z.string().trim().max(200),
+    default: "",
+    env: "CILICA_EMAIL_FROM",
+    description: "The From address, for example: Cilica <hello@example.com>.",
+  }),
+  "email.smtpUrl": setting({
+    schema: z.string().trim().regex(/^smtps?:\/\//),
+    default: "",
+    secret: true,
+    env: "SMTP_URL",
+    description: "SMTP server, as smtps://user:password@host:465.",
+  }),
+  "email.apiKey": setting({
+    schema: z.string().trim().min(1),
+    default: "",
+    secret: true,
+    env: "CILICA_EMAIL_API_KEY",
+    description: "API key for Resend or Postmark.",
+  }),
+
+  "links.upgrade": setting({
+    schema: optionalUrl,
+    default: "",
+    env: "CILICA_LINK_UPGRADE",
+    description: "Where the app's Upgrade button goes. Leave empty to hide it.",
+  }),
+  "links.billing": setting({
+    schema: optionalUrl,
+    default: "",
+    env: "CILICA_LINK_BILLING",
+    description: "Where people manage billing. Leave empty to hide it.",
+  }),
+  "links.privacy": setting({
+    schema: optionalUrl,
+    default: "",
+    env: "CILICA_LINK_PRIVACY",
+    description: "Your privacy page.",
+  }),
+  "links.support": setting({
+    schema: optionalUrl,
+    default: "",
+    env: "CILICA_LINK_SUPPORT",
+    description: "Where people get help.",
+  }),
+} as const;
+
+export type SettingKey = keyof typeof SETTINGS;
+/** The value type of a setting. */
+export type SettingValue<K extends SettingKey> = z.output<(typeof SETTINGS)[K]["schema"]>;

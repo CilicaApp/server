@@ -1,0 +1,247 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { passkey } from "@better-auth/passkey";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { APIError, createAuthMiddleware } from "better-auth/api";
+import { defaultAc, userAc } from "better-auth/plugins/admin/access";
+import { admin, bearer, deviceAuthorization, magicLink, organization, twoFactor } from "better-auth/plugins";
+import type { SecondaryStorage } from "@better-auth/core/db";
+import type { Config } from "../config.ts";
+import { deriveKey } from "../crypto/secret-box.ts";
+import type { Database } from "../db/database.ts";
+import * as schema from "../db/schema/index.ts";
+import type { EmailOutbox } from "../email/outbox.ts";
+import type { EmailTemplates } from "../email/templates.ts";
+import type { Settings } from "../settings/settings.ts";
+
+/** The OAuth client id the desktop app uses for device authorization. */
+export const DESKTOP_CLIENT_ID = "cilica-desktop";
+
+/** Server admin roles (plan §13). `user` is everyone else. */
+export const ADMIN_ROLES = ["owner", "admin", "support", "billing"] as const;
+export type AdminRole = (typeof ADMIN_ROLES)[number];
+
+/**
+ * Better Auth's view of the admin roles. Its admin endpoints are disabled, so these only need to
+ * exist; what each role may do is decided by the server's own admin API. No role can impersonate.
+ */
+const authRoles = {
+  user: userAc,
+  owner: defaultAc.newRole({ user: ["list", "get", "update", "ban", "delete", "set-role"], session: ["list", "revoke"] }),
+  admin: defaultAc.newRole({ user: ["list", "get", "update", "ban", "delete"], session: ["list", "revoke"] }),
+  support: defaultAc.newRole({ user: ["list", "get"], session: ["list"] }),
+  billing: defaultAc.newRole({ user: ["list", "get"] }),
+};
+
+/**
+ * Marks account creation that bypasses the public sign-up policy: first-run setup, an admin
+ * adding someone, or the management API provisioning an account.
+ */
+const provisioning = new AsyncLocalStorage<true>();
+
+/** Runs `fn` with the sign-up policy lifted for accounts it creates. */
+export function asProvisioning<T>(fn: () => Promise<T>): Promise<T> {
+  return provisioning.run(true, fn);
+}
+
+/** Everything Better Auth needs from the rest of the server. */
+export interface AuthDependencies {
+  config: Config;
+  db: Database;
+  settings: Settings;
+  outbox: EmailOutbox;
+  templates: EmailTemplates;
+  /** Valkey-backed storage when clustered, so sessions and rate limits are shared across nodes. */
+  secondaryStorage?: SecondaryStorage;
+}
+
+/**
+ * Builds the Better Auth instance (plan §5).
+ *
+ * - Passwords are hashed with `Bun.password` (Argon2id).
+ * - Email verification is required before a password sign-in works.
+ * - The desktop app signs in through device authorization and gets a bearer token.
+ * - Admin roles come from the admin plugin; its HTTP endpoints are disabled because the dashboard
+ *   and management API go through the server's own service layer, and impersonation is never offered.
+ * - Telemetry is off. The server never phones home.
+ */
+export async function createAuth(deps: AuthDependencies) {
+  const { config, db, settings, outbox, templates } = deps;
+  const publicUrl = config.publicUrl;
+
+  // Better Auth's signing secret is derived from the master key, so operators manage one secret
+  const secret = Buffer.from(await deriveKey(config.masterKey, "better-auth")).toString("base64");
+  const previousSecret = config.previousMasterKey
+    ? Buffer.from(await deriveKey(config.previousMasterKey, "better-auth")).toString("base64")
+    : undefined;
+
+  const options = {
+    appName: "Cilica",
+    baseURL: publicUrl.origin,
+    basePath: "/api/auth",
+    secret,
+    secrets: previousSecret ? [{ version: 2, value: secret }, { version: 1, value: previousSecret }] : undefined,
+    database: drizzleAdapter(db.primary, { provider: "pg", schema }),
+    secondaryStorage: deps.secondaryStorage,
+    trustedOrigins: [publicUrl.origin],
+    telemetry: { enabled: false },
+
+    // Sign-in methods
+    emailAndPassword: {
+      enabled: true,
+      requireEmailVerification: true,
+      minPasswordLength: 10,
+      maxPasswordLength: 256,
+      revokeSessionsOnPasswordReset: true,
+      resetPasswordTokenExpiresIn: 60 * 60,
+      password: {
+        hash: (password) => Bun.password.hash(password, { algorithm: "argon2id" }),
+        verify: ({ hash, password }) => Bun.password.verify(password, hash),
+      },
+      sendResetPassword: async ({ user, url }) => {
+        await outbox.send(await templates.resetPassword(user.email, url));
+      },
+    },
+    emailVerification: {
+      sendOnSignUp: true,
+      autoSignInAfterVerification: true,
+      expiresIn: 24 * 60 * 60,
+      sendVerificationEmail: async ({ user, url }) => {
+        await outbox.send(await templates.verifyEmail(user.email, url));
+      },
+    },
+
+    // Sessions: long-lived for apps, refreshed daily, cached in a signed cookie for 5 minutes
+    session: {
+      expiresIn: 60 * 60 * 24 * 30,
+      updateAge: 60 * 60 * 24,
+      cookieCache: { enabled: true, maxAge: 5 * 60 },
+    },
+
+    rateLimit: {
+      enabled: true,
+      storage: deps.secondaryStorage ? "secondary-storage" : "memory",
+      window: 60,
+      max: 100,
+      customRules: {
+        "/sign-in/*": { window: 60, max: 10 },
+        "/sign-up/*": { window: 60, max: 5 },
+        "/forget-password": { window: 60, max: 3 },
+        "/request-password-reset": { window: 60, max: 3 },
+        "/magic-link/*": { window: 60, max: 5 },
+        "/two-factor/*": { window: 60, max: 10 },
+        "/device/*": { window: 60, max: 30 },
+      },
+    },
+
+    advanced: {
+      cookiePrefix: "cilica",
+      useSecureCookies: publicUrl.protocol === "https:",
+      ipAddress: config.env.CILICA_TRUSTED_PROXIES
+        ? { ipAddressHeaders: ["x-forwarded-for"] }
+        : { disableIpTracking: false, ipAddressHeaders: [] },
+      database: { generateId: () => Bun.randomUUIDv7() },
+    },
+
+    // Admin plugin endpoints are replaced by the server's own admin API
+    disabledPaths: [
+      "/admin/impersonate-user",
+      "/admin/stop-impersonating",
+      "/admin/create-user",
+      "/admin/list-users",
+      "/admin/set-role",
+      "/admin/ban-user",
+      "/admin/unban-user",
+      "/admin/remove-user",
+      "/admin/set-user-password",
+      "/admin/update-user",
+      "/admin/list-user-sessions",
+      "/admin/revoke-user-session",
+      "/admin/revoke-user-sessions",
+      "/admin/has-permission",
+      "/admin/get-user",
+    ],
+
+    plugins: [
+      bearer(),
+      deviceAuthorization({
+        verificationUri: `${publicUrl.origin}/device`,
+        expiresIn: "10m",
+        interval: "5s",
+        validateClient: (clientId) => clientId === DESKTOP_CLIENT_ID,
+      }),
+      magicLink({
+        expiresIn: 10 * 60,
+        disableSignUp: true,
+        sendMagicLink: async ({ email, url }) => {
+          await outbox.send(await templates.signInLink(email, url));
+        },
+      }),
+      passkey({ rpID: publicUrl.hostname, rpName: "Cilica", origin: publicUrl.origin }),
+      twoFactor({ issuer: "Cilica" }),
+      organization({ allowUserToCreateOrganization: false }),
+      admin({ defaultRole: "user", adminRoles: [...ADMIN_ROLES], roles: authRoles }),
+    ],
+
+    // Request-level checks, which surface clear errors to the person signing up or in
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        // The sign-up policy reveals nothing about who has an account, so say plainly when it refuses
+        if (ctx.path === "/sign-up/email" && !provisioning.getStore()) {
+          await assertSignupAllowed(settings, String(ctx.body?.email ?? ""));
+        }
+
+        // Sign-in methods the admin turned off
+        if (ctx.path === "/sign-in/email" && !(await settings.get("auth.password"))) {
+          throw new APIError("FORBIDDEN", { message: "Signing in with a password is turned off on this server. Use a sign-in link or a passkey." });
+        }
+        if (ctx.path.startsWith("/sign-in/magic-link") && !(await settings.get("auth.magicLink"))) {
+          throw new APIError("FORBIDDEN", { message: "Sign-in links are turned off on this server. Use your password or a passkey." });
+        }
+      }),
+    },
+
+    // Enforce the sign-up policy again wherever an account is created, as defence in depth
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user) => {
+            if (provisioning.getStore()) return { data: user };
+            await assertSignupAllowed(settings, user.email);
+            return { data: { ...user, role: "user" } };
+          },
+        },
+      },
+    },
+  } satisfies BetterAuthOptions;
+
+  return betterAuth(options);
+}
+
+/** The configured Better Auth instance. */
+export type Auth = Awaited<ReturnType<typeof createAuth>>;
+
+/** Throws a Better Auth error when the server's sign-up policy doesn't let this email sign up. */
+async function assertSignupAllowed(settings: Settings, email: string): Promise<void> {
+  const policy = await settings.get("signup.policy");
+
+  switch (policy) {
+    // Anyone can sign up
+    case "open":
+      return;
+
+    // Only allowed email domains
+    case "domains": {
+      const domain = email.split("@").pop()?.toLowerCase() ?? "";
+      const allowed = await settings.get("signup.allowedDomains");
+      if (allowed.includes(domain)) return;
+      throw new APIError("FORBIDDEN", { message: "This server only lets people with certain email addresses sign up. Ask its admin for an invite." });
+    }
+
+    // Invite only, or closed
+    case "invite":
+      throw new APIError("FORBIDDEN", { message: "This server is invite only. Ask its admin for an invite." });
+    case "closed":
+      throw new APIError("FORBIDDEN", { message: "This server isn't taking new accounts." });
+  }
+}
