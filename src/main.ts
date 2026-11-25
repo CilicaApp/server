@@ -4,7 +4,9 @@
  *   cilica-server serve     Run the roles in CILICA_ROLES (default: all of them)
  *   cilica-server migrate   Apply database migrations and exit
  *   cilica-server keygen    Print a new random master key
+ *   cilica-server setup-code  Print a new first-run setup code (only while the server has no owner)
  */
+import { Setup } from "./account/setup.ts";
 import { Config, ConfigError } from "./config.ts";
 import { HttpApp } from "./http/app.ts";
 import { Housekeeping } from "./jobs/housekeeping.ts";
@@ -43,6 +45,17 @@ async function serve(config: Config): Promise<void> {
       },
     });
     services.realtime.attach(server);
+
+    // A fresh server prints a one-time code for creating its owner
+    const setupCode = await new Setup(services).issueCode();
+    if (setupCode)
+      logger.warn(
+        "this server has no owner yet; open the dashboard and use this setup code",
+        {
+          setupUrl: new URL(`/admin/setup?code=${setupCode}`, config.publicUrl)
+            .href,
+        },
+      );
     logger.info("listening", { url: server.url.href });
 
     // On shutdown, hand sockets off to other nodes first, then stop taking requests
@@ -103,6 +116,16 @@ try {
     case "migrate":
       await migrate(Config.load());
       break;
+    case "setup-code": {
+      const services = await Services.create(Config.load());
+      const code = await new Setup(services).issueCode(true);
+      console.log(
+        code ??
+          "This server already has an owner, so there's nothing to set up.",
+      );
+      await services.close();
+      break;
+    }
     default:
       console.error(
         `Unknown command "${command}". Use serve, migrate or keygen.`,

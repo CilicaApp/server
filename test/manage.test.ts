@@ -337,3 +337,49 @@ describe("webhooks", () => {
     await services.webhooks.remove(id, SYSTEM);
   }, 15_000);
 });
+
+describe("first-run setup", () => {
+  test("a setup code makes the first owner once, then setup closes", async () => {
+    const { Setup } = await import("../src/account/setup.ts");
+    const setup = new Setup(services);
+
+    // Other tests may have made owners; start from a server with none
+    await services.db.primary.execute(
+      `UPDATE "user" SET role = 'user' WHERE role = 'owner'`,
+    );
+    const code = await setup.issueCode(true);
+    expect(code).toBeString();
+
+    const wrong = await request("/api/setup", {
+      method: "POST",
+      json: {
+        code: "wrong-code-here",
+        email: uniqueEmail(),
+        name: "Owner",
+        password: "a long enough password",
+      },
+    });
+    expect(wrong.status).toBe(403);
+    const made = await request("/api/setup", {
+      method: "POST",
+      json: {
+        code,
+        email: uniqueEmail("owner"),
+        name: "Owner",
+        password: "a long enough password",
+      },
+    });
+    expect(made.status).toBe(201);
+    expect((await body(await request("/api/setup"))).needed).toBeFalse();
+    const again = await request("/api/setup", {
+      method: "POST",
+      json: {
+        code,
+        email: uniqueEmail(),
+        name: "Second",
+        password: "a long enough password",
+      },
+    });
+    expect(again.status).toBe(409);
+  });
+});

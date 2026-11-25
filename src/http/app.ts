@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
+import { Setup } from "../account/setup.ts";
 import { keyRoutes } from "../keys/routes.ts";
 import { ManagementRouter } from "../manage/router.ts";
 import { OPERATIONS } from "../manage/operations/index.ts";
@@ -133,6 +134,9 @@ export class HttpApp {
     }
     app.route("/api/v1/sync", syncRoutes(services));
     app.route("/api/v1/realtime", realtimeRoutes(services));
+
+    // First-run setup of the owner account
+    app.route("/api/setup", new Setup(services).routes());
 
     // Administration: the management API for services, and the same operations for the dashboard
     const management = new ManagementRouter(services, OPERATIONS);
