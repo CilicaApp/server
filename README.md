@@ -22,3 +22,18 @@ The server listens on port 8080 and applies database migrations on start.
 Settings needed at start-up come from environment variables (see `src/config.ts` and `.env.example`). Everything else is managed in the admin dashboard, and any of those settings can be fixed by an environment variable instead.
 
 `CILICA_MASTER_KEY` protects the server's own secrets (provider keys, email credentials). Keep it safe and back it up: without it those settings can't be read. To rotate it, set the new key as `CILICA_MASTER_KEY` and the old one as `CILICA_MASTER_KEY_PREVIOUS` until the server has re-sealed everything.
+
+## Self-host with Docker
+
+```bash
+cp .env.example .env          # set CILICA_PUBLIC_URL and POSTGRES_PASSWORD
+docker compose run --rm server keygen   # paste into CILICA_MASTER_KEY in .env
+docker compose up -d
+docker compose logs server    # the first start prints a setup link for creating the owner
+```
+
+The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx) in front of it and set `CILICA_TRUSTED_PROXIES=true`.
+
+## Single binary
+
+`bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in. It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.

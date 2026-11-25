@@ -1,0 +1,35 @@
+# A self-hosted Cilica server with its database. Copy .env.example to .env first and set
+# CILICA_PUBLIC_URL, CILICA_MASTER_KEY (from `docker compose run --rm server keygen`) and
+# POSTGRES_PASSWORD. Put a reverse proxy with TLS in front of port 8080.
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://cilica:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/cilica
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - blobs:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cilica
+      POSTGRES_DB: cilica
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cilica"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  database:
+  blobs:

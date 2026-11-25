@@ -1,8 +1,12 @@
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SQL } from "bun";
 import { drizzle, type BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 import type { Config } from "../config.ts";
 import type { Logger } from "../logger.ts";
+import { MIGRATION_FILES } from "./migrations.gen.ts";
 import * as schema from "./schema/index.ts";
 
 /** The Drizzle database type used across the server. */
@@ -10,9 +14,6 @@ export type Db = BunSQLDatabase<typeof schema>;
 
 /** Lock id for migrations, so only one node migrates when many start at once. */
 const MIGRATION_LOCK = 0x63696c6963610001n;
-
-/** Generated SQL migrations, created by `bun run db:generate` from the schema. */
-const MIGRATIONS_DIR = new URL("../../drizzle", import.meta.url).pathname;
 
 /**
  * Owns the PostgreSQL connections: a primary for writes and consistent reads, and an optional
@@ -80,7 +81,7 @@ export class Database {
 
       // Migrate through the same connection that holds the lock
       const db = drizzle({ client: connection, schema, casing: "snake_case" });
-      await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
+      await migrate(db, { migrationsFolder: await unpackMigrations() });
     } finally {
       // Release the lock and hand the connection back even if a migration failed
       await connection`SELECT pg_advisory_unlock(${MIGRATION_LOCK})`.catch(
@@ -107,4 +108,17 @@ export class Database {
       this.clients.map((client) => client.close({ timeout: 10 })),
     );
   }
+}
+
+/**
+ * Copies the embedded migration files into a fresh temporary folder for drizzle's migrator, which
+ * reads from disk. Embedding them is what lets a compiled single binary migrate its own database.
+ */
+async function unpackMigrations(): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "cilica-migrations-"));
+  await mkdir(join(folder, "meta"));
+  for (const [name, path] of Object.entries(MIGRATION_FILES)) {
+    await Bun.write(join(folder, name), Bun.file(path));
+  }
+  return folder;
 }

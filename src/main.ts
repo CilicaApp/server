@@ -4,6 +4,7 @@
  *   cilica-server serve     Run the roles in CILICA_ROLES (default: all of them)
  *   cilica-server migrate   Apply database migrations and exit
  *   cilica-server keygen    Print a new random master key
+ *   cilica-server healthcheck  Exit 0 if the local server answers (for container health checks)
  *   cilica-server setup-code  Print a new first-run setup code (only while the server has no owner)
  */
 import { Setup } from "./account/setup.ts";
@@ -103,6 +104,17 @@ async function migrate(config: Config): Promise<void> {
 const command = process.argv[2] ?? "serve";
 try {
   switch (command) {
+    case "healthcheck": {
+      // Containers without curl use this to check the server is up
+      const port = process.env.CILICA_PORT ?? "8080";
+      const ok = await fetch(`http://127.0.0.1:${port}/healthz`, {
+        signal: AbortSignal.timeout(3000),
+      }).then(
+        (response) => response.ok,
+        () => false,
+      );
+      process.exit(ok ? 0 : 1);
+    }
     case "keygen":
       console.log(
         Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
