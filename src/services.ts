@@ -10,31 +10,54 @@ import { EmailOutbox } from "./email/outbox.ts";
 import { EmailTemplates } from "./email/templates.ts";
 import { JobQueue } from "./jobs/queue.ts";
 import { Logger } from "./logger.ts";
+import { Keys } from "./keys/keys.ts";
 import { Entitlements } from "./plans/entitlements.ts";
 import { Settings } from "./settings/settings.ts";
+
+/** Every service, by name. */
+export interface ServiceParts {
+  config: Config;
+  logger: Logger;
+  db: Database;
+  box: SecretBox;
+  audit: AuditLog;
+  settings: Settings;
+  queue: JobQueue;
+  mailer: Mailer;
+  outbox: EmailOutbox;
+  templates: EmailTemplates;
+  auth: Auth;
+  capabilities: Capabilities;
+  entitlements: Entitlements;
+  accounts: Accounts;
+  keys: Keys;
+}
 
 /**
  * Every long-lived service in one place, built once at start-up and shared by all roles in the
  * process. Construction order follows dependencies; nothing here starts background work, which is
  * left to the role runners in `main.ts`.
  */
-export class Services {
-  private constructor(
-    readonly config: Config,
-    readonly logger: Logger,
-    readonly db: Database,
-    readonly box: SecretBox,
-    readonly audit: AuditLog,
-    readonly settings: Settings,
-    readonly queue: JobQueue,
-    readonly mailer: Mailer,
-    readonly outbox: EmailOutbox,
-    readonly templates: EmailTemplates,
-    readonly auth: Auth,
-    readonly capabilities: Capabilities,
-    readonly entitlements: Entitlements,
-    readonly accounts: Accounts,
-  ) {}
+export class Services implements ServiceParts {
+  declare readonly config: Config;
+  declare readonly logger: Logger;
+  declare readonly db: Database;
+  declare readonly box: SecretBox;
+  declare readonly audit: AuditLog;
+  declare readonly settings: Settings;
+  declare readonly queue: JobQueue;
+  declare readonly mailer: Mailer;
+  declare readonly outbox: EmailOutbox;
+  declare readonly templates: EmailTemplates;
+  declare readonly auth: Auth;
+  declare readonly capabilities: Capabilities;
+  declare readonly entitlements: Entitlements;
+  declare readonly accounts: Accounts;
+  declare readonly keys: Keys;
+
+  private constructor(parts: ServiceParts) {
+    Object.assign(this, parts);
+  }
 
   /** Builds all services from the configuration. Connects lazily; the first query opens the pool. */
   static async create(config: Config): Promise<Services> {
@@ -65,7 +88,10 @@ export class Services {
     const entitlements = new Entitlements(db);
     const accounts = new Accounts(db, auth, audit);
 
-    return new Services(
+    // Encryption keys and devices
+    const keys = await Keys.create(db, auth, audit, config.masterKey);
+
+    return new Services({
       config,
       logger,
       db,
@@ -80,7 +106,8 @@ export class Services {
       capabilities,
       entitlements,
       accounts,
-    );
+      keys,
+    });
   }
 
   /** Closes connections. Call after every role has stopped. */

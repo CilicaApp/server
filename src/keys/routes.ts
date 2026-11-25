@@ -1,0 +1,302 @@
+import { Hono } from "hono";
+import { createMiddleware } from "hono/factory";
+import { z } from "zod";
+import { HttpError } from "../http/errors.ts";
+import { requireSession, type SessionEnv } from "../http/session.ts";
+import type { Services } from "../services.ts";
+
+// ---------- Encoding ---------- //
+
+/** Bytes travel as unpadded base64url strings in JSON. */
+const b64 = z
+  .string()
+  .max(8192)
+  .regex(/^[A-Za-z0-9_-]*$/, "must be base64url")
+  .transform((value) => new Uint8Array(Buffer.from(value, "base64url")));
+
+/** Encodes bytes for a JSON response. */
+const enc = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+
+const uuid = z.uuid();
+
+const deviceSchema = z.object({
+  id: uuid,
+  name: z.string().trim().min(1).max(80),
+  platform: z.enum(["macos", "windows", "linux", "web", "ios", "android"]),
+  signPk: b64,
+  encPk: b64,
+});
+
+const certifiedDeviceSchema = deviceSchema.extend({
+  certificate: b64,
+  certifiedAtMs: z.number().int().positive(),
+});
+
+const grantSchema = z.object({
+  userId: z.string().min(1),
+  role: z.number().int(),
+  wrapped: b64,
+  signature: b64,
+});
+
+/** Parses a JSON body or throws a 400 that says which field is wrong. */
+async function parse<T extends z.ZodType>(
+  schema: T,
+  request: Request,
+): Promise<z.output<T>> {
+  const result = schema.safeParse(await request.json().catch(() => undefined));
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw HttpError.badRequest(
+      `${issue?.path.join(".") || "The request"}: ${issue?.message ?? "isn't valid"}.`,
+    );
+  }
+  return result.data;
+}
+
+// ---------- Device middleware ---------- //
+
+/** Request variables after `requireDevice`. */
+export interface DeviceEnv extends SessionEnv {
+  Variables: SessionEnv["Variables"] & { deviceId: string };
+}
+
+/**
+ * Requires the request to come from a registered device of the signed-in account, named in the
+ * `X-Cilica-Device` header and bound to this session.
+ */
+function requireDevice(services: Services) {
+  return createMiddleware<DeviceEnv>(async (c, next) => {
+    const deviceId = c.req.header("x-cilica-device");
+    if (!deviceId || !uuid.safeParse(deviceId).success)
+      throw HttpError.forbidden(
+        "This device isn't set up for this account yet.",
+      );
+    const found = await services.keys.deviceForSession(
+      c.get("user").id,
+      deviceId,
+      c.get("sessionId"),
+    );
+    if (!found)
+      throw HttpError.forbidden(
+        "This device isn't set up for this account, or was removed. Sign in again on it.",
+      );
+    c.set("deviceId", deviceId);
+    await next();
+  });
+}
+
+// ---------- Routes ---------- //
+
+/**
+ * Keys, devices and spaces for the signed-in account (phase 2). Everything here is public keys,
+ * signatures and sealed values the server can't open.
+ */
+export function keyRoutes(services: Services): Hono<SessionEnv> {
+  const routes = new Hono<SessionEnv>();
+  const keys = services.keys;
+  routes.use(requireSession(services.auth));
+  const device = requireDevice(services);
+
+  // The account's key state
+  routes.get("/keys", async (c) => {
+    const status = await keys.status(c.get("user").id);
+    return c.json({
+      account: status.account
+        ? {
+            signPk: enc(status.account.signPk),
+            encPk: enc(status.account.encPk),
+          }
+        : null,
+      hasRecovery: status.hasRecovery,
+      devices: status.devices.map(deviceJson),
+    });
+  });
+
+  // First device sets up encryption
+  routes.post("/keys", async (c) => {
+    const body = await parse(
+      z.object({
+        signPk: b64,
+        encPk: b64,
+        recoveryWrap: b64,
+        device: certifiedDeviceSchema,
+        personalSpace: z.object({
+          id: uuid,
+          grant: z.object({ wrapped: b64, signature: b64 }),
+        }),
+      }),
+      c.req.raw,
+    );
+    await keys.initialize(c.get("user").id, c.get("sessionId"), body);
+    return c.json({ ok: true }, 201);
+  });
+
+  // Recovery: fetch the wrap, then register as a recovered device
+  routes.get("/keys/recovery", async (c) =>
+    c.json({ wrapped: enc(await keys.recovery(c.get("user").id)) }),
+  );
+  routes.put("/keys/recovery", device, async (c) => {
+    const body = await parse(z.object({ wrapped: b64 }), c.req.raw);
+    await keys.replaceRecovery(
+      c.get("user").id,
+      c.get("deviceId"),
+      body.wrapped,
+    );
+    return c.json({ ok: true });
+  });
+  routes.post("/devices/recovered", async (c) => {
+    await keys.registerRecovered(
+      c.get("user").id,
+      c.get("sessionId"),
+      await parse(certifiedDeviceSchema, c.req.raw),
+    );
+    return c.json({ ok: true }, 201);
+  });
+
+  // A new device asks to join, and polls for the answer
+  routes.post("/devices/approvals", async (c) => {
+    const request = await keys.requestApproval(
+      c.get("user").id,
+      c.get("sessionId"),
+      await parse(deviceSchema, c.req.raw),
+    );
+    return c.json(request, 201);
+  });
+  routes.get("/devices/approvals/:id/result", async (c) => {
+    const result = await keys.approvalResult(
+      c.get("user").id,
+      c.get("sessionId"),
+      c.req.param("id"),
+    );
+    if (result.status !== "approved") return c.json({ status: result.status });
+    return c.json({
+      status: result.status,
+      sealedAccountKeys: enc(result.sealedAccountKeys),
+      certificate: enc(result.certificate),
+      certifiedAtMs: result.certifiedAtMs,
+    });
+  });
+
+  // An existing device lists, approves and denies requests
+  routes.get("/devices/approvals", device, async (c) => {
+    const pending = await keys.pendingApprovals(c.get("user").id);
+    return c.json({
+      approvals: pending.map((row) => ({
+        ...row,
+        signPk: enc(row.signPk),
+        encPk: enc(row.encPk),
+      })),
+    });
+  });
+  routes.post("/devices/approvals/:id/approve", device, async (c) => {
+    const body = await parse(
+      z.object({
+        sealedAccountKeys: b64,
+        certificate: b64,
+        certifiedAtMs: z.number().int().positive(),
+      }),
+      c.req.raw,
+    );
+    await keys.approve(
+      c.get("user").id,
+      c.get("deviceId"),
+      c.req.param("id"),
+      body,
+    );
+    return c.json({ ok: true });
+  });
+  routes.post("/devices/approvals/:id/deny", device, async (c) => {
+    await keys.deny(c.get("user").id, c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  // A device that signed in again re-attaches itself to its new session
+  routes.post("/devices/:id/challenge", async (c) =>
+    c.json({
+      challenge: enc(
+        keys.rebindChallenge(c.req.param("id"), c.get("sessionId")),
+      ),
+    }),
+  );
+  routes.post("/devices/:id/rebind", async (c) => {
+    const body = await parse(
+      z.object({ challenge: b64, signature: b64 }),
+      c.req.raw,
+    );
+    await keys.rebind(
+      c.get("user").id,
+      c.get("sessionId"),
+      c.req.param("id"),
+      body.challenge,
+      body.signature,
+    );
+    return c.json({ ok: true });
+  });
+
+  // Removing a device
+  routes.delete("/devices/:id", device, async (c) => {
+    await keys.revoke(c.get("user").id, c.get("deviceId"), c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  // Spaces and their keys
+  routes.get("/spaces", device, async (c) => {
+    const spaces = await keys.spaces(c.get("user").id);
+    return c.json({
+      spaces: spaces.map((row) => ({
+        ...row,
+        wrapped: enc(row.wrapped),
+        signature: enc(row.signature),
+      })),
+    });
+  });
+  routes.get("/spaces/:id/chain", device, async (c) => {
+    const chain = await keys.epochChain(c.get("user").id, c.req.param("id"));
+    return c.json({
+      chain: chain.map((row) => ({
+        epoch: row.epoch,
+        wrappedPrevious: enc(row.wrappedPrevious),
+      })),
+    });
+  });
+  routes.post("/spaces/:id/rotate", device, async (c) => {
+    const body = await parse(
+      z.object({
+        epoch: z.number().int().min(2),
+        grants: z.array(grantSchema).min(1).max(1000),
+        wrappedPrevious: b64,
+      }),
+      c.req.raw,
+    );
+    await keys.rotate(
+      c.get("user").id,
+      c.get("deviceId"),
+      c.req.param("id"),
+      body,
+    );
+    return c.json({ ok: true });
+  });
+
+  return routes;
+}
+
+/** A device as JSON. */
+function deviceJson(row: {
+  id: string;
+  name: string;
+  platform: string;
+  signPk: Uint8Array;
+  encPk: Uint8Array;
+  certificate: Uint8Array;
+  certifiedAtMs: number;
+  createdAt: Date;
+  lastSeenAt: Date;
+}) {
+  return {
+    ...row,
+    signPk: enc(row.signPk),
+    encPk: enc(row.encPk),
+    certificate: enc(row.certificate),
+  };
+}

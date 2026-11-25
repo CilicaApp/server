@@ -29,6 +29,13 @@
       "when": 1795615321100,
       "tag": "0003_default_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795615679473,
+      "tag": "0004_keys_and_devices",
+      "breakpoints": true
     }
   ]
 }

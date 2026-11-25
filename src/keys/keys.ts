@@ -1,0 +1,862 @@
+import { and, desc, eq, gt, isNull, lt } from "drizzle-orm";
+import type { AuditLog } from "../audit/audit-log.ts";
+import type { Auth } from "../auth/auth.ts";
+import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
+import {
+  deviceCertificateMessage,
+  deviceRebindMessage,
+  ROLE,
+  spaceGrantMessage,
+  verifyEd25519,
+} from "../crypto/signatures.ts";
+import type { Database } from "../db/database.ts";
+import {
+  accountKey,
+  device,
+  deviceApproval,
+  recoveryWrap,
+  space,
+  spaceEpochChain,
+  spaceGrant,
+} from "../db/schema/index.ts";
+import { HttpError } from "../http/errors.ts";
+
+// ---------- Inputs ---------- //
+
+/** A device's public description, as a client submits it. */
+export interface DeviceInput {
+  id: string;
+  name: string;
+  platform: string;
+  signPk: Uint8Array;
+  encPk: Uint8Array;
+}
+
+/** A device plus its certificate, signed by the account signing key. */
+export interface CertifiedDeviceInput extends DeviceInput {
+  certificate: Uint8Array;
+  certifiedAtMs: number;
+}
+
+/** A sealed, signed copy of a space key for one member (crypto.md §4). */
+export interface GrantInput {
+  userId: string;
+  role: number;
+  wrapped: Uint8Array;
+  signature: Uint8Array;
+}
+
+/** Everything the first device publishes when it sets up encryption for the account. */
+export interface InitializeInput {
+  signPk: Uint8Array;
+  encPk: Uint8Array;
+  recoveryWrap: Uint8Array;
+  device: CertifiedDeviceInput;
+  personalSpace: { id: string; grant: Omit<GrantInput, "userId" | "role"> };
+}
+
+/** How long a device approval request stays open. */
+const APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+/** How long a rebind challenge stays valid. */
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+/** Largest wrapped value accepted (sealed keys are well under this). */
+const MAX_WRAPPED_BYTES = 4096;
+
+// ---------- Keys ---------- //
+
+/**
+ * The key directory, devices, recovery wraps and space keys (plan §6, phase 2).
+ *
+ * The server only ever holds public keys, signatures and sealed blobs it can't open. What it adds
+ * is checking: device certificates must verify under the account's signing key, grants must be
+ * signed by a current device, and every device request must come from that device's own session.
+ * That way a stolen session on its own can't add a device or give itself a key.
+ */
+export class Keys {
+  private constructor(
+    private readonly db: Database,
+    private readonly auth: Auth,
+    private readonly audit: AuditLog,
+    private readonly challengeKey: Uint8Array<ArrayBuffer>,
+  ) {}
+
+  /** Builds the service, deriving the rebind-challenge key from the master key. */
+  static async create(
+    db: Database,
+    auth: Auth,
+    audit: AuditLog,
+    masterKey: Uint8Array<ArrayBuffer>,
+  ): Promise<Keys> {
+    return new Keys(
+      db,
+      auth,
+      audit,
+      await deriveKey(masterKey, "device-rebind-challenge"),
+    );
+  }
+
+  /** The account's key state: public keys (if set up), whether a recovery wrap exists, and devices. */
+  async status(userId: string) {
+    const [keys] = await this.db.primary
+      .select()
+      .from(accountKey)
+      .where(eq(accountKey.userId, userId));
+    const [recovery] = await this.db.primary
+      .select({ userId: recoveryWrap.userId })
+      .from(recoveryWrap)
+      .where(eq(recoveryWrap.userId, userId));
+    return {
+      account: keys ? { signPk: keys.signPk, encPk: keys.encPk } : null,
+      hasRecovery: recovery !== undefined,
+      devices: await this.devices(userId),
+    };
+  }
+
+  /** The account's devices that haven't been removed, newest first. */
+  async devices(userId: string) {
+    return this.db.primary
+      .select({
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        signPk: device.signPk,
+        encPk: device.encPk,
+        certificate: device.certificate,
+        certifiedAtMs: device.certifiedAtMs,
+        createdAt: device.createdAt,
+        lastSeenAt: device.lastSeenAt,
+      })
+      .from(device)
+      .where(and(eq(device.userId, userId), isNull(device.revokedAt)))
+      .orderBy(desc(device.createdAt));
+  }
+
+  // ---------- First device ---------- //
+
+  /**
+   * Sets up encryption for an account from its first device: publishes the account's public keys,
+   * stores the recovery wrap, registers the device and creates the personal space. All or nothing.
+   */
+  async initialize(
+    userId: string,
+    sessionId: string,
+    input: InitializeInput,
+  ): Promise<void> {
+    // Check every signature before writing anything
+    assertKey(input.signPk, "account signing key");
+    assertKey(input.encPk, "account encryption key");
+    assertWrapped(input.recoveryWrap);
+    await this.assertCertificate(userId, input.signPk, input.device);
+    await this.assertGrant(
+      input.personalSpace.id,
+      1,
+      { ...input.personalSpace.grant, userId, role: ROLE.owner },
+      input.device.signPk,
+    );
+
+    await this.db.primary.transaction(async (tx) => {
+      // Refuse a second set-up: account keys never change once published
+      const inserted = await tx
+        .insert(accountKey)
+        .values({ userId, signPk: input.signPk, encPk: input.encPk })
+        .onConflictDoNothing()
+        .returning();
+      if (inserted.length === 0)
+        throw HttpError.conflict(
+          "Encryption is already set up for this account. Add this device from one of your other devices, or use your recovery key.",
+          "keys_exist",
+        );
+
+      // Recovery wrap, first device, personal space with its owner grant
+      await tx
+        .insert(recoveryWrap)
+        .values({ userId, wrapped: input.recoveryWrap });
+      await tx
+        .insert(device)
+        .values({ ...deviceRow(userId, input.device), sessionId });
+      await tx
+        .insert(space)
+        .values({
+          id: input.personalSpace.id,
+          kind: "personal",
+          ownerId: userId,
+          epoch: 1,
+        });
+      await tx.insert(spaceGrant).values({
+        spaceId: input.personalSpace.id,
+        userId,
+        epoch: 1,
+        role: ROLE.owner,
+        wrapped: input.personalSpace.grant.wrapped,
+        grantedBy: input.device.id,
+        signature: input.personalSpace.grant.signature,
+      });
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "keys.initialize",
+          targetType: "user",
+          targetId: userId,
+          after: { deviceId: input.device.id },
+        },
+        tx,
+      );
+    });
+  }
+
+  // ---------- Adding a device ---------- //
+
+  /** A signed-in device without keys asks to join. Returns the approval id the device polls. */
+  async requestApproval(
+    userId: string,
+    sessionId: string,
+    input: DeviceInput,
+  ): Promise<{ id: string; expiresAt: Date }> {
+    assertKey(input.signPk, "device signing key");
+    assertKey(input.encPk, "device encryption key");
+    assertName(input.name);
+
+    // One open request per session, replacing any earlier one
+    const expiresAt = new Date(Date.now() + APPROVAL_TTL_MS);
+    return this.db.primary.transaction(async (tx) => {
+      await tx
+        .delete(deviceApproval)
+        .where(
+          and(
+            eq(deviceApproval.sessionId, sessionId),
+            eq(deviceApproval.status, "pending"),
+          ),
+        );
+      const [row] = await tx
+        .insert(deviceApproval)
+        .values({
+          userId,
+          sessionId,
+          deviceId: input.id,
+          name: input.name,
+          platform: input.platform,
+          signPk: input.signPk,
+          encPk: input.encPk,
+          expiresAt,
+        })
+        .returning({ id: deviceApproval.id });
+      return { id: row!.id, expiresAt };
+    });
+  }
+
+  /** Open requests an existing device can approve. */
+  async pendingApprovals(userId: string) {
+    return this.db.primary
+      .select({
+        id: deviceApproval.id,
+        deviceId: deviceApproval.deviceId,
+        name: deviceApproval.name,
+        platform: deviceApproval.platform,
+        signPk: deviceApproval.signPk,
+        encPk: deviceApproval.encPk,
+        expiresAt: deviceApproval.expiresAt,
+        createdAt: deviceApproval.createdAt,
+      })
+      .from(deviceApproval)
+      .where(
+        and(
+          eq(deviceApproval.userId, userId),
+          eq(deviceApproval.status, "pending"),
+          gt(deviceApproval.expiresAt, new Date()),
+        ),
+      );
+  }
+
+  /**
+   * An existing device approves a request: it sends the account keys sealed to the new device and
+   * a certificate for it. The server checks the certificate and registers the device.
+   */
+  async approve(
+    userId: string,
+    approverDeviceId: string,
+    approvalId: string,
+    input: {
+      sealedAccountKeys: Uint8Array;
+      certificate: Uint8Array;
+      certifiedAtMs: number;
+    },
+  ): Promise<void> {
+    assertWrapped(input.sealedAccountKeys);
+    const request = await this.openApproval(userId, approvalId);
+
+    // The certificate must cover exactly the keys the new device asked with
+    const [keys] = await this.db.primary
+      .select()
+      .from(accountKey)
+      .where(eq(accountKey.userId, userId));
+    if (!keys)
+      throw HttpError.conflict(
+        "Encryption isn't set up for this account yet.",
+        "keys_missing",
+      );
+    const candidate: CertifiedDeviceInput = {
+      id: request.deviceId,
+      name: request.name,
+      platform: request.platform,
+      signPk: request.signPk,
+      encPk: request.encPk,
+      certificate: input.certificate,
+      certifiedAtMs: input.certifiedAtMs,
+    };
+    await this.assertCertificate(userId, keys.signPk, candidate);
+
+    await this.db.primary.transaction(async (tx) => {
+      // Mark approved with the sealed keys for the new device to collect, and register it
+      await tx
+        .update(deviceApproval)
+        .set({
+          status: "approved",
+          sealedAccountKeys: input.sealedAccountKeys,
+          certificate: input.certificate,
+          certifiedAtMs: input.certifiedAtMs,
+          approvedBy: approverDeviceId,
+        })
+        .where(eq(deviceApproval.id, approvalId));
+      await tx
+        .insert(device)
+        .values({
+          ...deviceRow(userId, candidate),
+          sessionId: request.sessionId,
+        });
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "device.approve",
+          targetType: "device",
+          targetId: request.deviceId,
+          after: { name: request.name, approvedBy: approverDeviceId },
+        },
+        tx,
+      );
+    });
+  }
+
+  /** An existing device turns a request down. */
+  async deny(userId: string, approvalId: string): Promise<void> {
+    await this.openApproval(userId, approvalId);
+    await this.db.primary
+      .update(deviceApproval)
+      .set({ status: "denied" })
+      .where(eq(deviceApproval.id, approvalId));
+  }
+
+  /** The new device polls its request. Once approved it gets the sealed account keys, once. */
+  async approvalResult(userId: string, sessionId: string, approvalId: string) {
+    const [request] = await this.db.primary
+      .select()
+      .from(deviceApproval)
+      .where(
+        and(
+          eq(deviceApproval.id, approvalId),
+          eq(deviceApproval.userId, userId),
+          eq(deviceApproval.sessionId, sessionId),
+        ),
+      );
+    if (!request)
+      throw HttpError.notFound(
+        "That request has ended. Start adding this device again.",
+      );
+    if (request.status === "pending" && request.expiresAt < new Date())
+      return { status: "expired" as const };
+    if (request.status !== "approved") return { status: request.status };
+
+    // Hand over the sealed keys and forget the request
+    await this.db.primary
+      .delete(deviceApproval)
+      .where(eq(deviceApproval.id, approvalId));
+    return {
+      status: "approved" as const,
+      sealedAccountKeys: request.sealedAccountKeys!,
+      certificate: request.certificate!,
+      certifiedAtMs: request.certifiedAtMs!,
+    };
+  }
+
+  // ---------- Recovery ---------- //
+
+  /** The account keys wrapped by the recovery secret, for a signed-in device that has the recovery key. */
+  async recovery(userId: string): Promise<Uint8Array> {
+    const [row] = await this.db.primary
+      .select()
+      .from(recoveryWrap)
+      .where(eq(recoveryWrap.userId, userId));
+    if (!row)
+      throw HttpError.notFound("This account has no recovery key set up.");
+    return row.wrapped;
+  }
+
+  /**
+   * Registers a device that unlocked the account with the recovery key and certified itself with
+   * the recovered account signing key.
+   */
+  async registerRecovered(
+    userId: string,
+    sessionId: string,
+    input: CertifiedDeviceInput,
+  ): Promise<void> {
+    const [keys] = await this.db.primary
+      .select()
+      .from(accountKey)
+      .where(eq(accountKey.userId, userId));
+    if (!keys)
+      throw HttpError.conflict(
+        "Encryption isn't set up for this account yet.",
+        "keys_missing",
+      );
+    await this.assertCertificate(userId, keys.signPk, input);
+
+    await this.db.primary.transaction(async (tx) => {
+      await tx
+        .insert(device)
+        .values({ ...deviceRow(userId, input), sessionId });
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "device.recover",
+          targetType: "device",
+          targetId: input.id,
+          after: { name: input.name },
+        },
+        tx,
+      );
+    });
+  }
+
+  /** Replaces the recovery wrap after the person makes a new recovery key on a device. */
+  async replaceRecovery(
+    userId: string,
+    deviceId: string,
+    wrapped: Uint8Array,
+  ): Promise<void> {
+    assertWrapped(wrapped);
+    await this.db.primary.transaction(async (tx) => {
+      await tx
+        .update(recoveryWrap)
+        .set({ wrapped, updatedAt: new Date() })
+        .where(eq(recoveryWrap.userId, userId));
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "recovery.replace",
+          targetType: "user",
+          targetId: userId,
+          after: { deviceId },
+        },
+        tx,
+      );
+    });
+  }
+
+  // ---------- Device sessions ---------- //
+
+  /**
+   * Resolves the device a request claims to come from. It must belong to the account, not be
+   * removed, and be bound to this very session. Returns `null` when it isn't.
+   */
+  async deviceForSession(userId: string, deviceId: string, sessionId: string) {
+    const [row] = await this.db.primary
+      .select({
+        id: device.id,
+        signPk: device.signPk,
+        lastSeenAt: device.lastSeenAt,
+      })
+      .from(device)
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          eq(device.sessionId, sessionId),
+          isNull(device.revokedAt),
+        ),
+      );
+    if (!row) return null;
+
+    // Note activity at most once a minute
+    if (Date.now() - row.lastSeenAt.getTime() > 60_000) {
+      await this.db.primary
+        .update(device)
+        .set({ lastSeenAt: new Date() })
+        .where(eq(device.id, deviceId));
+    }
+    return row;
+  }
+
+  /** A fresh challenge for re-attaching a device to a new session: timestamp then MAC. */
+  rebindChallenge(deviceId: string, sessionId: string): Uint8Array {
+    const issuedAt = Buffer.alloc(8);
+    issuedAt.writeBigUInt64BE(BigInt(Date.now()));
+    const mac = Buffer.from(
+      hmacHex(
+        this.challengeKey,
+        Buffer.concat([issuedAt, Buffer.from(`${deviceId}:${sessionId}`)]),
+      ),
+      "hex",
+    );
+    return new Uint8Array(Buffer.concat([issuedAt, mac]));
+  }
+
+  /**
+   * Re-attaches a registered device to the session it signed in with again, after it proves it
+   * still holds its device key by signing a recent challenge from this server.
+   */
+  async rebind(
+    userId: string,
+    sessionId: string,
+    deviceId: string,
+    challenge: Uint8Array,
+    signature: Uint8Array,
+  ): Promise<void> {
+    // The challenge must be ours, for this device and session, and recent
+    const buffer = Buffer.from(challenge);
+    if (buffer.byteLength !== 40)
+      throw HttpError.badRequest(
+        "That challenge isn't valid. Ask for a new one.",
+      );
+    const issuedAt = Number(buffer.readBigUInt64BE(0));
+    const expected = hmacHex(
+      this.challengeKey,
+      Buffer.concat([
+        buffer.subarray(0, 8),
+        Buffer.from(`${deviceId}:${sessionId}`),
+      ]),
+    );
+    if (
+      !safeEqual(expected, buffer.subarray(8).toString("hex")) ||
+      Date.now() - issuedAt > CHALLENGE_TTL_MS
+    ) {
+      throw HttpError.badRequest(
+        "That challenge has expired. Ask for a new one.",
+      );
+    }
+
+    // The device must sign it with its own key
+    const [row] = await this.db.primary
+      .select()
+      .from(device)
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          isNull(device.revokedAt),
+        ),
+      );
+    if (!row)
+      throw HttpError.notFound(
+        "This device was removed from the account. Add it again from another device or with your recovery key.",
+      );
+    if (
+      !(await verifyEd25519(
+        row.signPk,
+        signature,
+        deviceRebindMessage(deviceId, challenge),
+      ))
+    ) {
+      throw HttpError.forbidden("This device couldn't prove it holds its key.");
+    }
+    await this.db.primary
+      .update(device)
+      .set({ sessionId, lastSeenAt: new Date() })
+      .where(eq(device.id, deviceId));
+  }
+
+  /**
+   * Removes a device: it stops receiving anything new and its session ends. The client that asked
+   * then rotates the personal space key so the removed device can't read new content.
+   */
+  async revoke(
+    userId: string,
+    actingDeviceId: string | null,
+    deviceId: string,
+  ): Promise<void> {
+    const [row] = await this.db.primary
+      .update(device)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          isNull(device.revokedAt),
+        ),
+      )
+      .returning({ sessionId: device.sessionId, name: device.name });
+    if (!row) throw HttpError.notFound("That device isn't on this account.");
+
+    // End its session through Better Auth, so cached copies go too
+    if (row.sessionId) {
+      const ctx = await this.auth.$context;
+      const [sessionRow] = await ctx.adapter.findMany<{ token: string }>({
+        model: "session",
+        where: [{ field: "id", value: row.sessionId }],
+      });
+      if (sessionRow) await ctx.internalAdapter.deleteSession(sessionRow.token);
+    }
+    await this.audit.record(
+      { type: "user", id: userId },
+      {
+        action: "device.revoke",
+        targetType: "device",
+        targetId: deviceId,
+        after: { name: row.name, by: actingDeviceId },
+      },
+    );
+  }
+
+  /** Deletes approval requests that ended more than a day ago. Run by a scheduled job. */
+  async sweepApprovals(): Promise<void> {
+    await this.db.primary
+      .delete(deviceApproval)
+      .where(
+        lt(
+          deviceApproval.expiresAt,
+          new Date(Date.now() - 24 * 60 * 60 * 1000),
+        ),
+      );
+  }
+
+  // ---------- Spaces ---------- //
+
+  /** Spaces the person belongs to, with their newest grant and the epoch chain. */
+  async spaces(userId: string) {
+    const grants = await this.db.primary
+      .select({
+        spaceId: spaceGrant.spaceId,
+        epoch: spaceGrant.epoch,
+        role: spaceGrant.role,
+        wrapped: spaceGrant.wrapped,
+        grantedBy: spaceGrant.grantedBy,
+        signature: spaceGrant.signature,
+        kind: space.kind,
+        currentEpoch: space.epoch,
+        ownerId: space.ownerId,
+      })
+      .from(spaceGrant)
+      .innerJoin(space, eq(space.id, spaceGrant.spaceId))
+      .where(eq(spaceGrant.userId, userId))
+      .orderBy(desc(spaceGrant.epoch));
+
+    // Keep only the newest grant per space
+    const newest = new Map<string, (typeof grants)[number]>();
+    for (const grant of grants)
+      if (!newest.has(grant.spaceId)) newest.set(grant.spaceId, grant);
+    return [...newest.values()];
+  }
+
+  /** The epoch chain for a space, so a member with the newest key can open older content. */
+  async epochChain(userId: string, spaceId: string) {
+    await this.assertMember(userId, spaceId, ROLE.viewer);
+    return this.db.primary
+      .select({
+        epoch: spaceEpochChain.epoch,
+        wrappedPrevious: spaceEpochChain.wrappedPrevious,
+      })
+      .from(spaceEpochChain)
+      .where(eq(spaceEpochChain.spaceId, spaceId));
+  }
+
+  /**
+   * Moves a space to its next epoch: new grants for everyone who keeps access, signed by the acting
+   * device, and the previous key chained under the new one. Members left out lose access to
+   * anything written from now on. Only owners and editors can rotate.
+   */
+  async rotate(
+    userId: string,
+    deviceId: string,
+    spaceId: string,
+    input: { epoch: number; grants: GrantInput[]; wrappedPrevious: Uint8Array },
+  ): Promise<void> {
+    await this.assertMember(userId, spaceId, ROLE.editor);
+    assertWrapped(input.wrappedPrevious);
+    const [actor] = await this.db.primary
+      .select({ signPk: device.signPk })
+      .from(device)
+      .where(eq(device.id, deviceId));
+    if (!actor) throw HttpError.forbidden();
+    for (const grant of input.grants)
+      await this.assertGrant(spaceId, input.epoch, grant, actor.signPk);
+
+    await this.db.primary.transaction(async (tx) => {
+      // Move the epoch forward by exactly one, so two rotations can't race
+      const [moved] = await tx
+        .update(space)
+        .set({ epoch: input.epoch })
+        .where(and(eq(space.id, spaceId), eq(space.epoch, input.epoch - 1)))
+        .returning({ id: space.id });
+      if (!moved)
+        throw HttpError.conflict(
+          "Someone else changed this space's key at the same time. Sync and try again.",
+          "epoch_conflict",
+        );
+
+      // New grants and the chain link
+      await tx
+        .insert(spaceGrant)
+        .values(
+          input.grants.map((grant) => ({
+            spaceId,
+            userId: grant.userId,
+            epoch: input.epoch,
+            role: grant.role,
+            wrapped: grant.wrapped,
+            grantedBy: deviceId,
+            signature: grant.signature,
+          })),
+        );
+      await tx
+        .insert(spaceEpochChain)
+        .values({
+          spaceId,
+          epoch: input.epoch,
+          wrappedPrevious: input.wrappedPrevious,
+        });
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "space.rotate",
+          targetType: "space",
+          targetId: spaceId,
+          after: { epoch: input.epoch, members: input.grants.length },
+        },
+        tx,
+      );
+    });
+  }
+
+  // ---------- Checks ---------- //
+
+  /** Throws unless the certificate verifies under the account signing key for exactly this device. */
+  private async assertCertificate(
+    userId: string,
+    accountSignPk: Uint8Array,
+    input: CertifiedDeviceInput,
+  ): Promise<void> {
+    assertKey(input.signPk, "device signing key");
+    assertKey(input.encPk, "device encryption key");
+    assertName(input.name);
+    const message = deviceCertificateMessage({
+      accountId: userId,
+      deviceId: input.id,
+      signPk: input.signPk,
+      encPk: input.encPk,
+      certifiedAtMs: input.certifiedAtMs,
+    });
+    if (!(await verifyEd25519(accountSignPk, input.certificate, message))) {
+      throw HttpError.badRequest(
+        "This device's certificate isn't signed by the account's key.",
+        "bad_certificate",
+      );
+    }
+  }
+
+  /** Throws unless the grant is signed by the given device key and well formed. */
+  private async assertGrant(
+    spaceId: string,
+    epoch: number,
+    grant: GrantInput,
+    deviceSignPk: Uint8Array,
+  ): Promise<void> {
+    assertWrapped(grant.wrapped);
+    if (
+      ![ROLE.viewer, ROLE.editor, ROLE.owner].includes(grant.role as 1 | 2 | 3)
+    )
+      throw HttpError.badRequest("Unknown role.");
+    const message = await spaceGrantMessage({
+      spaceId,
+      epoch,
+      memberId: grant.userId,
+      role: grant.role,
+      wrapped: grant.wrapped,
+    });
+    if (!(await verifyEd25519(deviceSignPk, grant.signature, message))) {
+      throw HttpError.badRequest(
+        "A key grant isn't signed by this device.",
+        "bad_grant",
+      );
+    }
+  }
+
+  /** Throws unless the person holds at least `role` in the space at its current epoch. */
+  private async assertMember(
+    userId: string,
+    spaceId: string,
+    role: number,
+  ): Promise<void> {
+    const [row] = await this.db.primary
+      .select({ role: spaceGrant.role })
+      .from(spaceGrant)
+      .innerJoin(
+        space,
+        and(
+          eq(space.id, spaceGrant.spaceId),
+          eq(space.epoch, spaceGrant.epoch),
+        ),
+      )
+      .where(
+        and(eq(spaceGrant.spaceId, spaceId), eq(spaceGrant.userId, userId)),
+      );
+    if (!row || row.role < role) throw HttpError.notFound();
+  }
+
+  /** Loads a pending, unexpired approval for this account. */
+  private async openApproval(userId: string, approvalId: string) {
+    const [request] = await this.db.primary
+      .select()
+      .from(deviceApproval)
+      .where(
+        and(
+          eq(deviceApproval.id, approvalId),
+          eq(deviceApproval.userId, userId),
+        ),
+      );
+    if (
+      !request ||
+      request.status !== "pending" ||
+      request.expiresAt < new Date()
+    ) {
+      throw HttpError.notFound(
+        "That request has ended. Ask the new device to try again.",
+      );
+    }
+    return request;
+  }
+}
+
+// ---------- Helpers ---------- //
+
+/** The database row for a certified device. */
+function deviceRow(userId: string, input: CertifiedDeviceInput) {
+  return {
+    id: input.id,
+    userId,
+    name: input.name,
+    platform: input.platform,
+    signPk: input.signPk,
+    encPk: input.encPk,
+    certificate: input.certificate,
+    certifiedAtMs: input.certifiedAtMs,
+  };
+}
+
+/** Public keys are exactly 32 bytes. */
+function assertKey(key: Uint8Array, what: string): void {
+  if (key.byteLength !== 32)
+    throw HttpError.badRequest(`The ${what} must be 32 bytes.`);
+}
+
+/** Sealed values have a sane size. */
+function assertWrapped(value: Uint8Array): void {
+  if (value.byteLength < 16 || value.byteLength > MAX_WRAPPED_BYTES)
+    throw HttpError.badRequest("A sealed key has the wrong size.");
+}
+
+/** Device names are short, printable text. */
+function assertName(name: string): void {
+  if (name.trim().length === 0 || name.length > 80)
+    throw HttpError.badRequest("Device names need 1 to 80 characters.");
+}

@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
+import { keyRoutes } from "../keys/routes.ts";
 import type { Services } from "../services.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
@@ -112,6 +113,7 @@ export class HttpApp {
 
     // Versioned client API
     app.route("/api/v1", accountRoutes(services));
+    app.route("/api/v1", keyRoutes(services));
   }
 
   /** Mounts a feature module's routes under `path`. */
