@@ -26,5 +26,7 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
-  }
+  },
+  // The account pages' browser code is checked on its own, with DOM types (src/web/client/tsconfig.json)
+  "exclude": ["node_modules", "src/web/client"]
 }

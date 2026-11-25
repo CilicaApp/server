@@ -8,24 +8,35 @@
   "scripts": {
     "dev": "bun --hot src/main.ts serve",
     "start": "bun src/main.ts serve",
-    "typecheck": "bun check",
+    "typecheck": "bun check && bun check -p src/web/client",
     "test": "bun test",
     "db:generate": "bun --bun x drizzle-kit generate",
-    "db:auth-schema": "bun --bun x auth generate --config scripts/auth-cli.ts --output src/db/schema/auth.ts --yes"
+    "db:auth-schema": "bun --bun x auth generate --config scripts/auth-cli.ts --output src/db/schema/auth.ts --yes",
+    "proto": "buf lint && buf generate"
   },
   "devDependencies": {
+    "@bufbuild/buf": "^1.75.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
     "@types/bun": "latest",
     "@types/nodemailer": "^8.0.2",
+    "@types/react": "^19.3.2",
+    "@types/react-dom": "^19.3.0",
     "auth": "1.7.28",
     "drizzle-kit": "^0.31.11",
     "typescript": "^7.0.2"
   },
   "dependencies": {
     "@better-auth/passkey": "^1.7.28",
+    "@bufbuild/protobuf": "^2.17.0",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/newsreader": "^5.3.0",
+    "@simplewebauthn/browser": "^13.3.0",
     "better-auth": "^1.7.28",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.22",
     "nodemailer": "^10.6.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   }
 }
