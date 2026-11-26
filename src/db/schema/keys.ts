@@ -13,8 +13,8 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { user } from "./auth.ts";
-import { createdAt } from "./system.ts";
+import { passkey, user } from "./auth.ts";
+import { createdAt, id } from "./system.ts";
 
 /** Raw bytes. Keys, signatures and ciphertext are stored as `bytea`, never as text. */
 export const bytes = customType<{ data: Uint8Array; driverData: Uint8Array }>({
@@ -35,6 +35,11 @@ export const accountKey = pgTable("account_key", {
   encPk: bytes().notNull(),
   /** Counts the rotations so far (crypto.md §15); 0 for the keys published at set-up. */
   generation: integer().notNull().default(0),
+  /**
+   * A passkey that unlocked the account was removed where the keys couldn't be rotated (the web
+   * editor). The next desktop device online rotates, which clears it (crypto.md §11).
+   */
+  rotationPending: boolean().notNull().default(false),
   createdAt: createdAt(),
 });
 
@@ -87,6 +92,57 @@ export const recoveryWrap = pgTable("recovery_wrap", {
   version: smallint().notNull().default(1),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 });
+
+// ---------- Passkey unlock ---------- //
+
+/**
+ * One of the account's passkeys (Better Auth's, which also sign in) that can unlock the account
+ * (crypto.md §11): the passkey key certified by the account signing key, and the account bundle
+ * sealed to it. The server can open neither; it checks the certificate and hands the wrap back to
+ * the signed-in account. Removing the passkey removes this too.
+ */
+export const passkeyUnlock = pgTable(
+  "passkey_unlock",
+  {
+    passkeyId: text()
+      .primaryKey()
+      .references(() => passkey.id, { onDelete: "cascade" }),
+    userId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The X25519 passkey key the certificate names. */
+    publicKey: bytes().notNull(),
+    /** 152 bytes, signed by the account signing key of `generation`. */
+    certificate: bytes().notNull(),
+    /** The account bundle HPKE-sealed to `publicKey`. */
+    wrap: bytes().notNull(),
+    /** The account key generation the certificate and wrap belong to. */
+    generation: integer().notNull(),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp({ withTimezone: true }),
+  },
+  (table) => [index().on(table.userId)],
+);
+
+/**
+ * A key relay (crypto.md §18): an account bundle passed between the desktop app and a browser on
+ * the same person's computer, encrypted under a secret that never reaches the server. It lives
+ * for ten minutes.
+ */
+export const keyRelay = pgTable(
+  "key_relay",
+  {
+    id: id(),
+    userId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** `nonce || ciphertext`, or `null` until the other side fills it. */
+    sealed: bytes(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [index().on(table.userId), index().on(table.expiresAt)],
+);
 
 // ---------- Devices ---------- //
 

@@ -11,7 +11,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { createdAt } from "./system.ts";
 
-/** Feature switches a plan can turn on. Mirrors `FeatureName` in capabilities. */
+/** Feature switches a plan can turn on. Mirrors `FeatureName` in capabilities, except the server-level `passkeyUnlock`. */
 export type PlanFeatures = Partial<
   Record<
     | "sync"

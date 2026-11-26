@@ -174,6 +174,57 @@ export async function verifyRotation(
   return old && fresh ? parsed : null;
 }
 
+// ---------- Passkey unlock (crypto.md §11) ---------- //
+
+/** A parsed passkey certificate. */
+export interface PasskeyCertificateFields {
+  accountId: string;
+  /** SHA-256 of the WebAuthn credential id, as the unpadded base64url text Better Auth stores. */
+  credentialHash: Uint8Array;
+  /** The X25519 passkey key the account's keys get sealed to. */
+  publicKey: Uint8Array;
+  createdAtMs: number;
+}
+
+/**
+ * Parses a passkey certificate (152 bytes) and checks the account signing key signed it, or
+ * returns `null`. The caller still checks the account and credential it names.
+ */
+export async function verifyPasskeyCertificate(
+  certificate: Uint8Array,
+  accountSignPk: Uint8Array,
+): Promise<PasskeyCertificateFields | null> {
+  if (certificate.byteLength !== 152) return null;
+  const fields = certificate.subarray(0, 88);
+  const parsed: PasskeyCertificateFields = {
+    accountId: uuidString(certificate.subarray(0, 16)),
+    credentialHash: certificate.slice(16, 48),
+    publicKey: certificate.slice(48, 80),
+    createdAtMs: Number(
+      new DataView(
+        certificate.buffer,
+        certificate.byteOffset + 80,
+        8,
+      ).getBigUint64(0),
+    ),
+  };
+  const ok = await verifyEd25519(
+    accountSignPk,
+    certificate.subarray(88),
+    concat("cilica/passkey-cert/v1", fields),
+  );
+  return ok ? parsed : null;
+}
+
+/** SHA-256 of a passkey's credential id text, as a passkey certificate names it. */
+export async function credentialHash(
+  credentialId: string,
+): Promise<Uint8Array> {
+  return new Uint8Array(
+    await crypto.subtle.digest("SHA-256", encoder.encode(credentialId)),
+  );
+}
+
 // ---------- Links (crypto.md §16) ---------- //
 
 /** A parsed link certificate. */

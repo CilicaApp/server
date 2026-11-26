@@ -173,6 +173,13 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
           .max(200),
         handoffs: z.array(z.object({ deviceId: uuid, sealed: b64 })).max(200),
         recoveryWrap: b64.nullable(),
+        // Older clients don't send it; every passkey then stops unlocking
+        passkeys: z
+          .array(
+            z.object({ id: z.string().min(1), certificate: b64, wrap: b64 }),
+          )
+          .max(100)
+          .default([]),
         personalSpace: z.object({
           epoch: z.number().int().min(1),
           grant: z.object({ wrapped: b64, signature: b64 }),
@@ -205,6 +212,88 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     );
     return c.body(null, 204);
   });
+
+  // Passkeys that unlock the account (crypto.md §11). A session is enough: a browser adding a
+  // passkey for the app holds the keys without being a device
+  const passkeys = services.passkeys;
+  routes.get("/keys/passkeys", async (c) => {
+    const rows = await passkeys.list(c.get("user").id);
+    return c.json({
+      passkeys: rows.map((row) => ({
+        ...row,
+        unlock: row.unlock
+          ? {
+              ...row.unlock,
+              publicKey: enc(row.unlock.publicKey),
+              certificate: enc(row.unlock.certificate),
+            }
+          : null,
+      })),
+    });
+  });
+  routes.get("/keys/passkeys/wrap", async (c) => {
+    const credentialId = c.req.query("credentialId");
+    if (!credentialId || credentialId.length > 1024)
+      throw HttpError.badRequest("Say which passkey with `credentialId`.");
+    const row = await passkeys.wrapFor(c.get("user").id, credentialId);
+    return c.json({
+      passkeyId: row.passkeyId,
+      wrap: enc(row.wrap),
+      generation: row.generation,
+    });
+  });
+  routes.put("/keys/passkeys/:id", async (c) => {
+    const body = await parse(
+      z.object({ certificate: b64, wrap: b64 }),
+      c.req.raw,
+    );
+    await passkeys.allow(c.get("user").id, c.req.param("id"), body);
+    return c.json({ ok: true });
+  });
+  routes.delete("/keys/passkeys/:id", async (c) => {
+    await passkeys.remove(c.get("user").id, c.req.param("id"));
+    return c.body(null, 204);
+  });
+
+  // Key relays between the app and a browser on the same computer (crypto.md §18)
+  const relays = services.relays;
+  const relayId = (id: string) => {
+    if (!uuid.safeParse(id).success)
+      throw HttpError.notFound(
+        "This handoff has ended or expired. Start again from the Cilica app.",
+      );
+    return id;
+  };
+  routes.post("/keys/relays", async (c) => {
+    const body = await parse(z.object({ sealed: b64.optional() }), c.req.raw);
+    const relay = await relays.create(c.get("user").id, body.sealed ?? null);
+    return c.json(relay, 201);
+  });
+  routes.put("/keys/relays/:id", async (c) => {
+    const body = await parse(z.object({ sealed: b64 }), c.req.raw);
+    await relays.fill(
+      c.get("user").id,
+      relayId(c.req.param("id")),
+      body.sealed,
+    );
+    return c.json({ ok: true });
+  });
+  routes.get("/keys/relays/:id", async (c) => {
+    const relay = await relays.get(
+      c.get("user").id,
+      relayId(c.req.param("id")),
+    );
+    return c.json({
+      sealed: relay.sealed ? enc(relay.sealed) : null,
+      expiresAt: relay.expiresAt,
+    });
+  });
+  routes.delete("/keys/relays/:id", async (c) => {
+    const id = c.req.param("id");
+    if (uuid.safeParse(id).success) await relays.end(c.get("user").id, id);
+    return c.body(null, 204);
+  });
+
   routes.post("/devices/recovered", async (c) => {
     const device = await parse(certifiedDeviceSchema, c.req.raw);
     await allowPlatform(services, c.get("user").id, device.platform);
@@ -364,6 +453,8 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
       : null,
     hasRecovery: status.hasRecovery,
     recoveryVersion: status.recoveryVersion,
+    passkeys: status.passkeys,
+    rotationPending: status.rotationPending,
     devices: status.devices.map(deviceJson),
     removedDevices: status.removedDevices.map((row) => ({
       ...row,

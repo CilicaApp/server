@@ -9,6 +9,7 @@ import m5 from "../../drizzle/0005_management.sql" with { type: "file" };
 import m6 from "../../drizzle/0006_gateways.sql" with { type: "file" };
 import m7 from "../../drizzle/0007_remote_tasks.sql" with { type: "file" };
 import m8 from "../../drizzle/0008_sharing.sql" with { type: "file" };
+import m9 from "../../drizzle/0009_passkey_unlock.sql" with { type: "file" };
 
 /** Every migration file, as embedded paths, keyed by the name drizzle expects. */
 export const MIGRATION_FILES: Record<string, string> = {
@@ -23,4 +24,5 @@ export const MIGRATION_FILES: Record<string, string> = {
   "0006_gateways.sql": m6,
   "0007_remote_tasks.sql": m7,
   "0008_sharing.sql": m8,
+  "0009_passkey_unlock.sql": m9,
 };

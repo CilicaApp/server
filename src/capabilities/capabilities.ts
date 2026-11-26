@@ -10,7 +10,11 @@ export const MIN_PROTOCOL_VERSION = 1;
 export const SERVER_VERSION: string =
   (await import("../../package.json")).version ?? "0.0.0";
 
-/** Names of the features a server can offer. The client builds its UI from these. */
+/**
+ * Names of the features a server can offer. The client builds its UI from these. Most are also
+ * plan features (`PlanFeatures`); `passkeyUnlock` is the server's alone: the `/unlock` page that
+ * hands keys between the app and a passkey in the browser (crypto.md §11, §18).
+ */
 export type FeatureName =
   | "sync"
   | "backup"
@@ -20,7 +24,8 @@ export type FeatureName =
   | "collaboration"
   | "transcription"
   | "ai"
-  | "remoteTasks";
+  | "remoteTasks"
+  | "passkeyUnlock";
 
 /** What one feature looks like in the capabilities document. */
 export interface FeatureDescriptor {

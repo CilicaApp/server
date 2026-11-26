@@ -36,6 +36,7 @@ import {
   spaceMember,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
+import type { PasskeyUnlock, RotatedPasskeyInput } from "./passkeys.ts";
 
 // ---------- Inputs ---------- //
 
@@ -86,6 +87,8 @@ export interface AccountRotationInput {
   handoffs: Array<{ deviceId: string; sealed: Uint8Array }>;
   /** The bundle sealed to the recovery key (§3 v2), or `null` when this device can't make one. */
   recoveryWrap: Uint8Array | null;
+  /** Passkeys that keep unlocking, re-certified under the new key (§11). Any left out stop. */
+  passkeys: RotatedPasskeyInput[];
   /** The personal space's next epoch, granted to the new account key. */
   personalSpace: {
     epoch: number;
@@ -118,6 +121,7 @@ export class Keys {
     private readonly db: Database,
     private readonly auth: Auth,
     private readonly audit: AuditLog,
+    private readonly passkeys: PasskeyUnlock,
     private readonly challengeKey: Uint8Array<ArrayBuffer>,
   ) {}
 
@@ -126,17 +130,22 @@ export class Keys {
     db: Database,
     auth: Auth,
     audit: AuditLog,
+    passkeys: PasskeyUnlock,
     masterKey: Uint8Array<ArrayBuffer>,
   ): Promise<Keys> {
     return new Keys(
       db,
       auth,
       audit,
+      passkeys,
       await deriveKey(masterKey, "device-rebind-challenge"),
     );
   }
 
-  /** The account's key state: public keys (if set up), whether a recovery wrap exists, and devices. */
+  /**
+   * The account's key state: public keys (if set up), whether a recovery wrap exists, how many
+   * passkeys unlock it and whether a rotation is owed, and devices.
+   */
   async status(userId: string) {
     const [keys] = await this.db.primary
       .select()
@@ -157,6 +166,8 @@ export class Keys {
         : null,
       hasRecovery: recovery !== undefined,
       recoveryVersion: recovery?.version ?? null,
+      passkeys: await this.passkeys.count(userId),
+      rotationPending: keys?.rotationPending ?? false,
       devices: await this.devices(userId),
       removedDevices: await this.removedDevices(userId),
     };
@@ -168,7 +179,10 @@ export class Keys {
    */
   async rotations(userId: string) {
     return this.db.primary
-      .select({ statement: accountRotation.statement, previous: accountRotation.previous })
+      .select({
+        statement: accountRotation.statement,
+        previous: accountRotation.previous,
+      })
       .from(accountRotation)
       .where(eq(accountRotation.userId, userId))
       .orderBy(asc(accountRotation.generation));
@@ -853,12 +867,13 @@ export class Keys {
   // ---------- Rotating the account keys ---------- //
 
   /**
-   * Moves the account to new keys after a device was removed (crypto.md §15), all or nothing:
-   * the statement signed by the old and new keys, new certificates for every current device, the
-   * new keys sealed to each of the others, the recovery wrap (or none, when the acting device
-   * can't make one, so a stale one can't unlock old keys), and the personal space's next epoch
-   * granted to the new key. Every shared space the account belongs to is marked for a new key,
-   * since its current key was sealed to keys a removed device holds.
+   * Moves the account to new keys after a device or passkey was removed (crypto.md §15), all or
+   * nothing: the statement signed by the old and new keys, new certificates for every current
+   * device, the new keys sealed to each of the others, the recovery wrap (or none, when the acting
+   * device can't make one, so a stale one can't unlock old keys), the passkeys that keep unlocking
+   * (the rest stop), and the personal space's next epoch granted to the new key. Every shared
+   * space the account belongs to is marked for a new key, since its current key was sealed to
+   * keys a removed device holds. Clears `rotationPending`.
    */
   async rotateAccount(
     userId: string,
@@ -925,6 +940,13 @@ export class Keys {
     }
     if (input.recoveryWrap) assertWrapped(input.recoveryWrap);
 
+    // Passkeys that keep unlocking are certified by the new key
+    const passkeys = await this.passkeys.checkRotation(
+      userId,
+      statement.signPk,
+      input.passkeys,
+    );
+
     // The personal space's next epoch, for the new key
     const [personal] = await this.db.primary
       .select()
@@ -951,6 +973,7 @@ export class Keys {
           signPk: statement.signPk,
           encPk: statement.encPk,
           generation: statement.generation,
+          rotationPending: false,
         })
         .where(
           and(
@@ -1013,6 +1036,14 @@ export class Keys {
           });
       else await tx.delete(recoveryWrap).where(eq(recoveryWrap.userId, userId));
 
+      // Passkeys follow the new keys, or stop unlocking
+      await this.passkeys.applyRotation(
+        tx,
+        userId,
+        statement.generation,
+        passkeys,
+      );
+
       // The personal space moves on under the new key
       const [stepped] = await tx
         .update(space)
@@ -1062,6 +1093,7 @@ export class Keys {
             generation: statement.generation,
             devices: current.length,
             recovery: input.recoveryWrap !== null,
+            passkeys: passkeys.kept.length,
           },
         },
         tx,

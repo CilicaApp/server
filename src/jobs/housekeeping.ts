@@ -9,7 +9,8 @@ export class Housekeeping {
 
   /** Registers the handlers and their schedules. Call on nodes with the `worker` role. */
   async register(): Promise<void> {
-    const { queue, sync, keys, metering, sharing, logger } = this.services;
+    const { queue, sync, keys, relays, metering, sharing, logger } =
+      this.services;
 
     // Uploads that were started but never finished
     queue.register("housekeeping.blobs", async () => {
@@ -29,6 +30,18 @@ export class Housekeeping {
       "housekeeping.approvals",
       "23 * * * *",
       "housekeeping.approvals",
+    );
+
+    // Key relays between the app and a browser that expired (they hold sealed keys, so often)
+    queue.register("housekeeping.relays", async () => {
+      const removed = await relays.sweep();
+      if (removed > 0)
+        logger.info("removed expired key relays", { count: removed });
+    });
+    await queue.schedule(
+      "housekeeping.relays",
+      "*/5 * * * *",
+      "housekeeping.relays",
     );
 
     // Invites to shared notes that passed their date
