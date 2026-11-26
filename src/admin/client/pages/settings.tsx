@@ -75,6 +75,10 @@ const FIELDS: Record<string, { label: string; kind: Kind }> = {
   },
   "email.smtpUrl": { label: "SMTP server", kind: { type: "secret" } },
   "email.apiKey": { label: "Email API key", kind: { type: "secret" } },
+  "webEditor.enabled": {
+    label: "Web editor",
+    kind: { type: "switch" },
+  },
   "links.upgrade": {
     label: "Upgrade link",
     kind: { type: "text", placeholder: "https://", mono: true },
@@ -113,6 +117,13 @@ const GROUPS: Array<{
     description:
       "How the server sends sign-in links, confirmations and password resets.",
     prefix: ["email."],
+  },
+  {
+    id: "webeditor",
+    title: "Web editor",
+    description:
+      "Cilica in the browser at /app, for people whose plan includes it. Notes stay end-to-end encrypted: browsers unlock with another device or the recovery key.",
+    prefix: ["webEditor."],
   },
   {
     id: "links",

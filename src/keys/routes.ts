@@ -40,6 +40,15 @@ const grantSchema = z.object({
   signature: b64,
 });
 
+/** Refuses to register a browser unless the web editor is open to this person. */
+async function allowPlatform(
+  services: Services,
+  userId: string,
+  platform: string,
+): Promise<void> {
+  if (platform === "web") await services.webEditor.require(userId);
+}
+
 /** Parses a JSON body or throws a 400 that says which field is wrong. */
 async function parse<T extends z.ZodType>(
   schema: T,
@@ -82,6 +91,9 @@ export function requireDevice(services: Services) {
       throw HttpError.forbidden(
         "This device isn't set up for this account, or was removed. Sign in again on it.",
       );
+    // A browser only works while the web editor is on and the plan includes it
+    if (found.platform === "web")
+      await services.webEditor.require(c.get("user").id);
     c.set("deviceId", deviceId);
     await next();
   });
@@ -119,6 +131,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
       }),
       c.req.raw,
     );
+    await allowPlatform(services, c.get("user").id, body.device.platform);
     await keys.initialize(c.get("user").id, c.get("sessionId"), body);
     return c.json({ ok: true }, 201);
   });
@@ -137,20 +150,20 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.json({ ok: true });
   });
   routes.post("/devices/recovered", async (c) => {
-    await keys.registerRecovered(
-      c.get("user").id,
-      c.get("sessionId"),
-      await parse(certifiedDeviceSchema, c.req.raw),
-    );
+    const device = await parse(certifiedDeviceSchema, c.req.raw);
+    await allowPlatform(services, c.get("user").id, device.platform);
+    await keys.registerRecovered(c.get("user").id, c.get("sessionId"), device);
     return c.json({ ok: true }, 201);
   });
 
   // A new device asks to join, and polls for the answer
   routes.post("/devices/approvals", async (c) => {
+    const device = await parse(deviceSchema, c.req.raw);
+    await allowPlatform(services, c.get("user").id, device.platform);
     const request = await keys.requestApproval(
       c.get("user").id,
       c.get("sessionId"),
-      await parse(deviceSchema, c.req.raw),
+      device,
     );
     return c.json(request, 201);
   });

@@ -14,8 +14,10 @@ import { DiskBlobStore } from "../storage/blob-store.ts";
 import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
 import type { Services } from "../services.ts";
 import { transcriptionRoutes } from "../transcription/routes.ts";
+import { WebEditor } from "../web-editor/routes.ts";
 import { WebPages } from "../web/pages.ts";
 import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
+import { sameOriginWrites } from "./origin.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
 /** Per-request values shared by middleware and handlers. */
@@ -81,6 +83,9 @@ export class HttpApp {
 
     // The dashboard answers only on its own port when it has one
     app.use(adminExposure(config));
+
+    // A browser's session cookie only works for changes made from this server's own pages
+    app.use(sameOriginWrites(config));
 
     // Errors become `{ error: { code, message } }`; unexpected ones are logged, never echoed
     app.onError((error, c) => {
@@ -180,6 +185,9 @@ export class HttpApp {
 
     // Account pages people see in a browser: sign in, device approval, password reset, welcome
     this.pages = new WebPages({ development: config.isDevelopment });
+
+    // The web editor at /app, for plan holders (it explains itself through the account pages)
+    app.route("/", new WebEditor(services, this.pages).routes());
     app.route("/", this.pages.routes());
   }
 

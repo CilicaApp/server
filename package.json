@@ -13,7 +13,7 @@
     "db:generate": "bun --bun x drizzle-kit generate && bun scripts/embed-migrations.ts",
     "db:auth-schema": "bun --bun x auth generate --config scripts/auth-cli.ts --output src/db/schema/auth.ts --yes",
     "proto": "buf lint && buf generate",
-    "build": "bun build src/main.ts --compile --production --outfile dist/cilica-server"
+    "build": "bun scripts/build.ts"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.75.0",

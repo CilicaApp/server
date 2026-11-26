@@ -1,0 +1,307 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SYSTEM } from "../src/audit/audit-log.ts";
+import {
+  entitlementInputSchema,
+  planInputSchema,
+} from "../src/plans/plan-admin.ts";
+import { webEditorCsp } from "../src/web-editor/routes.ts";
+import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
+import { readyAccount } from "./support/accounts.ts";
+import { b64, random } from "./support/client-keys.ts";
+
+// A small web editor build, as the app repo's `bun run build:web` writes one
+const build = mkdtempSync(join(tmpdir(), "cilica-web-editor-"));
+mkdirSync(join(build, "assets"));
+writeFileSync(
+  join(build, "index.html"),
+  '<!doctype html><html><head><script type="module" src="/app/assets/index-a1b2.js"></script></head></html>',
+);
+writeFileSync(join(build, "assets/index-a1b2.js"), "console.log('editor')");
+writeFileSync(
+  join(build, "assets/cilica_web_bg-c3d4.wasm"),
+  new Uint8Array([0, 97, 115, 109]),
+);
+writeFileSync(join(build, "favicon.svg"), "<svg/>");
+writeFileSync(join(build, "secret.txt"), "not part of the build");
+
+const server = await createTestServer({ CILICA_WEB_EDITOR_DIR: build });
+const { services, app, request } = server;
+afterAll(async () => {
+  app.pages.stop();
+  await services.close();
+});
+
+/** A signed-in person's session cookie. */
+async function signIn(): Promise<{ userId: string; cookie: string }> {
+  const email = uniqueEmail("web");
+  const password = "correct horse battery";
+  const userId = (
+    await services.accounts.provision({ email, name: "Web", password }, SYSTEM)
+  ).id;
+  const response = await request("/api/auth/sign-in/email", {
+    method: "POST",
+    json: { email, password },
+  });
+  const cookie = response.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0])
+    .join("; ");
+  return { userId, cookie };
+}
+
+/** Gives a person a plan without the web editor. */
+async function withoutWebEditor(userId: string): Promise<void> {
+  const plan = await services.planAdmin.create(
+    planInputSchema.parse({
+      id: `no-web-${Bun.randomUUIDv7().slice(-8)}`,
+      name: "Sync only",
+      features: { sync: true, webEditor: false },
+    }),
+    SYSTEM,
+  );
+  await services.planAdmin.grant(
+    entitlementInputSchema.parse({
+      subjectType: "user",
+      subjectId: userId,
+      planId: plan.id,
+    }),
+    SYSTEM,
+  );
+  services.webEditor.forget(userId);
+}
+
+beforeEach(async () => {
+  await services.settings.set("webEditor.enabled", true, SYSTEM);
+});
+
+describe("the web editor at /app", () => {
+  test("someone signed out goes to sign in first, and comes back to /app", async () => {
+    const response = await request("/app");
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/signin?next=%2Fapp");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  test("each page gets a different style nonce", async () => {
+    const { cookie } = await signIn();
+    const nonces = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const csp = (await request("/app", { headers: { cookie } })).headers.get(
+        "content-security-policy",
+      )!;
+      nonces.add(csp.match(/'nonce-([^']+)'/)![1]!);
+    }
+    expect(nonces.size).toBe(3);
+  });
+
+  test("a plan holder gets the editor with strict headers", async () => {
+    const { cookie } = await signIn();
+    for (const path of ["/app", "/app/notes/anything"]) {
+      const response = await request(path, { headers: { cookie } });
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).toContain("/app/assets/index-a1b2.js");
+      // Each response has its own style nonce, in the page and in the CSP
+      const nonce = html.match(
+        /<meta name="cilica-style-nonce" content="([^"]+)">/,
+      )?.[1];
+      expect(nonce).toMatch(/^[A-Za-z0-9+/]{24}$/);
+      const csp = response.headers.get("content-security-policy")!;
+      expect(csp).toBe(webEditorCsp(services.config, nonce!));
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("cross-origin-opener-policy")).toBe(
+        "same-origin",
+      );
+      expect(response.headers.get("cross-origin-embedder-policy")).toBe(
+        "require-corp",
+      );
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    }
+  });
+
+  test("the CSP allows only this origin, WebAssembly and the realtime socket", () => {
+    const csp = webEditorCsp(services.config, "abc");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("style-src 'self' 'nonce-abc'");
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    expect(csp).toContain("connect-src 'self' ws://localhost:8080");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("require-trusted-types-for 'script'");
+    expect(csp).toContain("trusted-types default dompurify");
+    expect(csp).not.toContain("allow-duplicates");
+    expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+    expect(csp).not.toContain("'unsafe-eval'");
+  });
+
+  test("build files are served with their types, hashed ones cached for good", async () => {
+    const wasm = await request("/app/assets/cilica_web_bg-c3d4.wasm");
+    expect(wasm.status).toBe(200);
+    expect(wasm.headers.get("content-type")).toBe("application/wasm");
+    const script = await request("/app/assets/index-a1b2.js");
+    expect(script.headers.get("content-type")).toStartWith("text/javascript");
+    // Tests run outside production: assets aren't cached for good there
+    expect(script.headers.get("cache-control")).toBe("no-cache");
+    expect(
+      (await request("/app/favicon.svg")).headers.get("content-type"),
+    ).toBe("image/svg+xml");
+  });
+
+  test("nothing outside the build, or of another type, is served", async () => {
+    for (const path of [
+      "/app/secret.txt",
+      "/app/assets/..%2F..%2Fetc%2Fpasswd.js",
+      "/app/assets/%2e%2e%2fsecret.txt",
+      "/app/assets/missing-0000.js",
+    ]) {
+      const response = await request(path);
+      expect([404, 302]).toContain(response.status);
+      expect(await response.text()).not.toContain("not part of the build");
+    }
+  });
+
+  test("the capabilities advertise it while it's on", async () => {
+    const on = await body(await request("/.well-known/cilica"));
+    expect(on.features.webEditor).toEqual({});
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    const off = await body(await request("/.well-known/cilica"));
+    expect(off.features.webEditor).toBeUndefined();
+  });
+});
+
+describe("when it can't open", () => {
+  test("turned off: /app explains, and browsers already registered are stopped", async () => {
+    const { cookie } = await signIn();
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    const page = await request("/app", { headers: { cookie } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).not.toContain("/app/assets/index-a1b2.js");
+    const status = await body(
+      await request("/api/v1/web-editor", { headers: { cookie } }),
+    );
+    expect(status).toEqual({ state: "off", upgradeUrl: null });
+  });
+
+  test("without the plan: the operator's upgrade link, and no browser can register", async () => {
+    await services.settings.set(
+      "links.upgrade",
+      "https://billing.example.com/upgrade",
+      SYSTEM,
+    );
+    const { userId, cookie } = await signIn();
+    await withoutWebEditor(userId);
+    const status = await body(
+      await request("/api/v1/web-editor", { headers: { cookie } }),
+    );
+    expect(status).toEqual({
+      state: "no_plan",
+      upgradeUrl: "https://billing.example.com/upgrade",
+    });
+    const page = await request("/app", { headers: { cookie } });
+    expect(await page.text()).not.toContain("/app/assets/index-a1b2.js");
+
+    // A browser asking to join is refused; a computer still can
+    const device = {
+      name: "Firefox on macOS",
+      signPk: b64(random(32)),
+      encPk: b64(random(32)),
+    };
+    const web = await request("/api/v1/devices/approvals", {
+      method: "POST",
+      headers: { cookie },
+      json: { ...device, id: Bun.randomUUIDv7(), platform: "web" },
+    });
+    expect(web.status).toBe(403);
+    expect((await body(web)).error.code).toBe("web_editor_unavailable");
+    const computer = await request("/api/v1/devices/approvals", {
+      method: "POST",
+      headers: { cookie },
+      json: { ...device, id: Bun.randomUUIDv7(), platform: "macos" },
+    });
+    expect(computer.status).not.toBe(403);
+    await services.settings.set("links.upgrade", "", SYSTEM);
+  });
+
+  test("a browser device stops working when the setting goes off, a computer doesn't", async () => {
+    const account = await readyAccount(server);
+    // Pretend the first device is a browser
+    await services.db
+      .sql`UPDATE device SET platform = 'web' WHERE id = ${account.deviceId}`;
+    expect((await account.api("/spaces")).status).toBe(200);
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    const refused = await account.api("/spaces");
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error.code).toBe("web_editor_unavailable");
+    await services.db
+      .sql`UPDATE device SET platform = 'macos' WHERE id = ${account.deviceId}`;
+    expect((await account.api("/spaces")).status).toBe(200);
+  });
+
+  test("a server without a build says it isn't installed", async () => {
+    const bare = await createTestServer({
+      CILICA_PUBLIC_URL: "http://localhost:8081",
+    });
+    try {
+      expect(await bare.services.webEditor.serverState()).toBe("not_installed");
+      const capabilities = await body(
+        await bare.request("/.well-known/cilica"),
+      );
+      expect(capabilities.features.webEditor).toBeUndefined();
+    } finally {
+      bare.app.pages.stop();
+      await bare.services.close();
+    }
+  });
+});
+
+describe("cookie sessions", () => {
+  test("changes with a browser's cookie must come from this origin", async () => {
+    const { cookie } = await signIn();
+    const foreign = await app.hono.fetch(
+      new Request(`${TEST_ORIGIN}/api/v1/devices/approvals`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: "https://evil.example",
+          "content-type": "application/json",
+        },
+        body: "{}",
+      }),
+    );
+    expect(foreign.status).toBe(403);
+    const crossSite = await app.hono.fetch(
+      new Request(`${TEST_ORIGIN}/api/v1/devices/approvals`, {
+        method: "POST",
+        headers: {
+          cookie,
+          "sec-fetch-site": "cross-site",
+          "content-type": "application/json",
+        },
+        body: "{}",
+      }),
+    );
+    expect(crossSite.status).toBe(403);
+    // Reading is fine, and the same origin can change things
+    expect((await request("/api/v1/me", { headers: { cookie } })).status).toBe(
+      200,
+    );
+    const same = await request("/api/v1/devices/approvals", {
+      method: "POST",
+      headers: { cookie },
+      json: {},
+    });
+    expect(same.status).toBe(400);
+  });
+
+  test("/app is a place sign-in may send people back to", async () => {
+    const { safeNextPath } = await import("../src/web/paths.ts");
+    expect(safeNextPath("/app")).toBe("/app");
+    expect(safeNextPath("//evil.example/app")).toBeNull();
+  });
+});

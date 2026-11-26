@@ -101,6 +101,14 @@ export const SETTINGS = {
     description: "API key for Resend or Postmark.",
   }),
 
+  "webEditor.enabled": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_WEB_EDITOR",
+    description:
+      "Let people whose plan includes it use Cilica in their browser at /app. Turning it off stops browsers that are already signed in, too.",
+  }),
+
   "links.upgrade": setting({
     schema: optionalUrl,
     default: "",
