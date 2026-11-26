@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { checkEnvelope, KIND } from "../crypto/envelope.ts";
 import { ROLE } from "../crypto/signatures.ts";
 import type { Database } from "../db/database.ts";
@@ -256,7 +256,9 @@ export class Sync {
           0,
         );
 
-        // Create the document on first write, refusing an id that belongs to another space
+        // Create the document on first write, refusing an id that belongs to another space. A
+        // body its owner deleted in one of their spaces may move to another of theirs: that's a
+        // note being shared, or coming back when sharing stops
         const [head] = await tx
           .insert(syncDoc)
           .values({
@@ -271,12 +273,17 @@ export class Sync {
             set: {
               seq: sql`${syncDoc.seq} + ${doc.envelopes.length}`,
               change,
-              logBytes: sql`${syncDoc.logBytes} + ${bytes}`,
+              logBytes: sql`case when ${syncDoc.deleted} then ${bytes} else ${syncDoc.logBytes} + ${bytes} end`,
+              spaceId,
+              deleted: false,
               updatedAt: new Date(),
             },
-            where: and(
-              eq(syncDoc.spaceId, spaceId),
-              eq(syncDoc.deleted, false),
+            where: or(
+              and(eq(syncDoc.spaceId, spaceId), eq(syncDoc.deleted, false)),
+              and(
+                eq(syncDoc.deleted, true),
+                sql`(select owner_id from space where id = ${syncDoc.spaceId}) = ${access.ownerId}`,
+              ),
             ),
           })
           .returning({ seq: syncDoc.seq });

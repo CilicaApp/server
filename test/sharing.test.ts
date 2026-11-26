@@ -1293,3 +1293,30 @@ describe("the management API's sharing operations", () => {
     expect((await body(reveal)).error.code).toBe("no_key");
   });
 });
+
+describe("moving a note between the owner's spaces", () => {
+  test("a note's body moves into its shared space and back when sharing stops, and nobody else can take it", async () => {
+    const owner = await readyAccount(server);
+    const noteId = Bun.randomUUIDv7();
+    expect((await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status).toBe(200);
+
+    // Sharing it: the personal copy goes, and the body starts again in the new space
+    const spaceId = await share(owner);
+    expect((await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status).toBe(409);
+    expect((await owner.api(`/sync/docs/${noteId}`, { method: "DELETE" })).status).toBe(204);
+    expect((await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status).toBe(200);
+    const head = fromBinary(ChangesSchema, new Uint8Array(await (await owner.api(`/sync/spaces/${spaceId}/changes?since=0`)).arrayBuffer())).docs[0]!;
+    expect(head).toMatchObject({ docId: noteId, deleted: false });
+
+    // Someone else can't move a deleted body of the owner's into their own space
+    const other = await readyAccount(server);
+    const stolen = Bun.randomUUIDv7();
+    await pushDoc(owner.api, owner.spaceId, stolen, owner.deviceId);
+    await owner.api(`/sync/docs/${stolen}`, { method: "DELETE" });
+    expect((await pushDoc(other.api, other.spaceId, stolen, other.deviceId)).status).toBe(409);
+
+    // Stopping sharing lets the owner put it back in their own space
+    expect((await owner.api(`/shares/${spaceId}`, { method: "DELETE" })).status).toBe(204);
+    expect((await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status).toBe(200);
+  });
+});
