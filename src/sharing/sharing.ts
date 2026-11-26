@@ -1,5 +1,6 @@
-import { and, asc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
+import { SignupPolicy } from "../auth/signup-policy.ts";
 import { ROLE, verifyLinkCertificate } from "../crypto/signatures.ts";
 import type { Database } from "../db/database.ts";
 import {
@@ -7,6 +8,7 @@ import {
   accountRotation,
   device,
   linkGuest,
+  member,
   shareLink,
   shareLinkCertificate,
   space,
@@ -38,6 +40,16 @@ import type { Webhooks } from "../webhooks/webhooks.ts";
 const PEOPLE_PER_HOUR = 30;
 const PEOPLE_PER_DAY = 200;
 
+/**
+ * Searches one account may make among the people in its organisations, per minute and per day.
+ * Typing makes several, so they don't count against adding people by email.
+ */
+const SEARCHES_PER_MINUTE = 60;
+const SEARCHES_PER_DAY = 2000;
+
+/** Most people one search suggests. */
+const SEARCH_RESULTS = 10;
+
 /** Notes one account may start sharing per hour. */
 const SHARES_PER_HOUR = 60;
 
@@ -47,7 +59,8 @@ const MAX_MEMBERS = 100;
 /** Most open invites in one shared note. */
 const MAX_INVITES = 50;
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 // ---------- Types ---------- //
@@ -80,6 +93,39 @@ export interface PersonKeys {
   generation: number;
   rotations: Array<{ statement: Uint8Array; previous: Uint8Array }>;
 }
+
+/** Someone in one of the caller's organisations who can be shared with. */
+export interface PersonSuggestion {
+  userId: string;
+  name: string;
+  email: string;
+}
+
+/**
+ * What adding someone by email did: they joined (an account with keys), were invited (an account
+ * still setting up, or a new one where sign-up is open and the owner chose to invite), or nothing,
+ * because there's no account with that email (`canSignUp` says whether an invite could help).
+ */
+export type AddedPerson =
+  | {
+      member: {
+        userId: string;
+        name: string;
+        email: string;
+        role: number;
+        epoch: number;
+        keys: PersonKeys | null;
+      };
+    }
+  | {
+      invite: {
+        id: string;
+        email: string;
+        role: number;
+        expiresAt: Date;
+      };
+    }
+  | { noAccount: { email: string; canSignUp: boolean } };
 
 /** The services sharing builds on. */
 export interface SharingDeps {
@@ -216,14 +262,12 @@ export class Sharing {
           "That note is already shared.",
           "space_exists",
         );
-      await tx
-        .insert(spaceMember)
-        .values({
-          spaceId: input.spaceId,
-          userId,
-          role: ROLE.owner,
-          addedBy: userId,
-        });
+      await tx.insert(spaceMember).values({
+        spaceId: input.spaceId,
+        userId,
+        role: ROLE.owner,
+        addedBy: userId,
+      });
       await tx.insert(spaceGrant).values({
         spaceId: input.spaceId,
         userId,
@@ -252,7 +296,7 @@ export class Sharing {
   /**
    * Stops sharing: the space and everything stored in it go, and every member and link loses
    * access at once. The owner's device moves the note back into their own space first; everyone
-   * else keeps the copy they already had.
+   * else's devices remove their copy when they next look at what's shared with them.
    */
   async stop(userId: string, spaceId: string): Promise<void> {
     const shared = await this.ownedSpace(userId, spaceId);
@@ -587,7 +631,10 @@ export class Sharing {
                 generation: person.generation ?? 0,
                 rotations: rotations
                   .filter((r) => r.userId === person.id)
-                  .map((r) => ({ statement: r.statement, previous: r.previous })),
+                  .map((r) => ({
+                    statement: r.statement,
+                    previous: r.previous,
+                  })),
               }
             : null,
         devices: devices
@@ -653,16 +700,21 @@ export class Sharing {
 
   /**
    * Adds someone by email. With an account that has keys they become a member at once and the
-   * owner's device wraps the key for them; anyone else gets an invite by email that carries no
-   * key, and becomes a member once they have keys. Rate-limited, since it reveals whether an
-   * email has an account with keys: that much is unavoidable, because the key has to be sealed
-   * to someone.
+   * owner's device wraps the key for them. An account still setting up gets an invite by email
+   * that carries no key, and becomes a member once it has keys. With no account at all nothing is
+   * created: the answer says so, and whether this server would let them sign up, so the owner can
+   * send the note's link instead, or (`invite`, where sign-up is open to them) invite them to sign
+   * up. A share invite never gets round the sign-up policy.
+   *
+   * Rate-limited, since it reveals whether an email has an account, and one with keys: that much
+   * is unavoidable, because the key has to be sealed to someone and the owner has to know when
+   * nobody can take it.
    */
   async addPerson(
     ownerId: string,
     spaceId: string,
-    input: { email: string; role: number },
-  ) {
+    input: { email: string; role: number; invite?: boolean },
+  ): Promise<AddedPerson> {
     const shared = await this.ownedSpace(ownerId, spaceId);
     await this.assertOffered(ownerId, "sharing");
     assertShareable(input.role);
@@ -731,7 +783,25 @@ export class Sharing {
       };
     }
 
-    // Anyone else gets an invite with no key in it
+    // Nobody with that email: say so, and whether they could sign up, before inviting anyone
+    const [account] = await db
+      .select({ id: user.id })
+      .from(user)
+      .where(sql`lower(${user.email}) = ${email}`);
+    if (!account) {
+      const canSignUp = await new SignupPolicy(this.deps.settings).allows(
+        email,
+      );
+      if (!input.invite) return { noAccount: { email, canSignUp } };
+      if (!canSignUp)
+        throw new HttpError(
+          403,
+          "signup_closed",
+          "They don't have an account on this server, and it doesn't let them sign up. Send them the note's link instead.",
+        );
+    }
+
+    // An account still setting up, or someone the owner chose to invite, gets an invite with no key
     return {
       invite: await this.invite(
         ownerId,
@@ -741,6 +811,47 @@ export class Sharing {
         input.role,
       ),
     };
+  }
+
+  /**
+   * People the caller could share with, found by name or email: only those in an organisation
+   * the caller belongs to, with a verified email and keys set up, never the caller. At most
+   * `SEARCH_RESULTS`, with their own rate limit, so it can't list anyone outside those
+   * organisations or the whole server.
+   */
+  async searchPeople(
+    userId: string,
+    query: string,
+  ): Promise<PersonSuggestion[]> {
+    await this.limit(`share:search:${userId}`, SEARCHES_PER_MINUTE, MINUTE);
+    await this.limit(`share:search-day:${userId}`, SEARCHES_PER_DAY, DAY);
+    const needle = query.trim().toLowerCase();
+    if (needle.length < 2 || needle.length > 100)
+      throw HttpError.badRequest(
+        "Type between 2 and 100 letters of a name or email to search.",
+      );
+
+    // Members of the caller's organisations, matched anywhere in their name or email
+    const mine = this.deps.db.primary
+      .select({ id: member.organizationId })
+      .from(member)
+      .where(eq(member.userId, userId));
+    return this.deps.db.primary
+      .selectDistinct({ userId: user.id, name: user.name, email: user.email })
+      .from(member)
+      .innerJoin(user, eq(user.id, member.userId))
+      .innerJoin(accountKey, eq(accountKey.userId, user.id))
+      .where(
+        and(
+          inArray(member.organizationId, mine),
+          ne(user.id, userId),
+          eq(user.emailVerified, true),
+          sql`coalesce(${user.banned}, false) = false`,
+          sql`(strpos(lower(${user.name}), ${needle}) > 0 or strpos(lower(${user.email}), ${needle}) > 0)`,
+        ),
+      )
+      .orderBy(asc(user.name), asc(user.email))
+      .limit(SEARCH_RESULTS);
   }
 
   /** Creates or refreshes an invite and emails it. */
@@ -948,8 +1059,8 @@ export class Sharing {
 
   /**
    * Removes someone (the owner), or leaves (anyone else, for themselves). Their access ends at
-   * once and the space is marked for a new key, which the owner's device makes: they keep what
-   * they had, and get nothing new.
+   * once and the space is marked for a new key, which the owner's device makes: they get nothing
+   * new, and their devices remove their copy when they next look at what's shared with them.
    */
   async removePerson(
     actorId: string,
@@ -1139,13 +1250,11 @@ export class Sharing {
           signature: grant.signature,
         })),
       );
-      await tx
-        .insert(spaceEpochChain)
-        .values({
-          spaceId: shared.id,
-          epoch: input.epoch,
-          wrappedPrevious: input.wrappedPrevious,
-        });
+      await tx.insert(spaceEpochChain).values({
+        spaceId: shared.id,
+        epoch: input.epoch,
+        wrappedPrevious: input.wrappedPrevious,
+      });
       if (link && input.link)
         await tx
           .update(shareLink)

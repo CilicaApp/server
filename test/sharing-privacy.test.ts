@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { SYSTEM } from "../src/audit/audit-log.ts";
 import { linkSessionMessage, ROLE } from "../src/crypto/signatures.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { readyAccount } from "./support/accounts.ts";
@@ -50,10 +51,14 @@ test("link secrets, report details, sealed keys and invitees' emails never reach
       grant: { wrapped: ownerGrant.wrapped, signature: ownerGrant.signature },
     },
   });
+  await services.settings.set("signup.policy", "open", SYSTEM);
   await owner.api(`/shares/${spaceId}/people`, {
     method: "POST",
-    json: { email: invitee, role: ROLE.viewer },
+    json: { email: invitee, role: ROLE.viewer, invite: true },
   });
+
+  // Look for people by that email, as typing in the share dialog does
+  await owner.api(`/shares/people?q=${encodeURIComponent(invitee)}`);
   const linkKey = await signingKey();
   const linkId = Bun.randomUUIDv7();
   const certificate = await linkCertificate(

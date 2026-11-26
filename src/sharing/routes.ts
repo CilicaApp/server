@@ -87,6 +87,13 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
     c.json(bytesAsText(await sharing.pending(me(c)))),
   );
 
+  // People in my organisations to share with, as I type
+  routes.get("/people", async (c) =>
+    c.json({
+      people: await sharing.searchPeople(me(c), c.req.query("q") ?? ""),
+    }),
+  );
+
   // One shared note: its roster, stopping, its key chain
   routes.get("/:space", async (c) =>
     c.json(
@@ -114,13 +121,16 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
   // People
   routes.post("/:space/people", async (c) => {
     const body = await parse(
-      z.object({ email: z.email().max(254), role: z.number().int() }),
+      z.object({
+        email: z.email().max(254),
+        role: z.number().int(),
+        invite: z.boolean().optional(),
+      }),
       c.req.raw,
     );
-    return c.json(
-      bytesAsText(await sharing.addPerson(me(c), pathId(c, "space"), body)),
-      201,
-    );
+    const added = await sharing.addPerson(me(c), pathId(c, "space"), body);
+    // Nothing was created when there's no account to add
+    return c.json(bytesAsText(added), "noAccount" in added ? 200 : 201);
   });
   routes.post("/:space/people/:user/grant", async (c) => {
     const body = await parse(
