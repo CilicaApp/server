@@ -35,3 +35,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # local blob storage
 data
+
+# the web editor's build, copied in from the app repository for `bun run build`
+/web-editor

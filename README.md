@@ -32,6 +32,18 @@ The dashboard is built in and served at `/admin`. On a fresh server, the log pri
 
 The management API (`/api/manage/v1`, OpenAPI document at `/api/manage/v1/openapi.json`) offers every dashboard action to other services and stays on the public port.
 
+## Web editor
+
+Every server can serve Cilica in the browser at `/app` for people whose plan includes the web editor (the `webEditor` feature). It's the desktop app's own interface with a browser backend: notes stay end-to-end encrypted, and a browser unlocks with another device's approval or the recovery key, like a new computer. Signing out wipes the browser's keys and its copy of the notes. Turn it off in the dashboard (Settings › Web editor) or with `CILICA_WEB_EDITOR=false`: `/app` then says so, browsers already signed in stop working, and the capabilities document stops listing it. `/shared/<id>` is kept for shared links.
+
+The web editor is built in the app repository (`bun run build:web` there, into `apps/desktop/dist-web`). The server finds it:
+
+- **In development, or on disk:** set `CILICA_WEB_EDITOR_DIR` to that folder. Rebuild the app (`vite build --mode web --watch` keeps it current) and reload.
+- **In the single binary:** `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` embeds it (or copy the folder to `web-editor/` here first).
+- **In the Docker image:** `docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .`
+
+Without a build, `/app` says the web editor isn't installed. The editor's page gets its own strict Content-Security-Policy (same-origin scripts, styles and fonts; WebAssembly; a per-response style nonce; no framing), cross-origin isolation, and `no-store`; its hashed assets are cached for a year, so updates roll out on the next load. With S3 storage, the policy also allows the storage endpoint for downloading files.
+
 ## Self-host with Docker
 
 ```bash
@@ -45,4 +57,4 @@ The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx
 
 ## Single binary
 
-`bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in. It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.
+`bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in, and the web editor when its build is given (see Web editor). It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.
