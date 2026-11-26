@@ -16,6 +16,8 @@ import { EmailTemplates } from "./email/templates.ts";
 import { JobQueue } from "./jobs/queue.ts";
 import { Logger } from "./logger.ts";
 import { Keys } from "./keys/keys.ts";
+import { PasskeyUnlock } from "./keys/passkeys.ts";
+import { KeyRelays } from "./keys/relays.ts";
 import { Entitlements } from "./plans/entitlements.ts";
 import { WebEditorAccess } from "./web-editor/access.ts";
 import { WebEditorFiles } from "./web-editor/files.ts";
@@ -57,6 +59,8 @@ export interface ServiceParts {
   entitlements: Entitlements;
   accounts: Accounts;
   keys: Keys;
+  passkeys: PasskeyUnlock;
+  relays: KeyRelays;
   blobStore: BlobStore;
   sync: Sync;
   hub: Hub;
@@ -103,6 +107,8 @@ export class Services implements ServiceParts {
   declare readonly entitlements: Entitlements;
   declare readonly accounts: Accounts;
   declare readonly keys: Keys;
+  declare readonly passkeys: PasskeyUnlock;
+  declare readonly relays: KeyRelays;
   declare readonly blobStore: BlobStore;
   declare readonly sync: Sync;
   declare readonly hub: Hub;
@@ -158,8 +164,17 @@ export class Services implements ServiceParts {
     const outbox = new EmailOutbox(queue, box);
     const templates = new EmailTemplates(() => settings.get("server.name"));
 
-    // Accounts and the public description of this server
-    const auth = await createAuth({ config, db, settings, outbox, templates });
+    // Accounts and the public description of this server. Passkeys that unlock come first, since
+    // removing one through Better Auth marks the account for a rotation
+    const passkeys = new PasskeyUnlock(db, audit);
+    const auth = await createAuth({
+      config,
+      db,
+      settings,
+      outbox,
+      templates,
+      passkeys,
+    });
     const capabilities = new Capabilities(settings);
     const entitlements = new Entitlements(db);
     const webEditor = new WebEditorAccess(
@@ -173,7 +188,7 @@ export class Services implements ServiceParts {
     const accounts = new Accounts(db, auth, audit);
 
     // Encryption keys and devices
-    const keys = await Keys.create(db, auth, audit, config.masterKey);
+    const keys = await Keys.create(db, auth, audit, passkeys, config.masterKey);
 
     // Encrypted sync data
     const blobStore = await createBlobStore(config);
@@ -188,6 +203,13 @@ export class Services implements ServiceParts {
       settings,
       limiter,
       config.masterKey,
+    );
+
+    // Handing keys between the app and a browser, and the page that does it (`/unlock`), which
+    // needs the web build but not the web editor (passkey sign-in is always offered)
+    const relays = new KeyRelays(db, limiter);
+    capabilities.register("passkeyUnlock", async () =>
+      (await webEditor.files.available()) ? {} : null,
     );
 
     // Live updates, fanned out through Valkey when there's more than one node
@@ -350,6 +372,8 @@ export class Services implements ServiceParts {
       entitlements,
       accounts,
       keys,
+      passkeys,
+      relays,
       blobStore,
       sync,
       hub,

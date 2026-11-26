@@ -254,6 +254,12 @@ describe("when it can't open", () => {
         await bare.request("/.well-known/cilica"),
       );
       expect(capabilities.features.webEditor).toBeUndefined();
+      expect(capabilities.features.passkeyUnlock).toBeUndefined();
+
+      // The passkey page explains instead of opening
+      const unlock = await bare.request("/unlock");
+      expect(unlock.status).toBe(200);
+      expect(await unlock.text()).not.toContain("/app/assets/index-a1b2.js");
     } finally {
       bare.app.pages.stop();
       await bare.services.close();
@@ -349,5 +355,35 @@ describe("shared notes in the browser", () => {
       "/app/assets/index-a1b2.js",
     );
     await services.settings.set("sharing.links", true, SYSTEM);
+  });
+});
+
+describe("the passkey page at /unlock", () => {
+  test("opens for anyone, even with the web editor off or outside their plan", async () => {
+    // Signed out, with the editor's own headers
+    const open = await request("/unlock");
+    expect(open.status).toBe(200);
+    expect(open.headers.get("content-security-policy")).toContain(
+      "require-trusted-types-for 'script'",
+    );
+    expect(open.headers.get("cache-control")).toBe("no-store");
+    expect(await open.text()).toContain("/app/assets/index-a1b2.js");
+
+    // With the web editor turned off, and for someone whose plan doesn't include it
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    const { userId, cookie } = await signIn();
+    await withoutWebEditor(userId);
+    const signedIn = await request("/unlock", { headers: { cookie } });
+    expect(await signedIn.text()).toContain("/app/assets/index-a1b2.js");
+
+    // The capabilities offer it on their own, apart from the web editor
+    const capabilities = await body(await request("/.well-known/cilica"));
+    expect(capabilities.features.passkeyUnlock).toEqual({});
+    expect(capabilities.features.webEditor).toBeUndefined();
+  });
+
+  test("is a place sign-in may return to", async () => {
+    const { safeNextPath } = await import("../src/web/paths.ts");
+    expect(safeNextPath("/unlock")).toBe("/unlock");
   });
 });

@@ -1164,6 +1164,16 @@ function AccountOverview({ account }: { account: AccountDetail }) {
               "Two-factor",
               account.twoFactorEnabled ? "Authenticator app" : "Off",
             ],
+            ...(account.passkeys > 0
+              ? [
+                  [
+                    "Unlock with a passkey",
+                    account.passkeyUnlocks > 0
+                      ? `${number(account.passkeyUnlocks)} of ${plural(account.passkeys, "passkey")}`
+                      : "Off",
+                  ] as [string, string],
+                ]
+              : []),
             ["Devices", number(account.devices)],
             ["Sessions", number(account.sessions)],
             ["Storage", bytes(account.storageBytes)],

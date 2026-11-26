@@ -14,6 +14,12 @@ export const WEB_EDITOR_BASE = "/app";
 /** Where shared links open: `/shared/<link id>#<link secret>`, the same build in its shared-link mode. */
 export const SHARED_BASE = "/shared";
 
+/**
+ * Where the desktop app sends people to touch a passkey (crypto.md §11, §18): the same build in
+ * its unlock mode, `/unlock#unlock=<relay id>.<secret>` or `#add=…`.
+ */
+export const UNLOCK_PATH = "/unlock";
+
 /** Hashed build files are kept forever; the document and unhashed files are checked each time. */
 const IMMUTABLE = "public, max-age=31536000, immutable";
 
@@ -130,6 +136,9 @@ export class WebEditor {
 
     // Shared links open without an account, wherever the build is installed
     app.get(`${SHARED_BASE}/:link`, (c) => this.shared());
+
+    // Passkey handoffs for the desktop app open for anyone, wherever the build is installed
+    app.get(UNLOCK_PATH, () => this.unlock());
     return app;
   }
 
@@ -145,6 +154,17 @@ export class WebEditor {
       (await this.services.settings.get("sharing.links"));
     if (!offered || !(await this.access.files.available()))
       return this.unavailable();
+    return this.serve();
+  }
+
+  /**
+   * The page desktop users open to touch their passkey. It's served to anyone, signed in or not,
+   * even while the web editor is turned off or outside the person's plan: it only hands keys to
+   * the app on the same computer, and the page itself asks them to sign in. Without a build, the
+   * account pages explain instead.
+   */
+  private async unlock(): Promise<Response> {
+    if (!(await this.access.files.available())) return this.unavailable();
     return this.serve();
   }
 

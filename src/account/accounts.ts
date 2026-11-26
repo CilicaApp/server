@@ -8,6 +8,7 @@ import {
   member,
   organization,
   passkey,
+  passkeyUnlock,
   session,
   twoFactor,
   user,
@@ -221,6 +222,10 @@ export class Accounts {
       .select({ count: count() })
       .from(passkey)
       .where(eq(passkey.userId, userId));
+    const [unlocking] = await this.db.reader
+      .select({ count: count() })
+      .from(passkeyUnlock)
+      .where(eq(passkeyUnlock.userId, userId));
     const [passwords] = await this.db.reader
       .select({ count: count() })
       .from(account)
@@ -249,6 +254,7 @@ export class Accounts {
       devices: devices?.count ?? 0,
       sessions: sessions?.count ?? 0,
       passkeys: passkeys?.count ?? 0,
+      passkeyUnlocks: unlocking?.count ?? 0,
       hasPassword: (passwords?.count ?? 0) > 0,
       organizations,
     };

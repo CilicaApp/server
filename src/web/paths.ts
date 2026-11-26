@@ -22,6 +22,7 @@ const RETURN_PATHS: ReadonlySet<string> = new Set([
   "/device",
   "/welcome",
   "/app",
+  "/unlock",
 ]);
 
 /** A placeholder origin to resolve relative paths against. Never contacted. */

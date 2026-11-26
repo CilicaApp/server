@@ -206,3 +206,28 @@ export async function guestCertificate(
   );
   return join(fields, await linkKey.sign(join("cilica/guest-cert/v1", fields)));
 }
+
+/** A passkey certificate (crypto.md §11) for a credential id, signed by the account key. */
+export async function passkeyCertificate(
+  accountKey: SigningKey,
+  accountId: string,
+  credentialId: string,
+  passkeyPk: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const credentialHash = new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(credentialId),
+    ),
+  );
+  const fields = join(
+    uuidBytes(accountId),
+    credentialHash,
+    passkeyPk,
+    be(Date.now(), 8),
+  );
+  return join(
+    fields,
+    await accountKey.sign(join("cilica/passkey-cert/v1", fields)),
+  );
+}

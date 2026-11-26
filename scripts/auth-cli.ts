@@ -12,6 +12,7 @@ import { EmailOutbox } from "../src/email/outbox.ts";
 import { EmailTemplates } from "../src/email/templates.ts";
 import { JobQueue } from "../src/jobs/queue.ts";
 import { Logger } from "../src/logger.ts";
+import { PasskeyUnlock } from "../src/keys/passkeys.ts";
 import { Settings } from "../src/settings/settings.ts";
 
 // Placeholder configuration that never connects anywhere
@@ -23,7 +24,8 @@ const config = Config.load({
 });
 const db = Database.open(config);
 const box = await SecretBox.create(config.masterKey);
-const settings = new Settings(db, box, new AuditLog(db));
+const audit = new AuditLog(db);
+const settings = new Settings(db, box, audit);
 const outbox = new EmailOutbox(new JobQueue(db.sql, new Logger()), box);
 
 export const auth = await createAuth({
@@ -32,4 +34,5 @@ export const auth = await createAuth({
   settings,
   outbox,
   templates: new EmailTemplates(async () => "Cilica"),
+  passkeys: new PasskeyUnlock(db, audit),
 });

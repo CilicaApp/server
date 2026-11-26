@@ -213,26 +213,98 @@ export async function sendSignInLink(
   });
 }
 
-/** Signs in with a passkey through the browser's WebAuthn prompt. */
-export async function signInWithPasskey(): Promise<void> {
+/**
+ * Where a passkey sign-in leaves the passkey's PRF output for the web build, which reads it once,
+ * deletes it and ignores it after 2 minutes (crypto.md §11). It never goes to the server.
+ */
+const PASSKEY_UNLOCK_KEY = "cilica.passkey-unlock";
+
+/** The fixed PRF input every Cilica client asks a passkey to evaluate: SHA-256 of its label. */
+async function passkeyPrfInput(): Promise<ArrayBuffer> {
+  return crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode("cilica/passkey-prf/v1"),
+  );
+}
+
+/** Unpadded base64url, as the server and the web build write bytes. */
+function base64url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+/** The 32-byte PRF output in a passkey's extension results, if the passkey gave one. */
+function prfOutput(results: AuthenticationExtensionsClientOutputs) {
+  const first = results.prf?.results?.first;
+  if (!first) return null;
+  const bytes = ArrayBuffer.isView(first)
+    ? new Uint8Array(first.buffer, first.byteOffset, first.byteLength)
+    : new Uint8Array(first);
+  return bytes.byteLength === 32 ? bytes : null;
+}
+
+/**
+ * Signs in with a passkey through the browser's WebAuthn prompt. When `next` is the web build
+ * (`/app` or `/unlock`), the same touch also asks the passkey for its PRF output and leaves it
+ * in this tab's session storage, so unlocking needs no second touch. Better Auth only ever gets
+ * the assertion, without extension results.
+ */
+export async function signInWithPasskey(
+  next: string | null = null,
+): Promise<void> {
   const options = await auth<
     Parameters<typeof startAuthentication>[0]["optionsJSON"]
   >("/passkey/generate-authenticate-options");
+  const unlocks =
+    next !== null && (next.startsWith("/app") || next.startsWith("/unlock"));
+
+  // SimpleWebAuthn passes extensions through untouched, so the PRF input can be raw bytes
+  const optionsJSON = unlocks
+    ? {
+        ...options,
+        extensions: {
+          ...options.extensions,
+          prf: { eval: { first: await passkeyPrfInput() } },
+        },
+      }
+    : options;
 
   // The browser's prompt; closing it is a cancellation, not an error
   let response: Awaited<ReturnType<typeof startAuthentication>>;
   try {
-    response = await startAuthentication({ optionsJSON: options });
+    response = await startAuthentication({ optionsJSON });
   } catch (error) {
     const code = error instanceof WebAuthnError ? error.code : "AUTH_CANCELLED";
     throw new ApiError(MESSAGES.AUTH_CANCELLED!, 400, code);
   }
 
-  const { clientExtensionResults: _, ...body } = response;
+  // The PRF output stays in this browser; the server gets the assertion alone
+  const { clientExtensionResults, ...body } = response;
   await auth("/passkey/verify-authentication", {
     method: "POST",
     body: { response: body },
   });
+
+  // Hand it to the web build once signed in. Without storage, it asks for a second touch
+  const prf = unlocks ? prfOutput(clientExtensionResults) : null;
+  if (prf) {
+    try {
+      sessionStorage.setItem(
+        PASSKEY_UNLOCK_KEY,
+        JSON.stringify({
+          credentialId: response.id,
+          prf: base64url(prf),
+          at: Date.now(),
+        }),
+      );
+    } catch {
+      // Storage is off in this browser
+    }
+  }
 }
 
 /** Finishes a two-factor sign-in with a code from an authenticator app. */

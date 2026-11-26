@@ -19,6 +19,7 @@ import type { Database } from "../db/database.ts";
 import * as schema from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
+import type { PasskeyUnlock } from "../keys/passkeys.ts";
 import type { Settings } from "../settings/settings.ts";
 import { ADMIN_ROLES } from "./roles.ts";
 import { SignupPolicy } from "./signup-policy.ts";
@@ -64,6 +65,8 @@ export interface AuthDependencies {
   settings: Settings;
   outbox: EmailOutbox;
   templates: EmailTemplates;
+  /** Passkeys that unlock, so removing one through Better Auth marks the account for a rotation. */
+  passkeys: PasskeyUnlock;
   /** Valkey-backed storage when clustered, so sessions and rate limits are shared across nodes. */
   secondaryStorage?: SecondaryStorage;
 }
@@ -79,8 +82,11 @@ export interface AuthDependencies {
  * - Telemetry is off. The server never phones home.
  */
 export async function createAuth(deps: AuthDependencies) {
-  const { config, db, settings, outbox, templates } = deps;
+  const { config, db, settings, outbox, templates, passkeys } = deps;
   const publicUrl = config.publicUrl;
+
+  // The instance itself, once built, for hooks that need to know who is signed in
+  let instance: SessionLookup | undefined;
 
   // The dashboard may have its own port, which is another origin on the same site
   const origins = [
@@ -256,6 +262,18 @@ export async function createAuth(deps: AuthDependencies) {
               "Sign-in links are turned off on this server. Use your password or a passkey.",
           });
         }
+
+        // A passkey removed here that unlocked the account still means its keys must move on
+        if (ctx.path === "/passkey/delete-passkey") {
+          // Other hooks' changes (the bearer token) only apply after this one, so ask the full
+          // pipeline who is signed in, as every route does
+          const session = await instance?.api.getSession({
+            headers: ctx.headers ?? new Headers(),
+          });
+          const id = ctx.body?.id;
+          if (session && typeof id === "string")
+            await passkeys.beforeRemoval(session.user.id, id);
+        }
       }),
     },
 
@@ -273,7 +291,18 @@ export async function createAuth(deps: AuthDependencies) {
     },
   } satisfies BetterAuthOptions;
 
-  return betterAuth(options);
+  const auth = betterAuth(options);
+  instance = auth;
+  return auth;
+}
+
+/** The part of the Better Auth instance its own hooks use to find the signed-in person. */
+interface SessionLookup {
+  api: {
+    getSession(input: {
+      headers: Headers;
+    }): Promise<{ user: { id: string } } | null>;
+  };
 }
 
 /** The configured Better Auth instance. */

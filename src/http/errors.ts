@@ -37,15 +37,14 @@ export class HttpError extends Error {
     return new HttpError(409, code, message);
   }
 
-  static tooManyRequests(retryAfterSeconds: number): HttpError {
-    return new HttpError(
-      429,
-      "rate_limited",
-      "Too many requests. Wait a moment and try again.",
-      {
-        "retry-after": String(Math.ceil(retryAfterSeconds)),
-      },
-    );
+  /** A 429 with `retry-after`, and a message saying what to do when the default is too vague. */
+  static tooManyRequests(
+    retryAfterSeconds: number,
+    message = "Too many requests. Wait a moment and try again.",
+  ): HttpError {
+    return new HttpError(429, "rate_limited", message, {
+      "retry-after": String(Math.ceil(retryAfterSeconds)),
+    });
   }
 }
 
