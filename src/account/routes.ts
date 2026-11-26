@@ -11,7 +11,7 @@ export function accountRoutes(services: Services): Hono<SessionEnv> {
   const routes = new Hono<SessionEnv>();
   routes.use(requireSession(services.auth));
 
-  // Who I am and what I can use
+  // Who I am, what I can use, and what I've used this month
   routes.get("/me", async (c) => {
     const user = c.get("user");
     return c.json({
@@ -22,6 +22,10 @@ export function accountRoutes(services: Services): Hono<SessionEnv> {
         emailVerified: user.emailVerified,
       },
       entitlements: await services.entitlements.forUser(user.id),
+      usage: {
+        ...(await services.metering.summary(user.id)),
+        storageBytes: await services.sync.storageUsed(user.id),
+      },
     });
   });
 

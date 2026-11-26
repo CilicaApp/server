@@ -43,6 +43,13 @@
       "when": 1795616894917,
       "tag": "0005_management",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795617376625,
+      "tag": "0006_gateways",
+      "breakpoints": true
     }
   ]
 }

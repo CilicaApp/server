@@ -6,6 +6,7 @@ import m2 from "../../drizzle/0002_plans.sql" with { type: "file" };
 import m3 from "../../drizzle/0003_default_plan.sql" with { type: "file" };
 import m4 from "../../drizzle/0004_keys_and_sync.sql" with { type: "file" };
 import m5 from "../../drizzle/0005_management.sql" with { type: "file" };
+import m6 from "../../drizzle/0006_gateways.sql" with { type: "file" };
 
 /** Every migration file, as embedded paths, keyed by the name drizzle expects. */
 export const MIGRATION_FILES: Record<string, string> = {
@@ -17,4 +18,5 @@ export const MIGRATION_FILES: Record<string, string> = {
   "0003_default_plan.sql": m3,
   "0004_keys_and_sync.sql": m4,
   "0005_management.sql": m5,
+  "0006_gateways.sql": m6,
 };

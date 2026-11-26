@@ -1,4 +1,3 @@
-import { BlockList, isIP } from "node:net";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import { randomToken, type SecretBox } from "../crypto/secret-box.ts";
@@ -7,6 +6,7 @@ import { webhookDelivery, webhookEndpoint } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { JobQueue } from "../jobs/queue.ts";
 import type { Logger } from "../logger.ts";
+import { reachOf } from "../net/private-address.ts";
 
 /** Every event the server can send (plan §14). Payloads carry ids and metadata, never content. */
 export const EVENTS = [
@@ -31,29 +31,6 @@ const QUEUE = "webhooks.deliver";
 
 /** Delivery attempts before a delivery is marked failed (about a day with backoff). */
 const ATTEMPTS = 12;
-
-/** Addresses webhooks may never be sent to: private, loopback, link-local and cloud metadata ranges. */
-const PRIVATE = (() => {
-  const list = new BlockList();
-  for (const [address, bits] of [
-    ["10.0.0.0", 8],
-    ["172.16.0.0", 12],
-    ["192.168.0.0", 16],
-    ["127.0.0.0", 8],
-    ["169.254.0.0", 16],
-    ["100.64.0.0", 10],
-    ["0.0.0.0", 8],
-  ] as const)
-    list.addSubnet(address, bits, "ipv4");
-  for (const [address, bits] of [
-    ["::1", 128],
-    ["fc00::", 7],
-    ["fe80::", 10],
-    ["::", 128],
-  ] as const)
-    list.addSubnet(address, bits, "ipv6");
-  return list;
-})();
 
 /**
  * Outgoing webhooks (plan §14). Events are recorded as one delivery per subscribed endpoint and
@@ -363,24 +340,12 @@ export class Webhooks {
       throw HttpError.badRequest("Webhook addresses must use https.");
 
     // Resolve the host and refuse any private address it points at
-    const host = parsed.hostname.replace(/^\[|\]$/g, "");
-    const addresses = isIP(host)
-      ? [{ address: host, family: isIP(host) }]
-      : await Bun.dns.lookup(host).catch(() => []);
-    if (addresses.length === 0)
+    const reach = await reachOf(parsed);
+    if (reach === "unresolved")
       throw HttpError.badRequest("That webhook address doesn't resolve.");
-    for (const { address, family } of addresses) {
-      const mapped = address.startsWith("::ffff:") ? address.slice(7) : address;
-      if (
-        PRIVATE.check(
-          mapped,
-          family === 6 && !address.startsWith("::ffff:") ? "ipv6" : "ipv4",
-        )
-      ) {
-        throw HttpError.badRequest(
-          "Webhooks can't be sent to private network addresses.",
-        );
-      }
-    }
+    if (reach === "private")
+      throw HttpError.badRequest(
+        "Webhooks can't be sent to private network addresses.",
+      );
   }
 }

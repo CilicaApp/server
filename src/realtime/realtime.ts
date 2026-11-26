@@ -7,7 +7,7 @@ import {
 import type { Server, ServerWebSocket } from "bun";
 import { z } from "zod";
 import { KIND, readEnvelopeHeader } from "../crypto/envelope.ts";
-import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
+import { Tickets } from "../crypto/tickets.ts";
 import { HttpError } from "../http/errors.ts";
 import type { Logger } from "../logger.ts";
 import {
@@ -19,9 +19,6 @@ import type { Sync } from "../sync/sync.ts";
 import type { Hub } from "./hub.ts";
 
 // ---------- Limits ---------- //
-
-/** How long a connection ticket stays valid. */
-const TICKET_MS = 60_000;
 
 /** Most topics one connection may follow. */
 const MAX_TOPICS = 2000;
@@ -41,6 +38,8 @@ const uuid = z.uuid();
 
 /** Per-connection state. */
 export interface Connection {
+  /** Tells realtime sockets apart from the other kinds served by the same listener. */
+  kind: "realtime";
   userId: string;
   deviceId: string;
   topics: Set<string>;
@@ -77,7 +76,7 @@ export class Realtime {
     private readonly sync: Sync,
     private readonly hub: Hub,
     private readonly logger: Logger,
-    private readonly ticketKey: Uint8Array<ArrayBuffer>,
+    private readonly tickets: Tickets,
   ) {
     // Every committed push reaches subscribers, wherever it was made
     sync.onPush((event) => {
@@ -112,7 +111,7 @@ export class Realtime {
       sync,
       hub,
       logger,
-      await deriveKey(masterKey, "realtime-tickets"),
+      await Tickets.create(masterKey, "realtime-tickets"),
     );
   }
 
@@ -133,21 +132,7 @@ export class Realtime {
 
   /** A ticket that lets this device open one connection within the next minute. */
   ticket(userId: string, deviceId: string): string {
-    const body = `${userId}.${deviceId}.${Date.now() + TICKET_MS}`;
-    return `${Buffer.from(body).toString("base64url")}.${hmacHex(this.ticketKey, body)}`;
-  }
-
-  /** Reads a ticket, or returns `null` if it's forged or expired. */
-  private readTicket(
-    ticket: string,
-  ): { userId: string; deviceId: string } | null {
-    const [encoded, mac] = ticket.split(".");
-    if (!encoded || !mac) return null;
-    const body = Buffer.from(encoded, "base64url").toString();
-    if (!safeEqual(mac, hmacHex(this.ticketKey, body))) return null;
-    const [userId, deviceId, expires] = body.split(".");
-    if (!userId || !deviceId || Number(expires) < Date.now()) return null;
-    return { userId, deviceId };
+    return this.tickets.issue({ userId, deviceId });
   }
 
   /**
@@ -155,7 +140,7 @@ export class Realtime {
    * or `undefined` when the upgrade happened.
    */
   upgrade(request: Request, server: Server<Connection>): Response | undefined {
-    const who = this.readTicket(
+    const who = this.tickets.read(
       new URL(request.url).searchParams.get("ticket") ?? "",
     );
     if (!who)
@@ -165,6 +150,7 @@ export class Realtime {
       );
     const upgraded = server.upgrade(request, {
       data: {
+        kind: "realtime",
         ...who,
         topics: new Set<string>(),
         allowance: FRAMES_PER_SECOND,

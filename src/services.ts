@@ -22,6 +22,14 @@ import { type BlobStore, createBlobStore } from "./storage/blob-store.ts";
 import { Sync } from "./sync/sync.ts";
 import { type Hub, LocalHub, ValkeyHub } from "./realtime/hub.ts";
 import { Realtime } from "./realtime/realtime.ts";
+import { AiGateway } from "./ai/gateway.ts";
+import { AiProviders } from "./ai/providers.ts";
+import { CircuitBreaker } from "./limits/circuit-breaker.ts";
+import { type Limiter, LocalLimiter, ValkeyLimiter } from "./limits/limiter.ts";
+import { UpstreamPolicy } from "./providers/upstream.ts";
+import { TranscriptionProviders } from "./transcription/providers.ts";
+import { TranscriptionRelay } from "./transcription/relay.ts";
+import { Metering } from "./usage/metering.ts";
 
 /** Every service, by name. */
 export interface ServiceParts {
@@ -49,6 +57,12 @@ export interface ServiceParts {
   planAdmin: PlanAdmin;
   organizations: Organizations;
   purge: AccountPurge;
+  limiter: Limiter;
+  metering: Metering;
+  aiProviders: AiProviders;
+  aiGateway: AiGateway;
+  transcriptionProviders: TranscriptionProviders;
+  transcription: TranscriptionRelay;
 }
 
 /**
@@ -81,6 +95,12 @@ export class Services implements ServiceParts {
   declare readonly planAdmin: PlanAdmin;
   declare readonly organizations: Organizations;
   declare readonly purge: AccountPurge;
+  declare readonly limiter: Limiter;
+  declare readonly metering: Metering;
+  declare readonly aiProviders: AiProviders;
+  declare readonly aiGateway: AiGateway;
+  declare readonly transcriptionProviders: TranscriptionProviders;
+  declare readonly transcription: TranscriptionRelay;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -105,7 +125,7 @@ export class Services implements ServiceParts {
 
     // Background work and email
     const queue = new JobQueue(db.sql, logger.child({ component: "jobs" }));
-    const mailer = new Mailer(settings, logger.child({ component: "email" }));
+    const mailer = new Mailer(settings, logger.child({ component: "email" }), config.env.NODE_ENV === "development");
     const outbox = new EmailOutbox(queue, box);
     const templates = new EmailTemplates(() => settings.get("server.name"));
 
@@ -156,7 +176,58 @@ export class Services implements ServiceParts {
       await webhooks.emit("entitlement.changed", change);
     });
 
+    // AI gateway and cloud transcription: providers, metering, and limits shared across nodes
+    const limiter: Limiter = config.env.VALKEY_URL
+      ? new ValkeyLimiter(config.env.VALKEY_URL)
+      : new LocalLimiter();
+    const breaker = new CircuitBreaker();
+    const policy = new UpstreamPolicy(
+      config.env.CILICA_PROVIDERS_ALLOW_PRIVATE,
+    );
+    const metering = new Metering(
+      db,
+      entitlements,
+      webhooks,
+      logger.child({ component: "metering" }),
+    );
+    const aiProviders = new AiProviders(db, box, audit, policy);
+    const aiGateway = new AiGateway(
+      aiProviders,
+      metering,
+      limiter,
+      breaker,
+      policy,
+      logger.child({ component: "ai" }),
+    );
+    const transcriptionProviders = new TranscriptionProviders(
+      db,
+      box,
+      audit,
+      policy,
+    );
+    const transcription = await TranscriptionRelay.create(
+      {
+        providers: transcriptionProviders,
+        metering,
+        limiter,
+        breaker,
+        policy,
+        logger: logger.child({ component: "transcription" }),
+      },
+      config.masterKey,
+    );
+    capabilities.register("ai", () => aiProviders.feature());
+    capabilities.register("transcription", () =>
+      transcriptionProviders.feature(),
+    );
+
     return new Services({
+      limiter,
+      metering,
+      aiProviders,
+      aiGateway,
+      transcriptionProviders,
+      transcription,
       apiKeys,
       webhooks,
       planAdmin,
@@ -186,6 +257,7 @@ export class Services implements ServiceParts {
 
   /** Closes connections. Call after every role has stopped. */
   async close(): Promise<void> {
+    await this.limiter.close();
     await this.db.close();
   }
 }
