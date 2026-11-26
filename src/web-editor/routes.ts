@@ -22,7 +22,8 @@ const IMMUTABLE = "public, max-age=31536000, immutable";
  * images. The only `<style>` elements allowed are the ones libraries add with this response's
  * `nonce` (scroll locking, layout animations). It talks to this server and its realtime socket,
  * plus the blob storage's origin when files live in S3. Nothing can frame it, change its
- * `<base>`, post forms elsewhere or load plugins.
+ * `<base>`, post forms elsewhere or load plugins. Script sinks take Trusted Types only, from the
+ * page's sanitising `default` policy or DOMPurify's own.
  */
 export function webEditorCsp(config: Config, nonce: string): string {
   const socket = new URL(config.publicUrl.origin);
@@ -44,6 +45,8 @@ export function webEditorCsp(config: Config, nonce: string): string {
     "frame-ancestors 'none'",
     "base-uri 'none'",
     "form-action 'self'",
+    "require-trusted-types-for 'script'",
+    "trusted-types default dompurify",
   ].join("; ");
 }
 
@@ -80,8 +83,7 @@ export class WebEditor {
   constructor(
     private readonly services: Services,
     private readonly pages: WebPages,
-  ) {
-  }
+  ) {}
 
   /** The access rules, shared with the device middleware. */
   private get access(): WebEditorAccess {
@@ -94,17 +96,25 @@ export class WebEditor {
 
     // Why the web editor is or isn't available to the person asking (the account pages show it)
     app.get("/api/v1/web-editor", async (c) => {
-      const session = await this.services.auth.api.getSession({ headers: c.req.raw.headers });
+      const session = await this.services.auth.api.getSession({
+        headers: c.req.raw.headers,
+      });
       if (!session) throw HttpError.unauthorized();
       const state = await this.access.forUser(session.user.id);
       const upgrade = await this.services.settings.get("links.upgrade");
-      return c.json({ state, upgradeUrl: state === "no_plan" && upgrade ? upgrade : null });
+      return c.json({
+        state,
+        upgradeUrl: state === "no_plan" && upgrade ? upgrade : null,
+      });
     });
 
     // Build files: hashed assets, and the few unhashed files at the top
-    app.get(`${WEB_EDITOR_BASE}/assets/:file`, (c) => this.file(`assets/${c.req.param("file")}`));
-    app.get(`${WEB_EDITOR_BASE}/:file{[A-Za-z0-9_-]+\\.(?:svg|png|json)}`, (c) =>
-      this.file(c.req.param("file")),
+    app.get(`${WEB_EDITOR_BASE}/assets/:file`, (c) =>
+      this.file(`assets/${c.req.param("file")}`),
+    );
+    app.get(
+      `${WEB_EDITOR_BASE}/:file{[A-Za-z0-9_-]+\\.(?:svg|png|json)}`,
+      (c) => this.file(c.req.param("file")),
     );
 
     // The document at every client-side path
@@ -120,20 +130,28 @@ export class WebEditor {
     if (server !== "ready") return this.unavailable();
 
     // Signing in comes first, then the plan
-    const session = await this.services.auth.api.getSession({ headers: c.req.raw.headers });
+    const session = await this.services.auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
     if (!session) {
       return new Response(null, {
         status: 302,
-        headers: { location: `/signin?${new URLSearchParams({ next: WEB_EDITOR_BASE })}`, "cache-control": "no-store" },
+        headers: {
+          location: `/signin?${new URLSearchParams({ next: WEB_EDITOR_BASE })}`,
+          "cache-control": "no-store",
+        },
       });
     }
-    if ((await this.access.forUser(session.user.id)) !== "ready") return this.unavailable();
+    if ((await this.access.forUser(session.user.id)) !== "ready")
+      return this.unavailable();
 
     const file = await this.access.files.get("index.html");
     if (!file) return this.unavailable();
 
     // A fresh style nonce for this response, handed to the page in a meta tag
-    const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64");
+    const nonce = Buffer.from(
+      crypto.getRandomValues(new Uint8Array(18)),
+    ).toString("base64");
     const html = (await file.body.text()).replace(
       "<head>",
       `<head><meta name="cilica-style-nonce" content="${nonce}">`,
@@ -146,7 +164,8 @@ export class WebEditor {
         "cache-control": "no-store",
         "x-frame-options": "DENY",
         "referrer-policy": "no-referrer",
-        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
+        "permissions-policy":
+          "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
       },
     });
   }
@@ -154,18 +173,25 @@ export class WebEditor {
   /** The account pages' document, which reads `GET /api/v1/web-editor` and explains. */
   private async unavailable(): Promise<Response> {
     const response = await this.pages.document();
-    return new Response(response.body, { status: 200, headers: response.headers });
+    return new Response(response.body, {
+      status: 200,
+      headers: response.headers,
+    });
   }
 
   /** One build file with the right type, cached according to its name. */
   private async file(path: string): Promise<Response> {
     const file: EditorFile | null = await this.access.files.get(path);
-    if (!file) throw new HttpError(404, "not_found", "There's nothing at this address.");
+    if (!file)
+      throw new HttpError(404, "not_found", "There's nothing at this address.");
     return new Response(file.body, {
       headers: {
         ...isolationHeaders(),
         "content-type": file.type,
-        "cache-control": file.immutable && !this.services.config.isDevelopment ? IMMUTABLE : "no-cache",
+        "cache-control":
+          file.immutable && !this.services.config.isDevelopment
+            ? IMMUTABLE
+            : "no-cache",
       },
     });
   }

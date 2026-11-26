@@ -42,7 +42,7 @@ The web editor is built in the app repository (`bun run build:web` there, into `
 - **In the single binary:** `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` embeds it (or copy the folder to `web-editor/` here first).
 - **In the Docker image:** `docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .`
 
-Without a build, `/app` says the web editor isn't installed. The editor's page gets its own strict Content-Security-Policy (same-origin scripts, styles and fonts; WebAssembly; a per-response style nonce; no framing), cross-origin isolation, and `no-store`; its hashed assets are cached for a year, so updates roll out on the next load. With S3 storage, the policy also allows the storage endpoint for downloading files.
+Without a build, `/app` says the web editor isn't installed. The editor's page gets its own strict Content-Security-Policy (same-origin scripts, styles and fonts; WebAssembly; a per-response style nonce; Trusted Types required, through the page's sanitising default policy; no framing), cross-origin isolation, and `no-store`; its hashed assets are cached for a year, so updates roll out on the next load. With S3 storage, the policy also allows the storage endpoint for downloading files.
 
 ## Self-host with Docker
 
