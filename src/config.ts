@@ -40,6 +40,12 @@ const EnvSchema = z.object({
   /** Where admins reach the dashboard when it has its own port. Defaults to the public host on that port. */
   CILICA_ADMIN_URL: z.url().optional(),
 
+  /**
+   * A folder holding the web editor's build (the app repo's `apps/desktop/dist-web`), served at
+   * `/app`. Without it, a compiled binary serves the build embedded in it, if any.
+   */
+  CILICA_WEB_EDITOR_DIR: z.string().min(1).optional(),
+
   CILICA_MASTER_KEY: key32,
   CILICA_MASTER_KEY_PREVIOUS: key32.optional(),
 
@@ -175,6 +181,7 @@ export class Config {
         ? (this.env.CILICA_ADMIN_PORT ?? "same port")
         : "off",
       storage: this.env.CILICA_STORAGE,
+      webEditorDir: this.env.CILICA_WEB_EDITOR_DIR ?? "embedded",
       clustered: this.isClustered,
       replica: this.env.DATABASE_REPLICA_URL !== undefined,
     };

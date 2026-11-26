@@ -34,6 +34,11 @@ export class WebPages {
     return app;
   }
 
+  /** The pages' document, for other routes that explain something in a browser (`/app`). */
+  document(): Promise<Response> {
+    return this.bundle.document();
+  }
+
   /** Stops the private bundle server. */
   stop(): void {
     this.bundle.stop();

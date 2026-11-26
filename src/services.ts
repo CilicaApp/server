@@ -17,6 +17,8 @@ import { JobQueue } from "./jobs/queue.ts";
 import { Logger } from "./logger.ts";
 import { Keys } from "./keys/keys.ts";
 import { Entitlements } from "./plans/entitlements.ts";
+import { WebEditorAccess } from "./web-editor/access.ts";
+import { WebEditorFiles } from "./web-editor/files.ts";
 import { Settings } from "./settings/settings.ts";
 import { type BlobStore, createBlobStore } from "./storage/blob-store.ts";
 import { Sync } from "./sync/sync.ts";
@@ -63,6 +65,7 @@ export interface ServiceParts {
   aiGateway: AiGateway;
   transcriptionProviders: TranscriptionProviders;
   transcription: TranscriptionRelay;
+  webEditor: WebEditorAccess;
 }
 
 /**
@@ -101,6 +104,7 @@ export class Services implements ServiceParts {
   declare readonly aiGateway: AiGateway;
   declare readonly transcriptionProviders: TranscriptionProviders;
   declare readonly transcription: TranscriptionRelay;
+  declare readonly webEditor: WebEditorAccess;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -137,6 +141,14 @@ export class Services implements ServiceParts {
     const auth = await createAuth({ config, db, settings, outbox, templates });
     const capabilities = new Capabilities(settings);
     const entitlements = new Entitlements(db);
+    const webEditor = new WebEditorAccess(
+      settings,
+      entitlements,
+      WebEditorFiles.fromConfig(config),
+    );
+    capabilities.register("webEditor", async () =>
+      (await webEditor.serverState()) === "ready" ? {} : null,
+    );
     const accounts = new Accounts(db, auth, audit);
 
     // Encryption keys and devices
@@ -176,7 +188,10 @@ export class Services implements ServiceParts {
 
     // Entitlement changes reach the affected devices at once, and subscribed services
     planAdmin.onChange(async (userIds, change) => {
-      for (const userId of userIds) await realtime.entitlementsChanged(userId);
+      for (const userId of userIds) {
+        webEditor.forget(userId);
+        await realtime.entitlementsChanged(userId);
+      }
       await webhooks.emit("entitlement.changed", change);
     });
 
@@ -256,6 +271,7 @@ export class Services implements ServiceParts {
       sync,
       hub,
       realtime,
+      webEditor,
     });
   }
 

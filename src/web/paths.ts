@@ -18,7 +18,11 @@ export type PagePath = (typeof PAGE_PATHS)[number];
  * Pages a `next` parameter may send someone back to after signing in. Kept to the pages that make
  * sense as a destination, so a crafted link can't bounce people anywhere else on the origin.
  */
-const RETURN_PATHS: ReadonlySet<string> = new Set(["/device", "/welcome"]);
+const RETURN_PATHS: ReadonlySet<string> = new Set([
+  "/device",
+  "/welcome",
+  "/app",
+]);
 
 /** A placeholder origin to resolve relative paths against. Never contacted. */
 const BASE = "https://cilica.invalid";

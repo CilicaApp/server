@@ -1,0 +1,172 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import type { Config } from "../config.ts";
+import type { AppEnv } from "../http/app.ts";
+import { HttpError } from "../http/errors.ts";
+import type { Services } from "../services.ts";
+import type { WebPages } from "../web/pages.ts";
+import type { WebEditorAccess } from "./access.ts";
+import type { EditorFile } from "./files.ts";
+
+/** Where the web editor lives. `/shared/<id>` is kept for shared links (phase 8). */
+export const WEB_EDITOR_BASE = "/app";
+
+/** Hashed build files are kept forever; the document and unhashed files are checked each time. */
+const IMMUTABLE = "public, max-age=31536000, immutable";
+
+// ---------- Headers ---------- //
+
+/**
+ * The web editor's Content-Security-Policy. Everything comes from this origin: scripts (and
+ * WebAssembly compiled from them, which needs `'wasm-unsafe-eval'`), stylesheets, fonts and
+ * images. The only `<style>` elements allowed are the ones libraries add with this response's
+ * `nonce` (scroll locking, layout animations). It talks to this server and its realtime socket,
+ * plus the blob storage's origin when files live in S3. Nothing can frame it, change its
+ * `<base>`, post forms elsewhere or load plugins.
+ */
+export function webEditorCsp(config: Config, nonce: string): string {
+  const socket = new URL(config.publicUrl.origin);
+  socket.protocol = socket.protocol === "https:" ? "wss:" : "ws:";
+  const connect = ["'self'", socket.origin, ...storageOrigins(config)];
+  return [
+    "default-src 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    `style-src 'self' 'nonce-${nonce}'`,
+    // The editor writes a few style attributes (image sizes, table columns); they can't run code
+    "style-src-attr 'unsafe-inline'",
+    "img-src 'self' blob: data:",
+    "font-src 'self'",
+    `connect-src ${connect.join(" ")}`,
+    "manifest-src 'self'",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "frame-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join("; ");
+}
+
+/** Origins pre-signed blob links point at when files are kept in S3-compatible storage. */
+function storageOrigins(config: Config): string[] {
+  if (config.env.CILICA_STORAGE !== "s3") return [];
+  if (!config.env.S3_ENDPOINT) return ["https://*.amazonaws.com"];
+  const endpoint = new URL(config.env.S3_ENDPOINT);
+  // Virtual-hosted buckets live on a subdomain of the endpoint
+  return [endpoint.origin, `${endpoint.protocol}//*.${endpoint.host}`];
+}
+
+/** Headers every web editor response carries on top of the server's own. */
+function isolationHeaders(): Record<string, string> {
+  return {
+    // A window it opens can't reach back into it, and its memory is isolated from other sites
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-embedder-policy": "require-corp",
+    "cross-origin-resource-policy": "same-origin",
+    "origin-agent-cluster": "?1",
+    "x-content-type-options": "nosniff",
+  };
+}
+
+// ---------- Routes ---------- //
+
+/**
+ * Serves the web editor at `/app` (plan §18, phase 7): the app repo's web build, from a folder or
+ * embedded in the binary (`WebEditorFiles`). Its document is only served to someone signed in
+ * whose plan includes it, while the server offers it; otherwise `/app` shows the account pages'
+ * explanation, and a signed-out visitor goes to sign in first.
+ */
+export class WebEditor {
+  constructor(
+    private readonly services: Services,
+    private readonly pages: WebPages,
+  ) {
+  }
+
+  /** The access rules, shared with the device middleware. */
+  private get access(): WebEditorAccess {
+    return this.services.webEditor;
+  }
+
+  /** `/app`, its build files, and `GET /api/v1/web-editor`. */
+  routes(): Hono<AppEnv> {
+    const app = new Hono<AppEnv>();
+
+    // Why the web editor is or isn't available to the person asking (the account pages show it)
+    app.get("/api/v1/web-editor", async (c) => {
+      const session = await this.services.auth.api.getSession({ headers: c.req.raw.headers });
+      if (!session) throw HttpError.unauthorized();
+      const state = await this.access.forUser(session.user.id);
+      const upgrade = await this.services.settings.get("links.upgrade");
+      return c.json({ state, upgradeUrl: state === "no_plan" && upgrade ? upgrade : null });
+    });
+
+    // Build files: hashed assets, and the few unhashed files at the top
+    app.get(`${WEB_EDITOR_BASE}/assets/:file`, (c) => this.file(`assets/${c.req.param("file")}`));
+    app.get(`${WEB_EDITOR_BASE}/:file{[A-Za-z0-9_-]+\\.(?:svg|png|json)}`, (c) =>
+      this.file(c.req.param("file")),
+    );
+
+    // The document at every client-side path
+    app.get(WEB_EDITOR_BASE, (c) => this.document(c));
+    app.get(`${WEB_EDITOR_BASE}/*`, (c) => this.document(c));
+    return app;
+  }
+
+  /** The editor's document, or why it can't open. */
+  private async document(c: Context<AppEnv>): Promise<Response> {
+    // A server without it says so to everyone, signed in or not
+    const server = await this.access.serverState();
+    if (server !== "ready") return this.unavailable();
+
+    // Signing in comes first, then the plan
+    const session = await this.services.auth.api.getSession({ headers: c.req.raw.headers });
+    if (!session) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `/signin?${new URLSearchParams({ next: WEB_EDITOR_BASE })}`, "cache-control": "no-store" },
+      });
+    }
+    if ((await this.access.forUser(session.user.id)) !== "ready") return this.unavailable();
+
+    const file = await this.access.files.get("index.html");
+    if (!file) return this.unavailable();
+
+    // A fresh style nonce for this response, handed to the page in a meta tag
+    const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64");
+    const html = (await file.body.text()).replace(
+      "<head>",
+      `<head><meta name="cilica-style-nonce" content="${nonce}">`,
+    );
+    return new Response(html, {
+      headers: {
+        ...isolationHeaders(),
+        "content-type": file.type,
+        "content-security-policy": webEditorCsp(this.services.config, nonce),
+        "cache-control": "no-store",
+        "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
+      },
+    });
+  }
+
+  /** The account pages' document, which reads `GET /api/v1/web-editor` and explains. */
+  private async unavailable(): Promise<Response> {
+    const response = await this.pages.document();
+    return new Response(response.body, { status: 200, headers: response.headers });
+  }
+
+  /** One build file with the right type, cached according to its name. */
+  private async file(path: string): Promise<Response> {
+    const file: EditorFile | null = await this.access.files.get(path);
+    if (!file) throw new HttpError(404, "not_found", "There's nothing at this address.");
+    return new Response(file.body, {
+      headers: {
+        ...isolationHeaders(),
+        "content-type": file.type,
+        "cache-control": file.immutable && !this.services.config.isDevelopment ? IMMUTABLE : "no-cache",
+      },
+    });
+  }
+}

@@ -503,6 +503,7 @@ export class Keys {
     const [row] = await this.db.primary
       .select({
         id: device.id,
+        platform: device.platform,
         signPk: device.signPk,
         lastSeenAt: device.lastSeenAt,
       })
