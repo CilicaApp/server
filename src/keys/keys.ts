@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { Auth } from "../auth/auth.ts";
 import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
@@ -111,7 +111,29 @@ export class Keys {
       account: keys ? { signPk: keys.signPk, encPk: keys.encPk } : null,
       hasRecovery: recovery !== undefined,
       devices: await this.devices(userId),
+      removedDevices: await this.removedDevices(userId),
     };
+  }
+
+  /**
+   * Devices that were removed, with their certificates and when. Clients still need these keys to
+   * verify what those devices wrote before they were removed; anything newer is refused by the
+   * server anyway, since a removed device's session is ended.
+   */
+  async removedDevices(userId: string) {
+    return this.db.primary
+      .select({
+        id: device.id,
+        name: device.name,
+        signPk: device.signPk,
+        encPk: device.encPk,
+        certificate: device.certificate,
+        certifiedAtMs: device.certifiedAtMs,
+        revokedAt: device.revokedAt,
+      })
+      .from(device)
+      .where(and(eq(device.userId, userId), isNotNull(device.revokedAt)))
+      .orderBy(desc(device.revokedAt));
   }
 
   /** The account's devices that haven't been removed, newest first. */

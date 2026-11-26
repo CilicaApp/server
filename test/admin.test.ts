@@ -355,9 +355,7 @@ describe("design tokens", () => {
     const tokens = await Bun.file(
       "docs/admin-design-system/tokens.json",
     ).json();
-    const css = (
-      await Bun.file("src/admin/client/styles/tokens.css").text()
-    )
+    const css = (await Bun.file("src/admin/client/styles/tokens.css").text())
       .toLowerCase()
       .replace(/:\s+/g, ":");
     const [light, dark] = css.split("@media (prefers-color-scheme:dark)");

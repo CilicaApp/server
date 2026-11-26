@@ -131,9 +131,24 @@ export class HttpApp {
     });
 
     // Better Auth owns everything under /api/auth
-    app.on(["GET", "POST"], "/api/auth/*", (c) =>
-      services.auth.handler(c.req.raw),
-    );
+    app.on(["GET", "POST"], "/api/auth/*", async (c) => {
+      const response = await services.auth.handler(c.req.raw);
+      // Better Auth says how long to wait in X-Retry-After; clients follow the standard header
+      const wait = response.headers.get("x-retry-after");
+      if (
+        response.status !== 429 ||
+        !wait ||
+        response.headers.has("retry-after")
+      )
+        return response;
+      const headers = new Headers(response.headers);
+      headers.set("retry-after", wait);
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    });
 
     // Versioned client API; the AI gateway first, since it also accepts sign-in as `x-api-key`
     app.route("/api/v1", aiRoutes(services));

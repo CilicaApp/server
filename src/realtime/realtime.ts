@@ -234,14 +234,15 @@ export class Realtime {
             MAX_TOPICS
           )
             throw HttpError.badRequest("Following too many notes at once.");
-          for (const spaceId of spaceIds) {
+          // Check every item first, so a refused frame never leaves a partial subscription
+          for (const spaceId of spaceIds)
             await this.sync.assertReadable(ws.data.userId, checkId(spaceId));
-            await this.join(ws, topic.space(spaceId.toLowerCase()));
-          }
-          for (const docId of docIds) {
+          for (const docId of docIds)
             await this.sync.readableDocSpace(ws.data.userId, checkId(docId));
+          for (const spaceId of spaceIds)
+            await this.join(ws, topic.space(spaceId.toLowerCase()));
+          for (const docId of docIds)
             await this.join(ws, topic.doc(docId.toLowerCase()));
-          }
           return this.send(ws, { case: "ack", value: { ref } });
         }
 

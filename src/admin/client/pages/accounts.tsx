@@ -694,15 +694,13 @@ function accountActions({
 
     /** Sends the address confirmation link again. */
     resendVerification: async (account: AccountRef) =>
-      api
-        .post(`/accounts/${account.id}/resend-verification`)
-        .then(
-          () =>
-            toast({
-              title: `Sent the confirmation link to ${account.email} again.`,
-            }),
-          failed(`Couldn't send the link to ${account.email}`),
-        ),
+      api.post(`/accounts/${account.id}/resend-verification`).then(
+        () =>
+          toast({
+            title: `Sent the confirmation link to ${account.email} again.`,
+          }),
+        failed(`Couldn't send the link to ${account.email}`),
+      ),
 
     /** Downloads everything the server knows about the account, as metadata. */
     exportMetadata: async (account: AccountRef) =>

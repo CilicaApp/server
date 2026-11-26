@@ -110,6 +110,12 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
         : null,
       hasRecovery: status.hasRecovery,
       devices: status.devices.map(deviceJson),
+      removedDevices: status.removedDevices.map((row) => ({
+        ...row,
+        signPk: enc(row.signPk),
+        encPk: enc(row.encPk),
+        certificate: enc(row.certificate),
+      })),
     });
   });
 

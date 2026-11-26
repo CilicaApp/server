@@ -125,7 +125,11 @@ export class Services implements ServiceParts {
 
     // Background work and email
     const queue = new JobQueue(db.sql, logger.child({ component: "jobs" }));
-    const mailer = new Mailer(settings, logger.child({ component: "email" }), config.env.NODE_ENV === "development");
+    const mailer = new Mailer(
+      settings,
+      logger.child({ component: "email" }),
+      config.env.NODE_ENV === "development",
+    );
     const outbox = new EmailOutbox(queue, box);
     const templates = new EmailTemplates(() => settings.get("server.name"));
 

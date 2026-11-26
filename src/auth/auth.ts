@@ -162,6 +162,9 @@ export async function createAuth(deps: AuthDependencies) {
         "/request-password-reset": { window: 60, max: 3 },
         "/magic-link/*": { window: 60, max: 5 },
         "/two-factor/*": { window: 60, max: 10 },
+        // The app polls for its token every few seconds while the person approves in the browser
+        "/device/token": { window: 60, max: 120 },
+        "/device/code": { window: 60, max: 10 },
         "/device/*": { window: 60, max: 30 },
       },
     },

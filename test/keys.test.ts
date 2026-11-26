@@ -212,6 +212,15 @@ describe("adding a device", () => {
       ).status,
     ).toBe(200);
     expect((await api("/me", tokenB)).status).toBe(401);
+
+    // It leaves the device list but stays in the directory, so its earlier writes still verify
+    const after = await body(await api("/keys", tokenA));
+    expect(after.devices.map((row: { id: string }) => row.id)).not.toContain(
+      id,
+    );
+    expect(after.removedDevices.map((row: { id: string }) => row.id)).toContain(
+      id,
+    );
   });
 });
 

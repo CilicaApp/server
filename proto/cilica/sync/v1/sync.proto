@@ -10,7 +10,9 @@
 //   GET  /spaces/{space}/changes?since={change}&limit={n}  -> Changes
 //   GET  /docs/{doc}?after={seq}    -> DocLog
 //   POST /docs/{doc}/snapshot       Snapshot -> SnapshotAck
+//   DELETE /docs/{doc}              deletes a note body for good (204)
 //   POST /blobs                     BlobUpload -> BlobTicket
+//   POST /blobs/{blob}/complete     confirms an upload (204)
 //   GET  /blobs/{blob}              -> BlobTicket (download)
 // Realtime: a WebSocket at /api/v1/realtime carrying ClientFrame and ServerFrame binary messages.
 //

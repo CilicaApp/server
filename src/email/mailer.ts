@@ -47,7 +47,9 @@ export class Mailer {
       case "log":
         // In development only, print the email so links can be followed without a mail server
         if (this.printInDevelopment) {
-          console.log(`\n--- Email to ${email.to}: ${email.subject} ---\n${email.text}\n---\n`);
+          console.log(
+            `\n--- Email to ${email.to}: ${email.subject} ---\n${email.text}\n---\n`,
+          );
           return;
         }
         this.logger.warn(

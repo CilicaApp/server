@@ -67,15 +67,13 @@ export class Organizations {
           "An organisation with that slug already exists.",
           "slug_taken",
         );
-      await tx
-        .insert(member)
-        .values({
-          id: Bun.randomUUIDv7(),
-          organizationId: id,
-          userId: input.ownerId,
-          role: "owner",
-          createdAt: new Date(),
-        });
+      await tx.insert(member).values({
+        id: Bun.randomUUIDv7(),
+        organizationId: id,
+        userId: input.ownerId,
+        role: "owner",
+        createdAt: new Date(),
+      });
       await this.audit.record(
         actor,
         {
@@ -148,15 +146,13 @@ export class Organizations {
           "That person is already a member.",
           "already_member",
         );
-      await tx
-        .insert(member)
-        .values({
-          id: Bun.randomUUIDv7(),
-          organizationId: id,
-          userId: input.userId,
-          role: input.role,
-          createdAt: new Date(),
-        });
+      await tx.insert(member).values({
+        id: Bun.randomUUIDv7(),
+        organizationId: id,
+        userId: input.userId,
+        role: input.role,
+        createdAt: new Date(),
+      });
       await this.audit.record(
         actor,
         {
