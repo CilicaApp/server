@@ -46,3 +46,17 @@ The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx
 ## Single binary
 
 `bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in. It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.
+
+## Remote tasks
+
+People can have their scheduled tasks run here while their computers are off (plan §12). The server can't read a task: the person's device hands over a task key sealed to the server's **task runner**, and only the runner opens it, one run at a time.
+
+**How a run works.** Nodes with the `tasks` role (included in `all`) start due runs every minute, with up to five minutes of jitter, and run each one as a separate `cilica-task-runner` process. The server writes the job to the process's standard input: the runner's identity (opened from its master-key seal for this job only), the sealed task key, the account's key directory and a job token for this run. The process gets an empty environment, its standard error is dropped, and it prints one JSON line with the outcome. With the job token it reads the person's personal space through `/api/v1/runner/*` and uses the AI gateway as them, so AI use is metered to their account. It reads the task's scope into an in-memory database, runs Cilica's agent propose-only, and prints the result sealed for the person and signed by the runner; then it exits and everything it read is gone. The result waits (at most 30 days) until one of the person's devices collects it. A run that can't reach the API is retried twice; refusals (the task was turned off or changed, or its key is for another runner key) destroy the task's key.
+
+**Getting the runner.** `cilica-task-runner` is built from the Cilica app's repository (`crates/runner`), so the runner uses the same encryption, notes and agent code as the app.
+
+- **Development:** in the app checkout, `cargo build -p cilica-runner`, then set `CILICA_TASK_RUNNER=/path/to/Cilica/target/debug/cilica-task-runner`.
+- **Single binary:** build it with `cargo build --release -p cilica-runner` and put `cilica-task-runner` next to `cilica-server`; it is found there without any setting.
+- **Docker:** `docker build --build-context cilica-app=../Cilica .` (or uncomment `additional_contexts` in `compose.yaml`) builds it into the image beside the server.
+
+Without a runner, or without an AI provider, the server doesn't offer remote tasks. `CILICA_RUNNER_API_URL` is where runner processes reach the API (default: this node on loopback); set it when the `tasks` role runs on nodes without the `api` role. The runner makes its key on first start; **Jobs › Remote tasks** in the dashboard (and `/api/manage/v1/remote-tasks`) shows tasks, runs, failures and each runner node's health, switches remote tasks on or off (`CILICA_REMOTE_TASKS`), sets how many run at once per node (`CILICA_REMOTE_TASKS_CONCURRENCY`) and how long a run may take, and can give the runner a new key, after which every task waits for its owner to allow it.

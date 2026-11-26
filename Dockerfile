@@ -1,4 +1,18 @@
 # Builds the single cilica-server binary, then runs it on a minimal, non-root base image.
+#
+# Remote scheduled tasks need the task runner (`cilica-task-runner`), built from the Cilica app's
+# repository. Pass it as a named build context and it is built and installed beside the server:
+#   docker build --build-context cilica-app=../Cilica .
+# Without it the image has no runner, and the server doesn't offer remote tasks.
+FROM scratch AS cilica-app
+
+FROM rust:1-bookworm AS runner
+COPY --from=cilica-app / /app
+WORKDIR /app
+RUN mkdir -p /out && if [ -f Cargo.toml ]; then \
+      cargo build --release --locked -p cilica-runner && cp target/release/cilica-task-runner /out/; \
+    fi
+
 FROM oven/bun:1.4 AS build
 WORKDIR /src
 COPY package.json bun.lock ./
@@ -9,6 +23,7 @@ RUN bun run build
 FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
 COPY --from=build /src/dist/cilica-server /app/cilica-server
+COPY --from=runner /out/ /app/
 ENV CILICA_STORAGE_DIR=/data/blobs CILICA_PORT=8080
 VOLUME /data
 EXPOSE 8080

@@ -3,7 +3,12 @@
 # POSTGRES_PASSWORD. Put a reverse proxy with TLS in front of port 8080.
 services:
   server:
-    build: .
+    build:
+      context: .
+      # Remote scheduled tasks: build the task runner from a checkout of the Cilica app
+      # (see README › Remote tasks). Leave this out to run without them.
+      # additional_contexts:
+      #   cilica-app: ../Cilica
     restart: unless-stopped
     env_file: .env
     environment:
