@@ -1,7 +1,7 @@
 /**
  * The `cilica-server` command.
  *
- *   cilica-server serve     Run the roles in CILICA_ROLES (default: all of them)
+ *   cilica-server serve     Run the roles in CILICA_ROLES (default: all of them: api, realtime, worker, tasks)
  *   cilica-server migrate   Apply database migrations and exit
  *   cilica-server keygen    Print a new random master key
  *   cilica-server healthcheck  Exit 0 if the local server answers (for container health checks)
@@ -13,6 +13,7 @@ import { HttpApp } from "./http/app.ts";
 import { type SocketData, SocketRouter } from "./http/sockets.ts";
 import { Housekeeping } from "./jobs/housekeeping.ts";
 import { Services } from "./services.ts";
+import { TaskRunnerWorker } from "./tasks/task-runner-worker.ts";
 
 // ---------- Commands ---------- //
 
@@ -95,6 +96,21 @@ async function serve(config: Config): Promise<void> {
     services.purge.registerWorker((userId) =>
       services.webhooks.emit("account.deleted", { accountId: userId }),
     );
+  }
+
+  // Task-runner role: remote scheduled tasks, each run in a `cilica-task-runner` process
+  if (config.has("tasks")) {
+    const runner = new TaskRunnerWorker({
+      ...services,
+      binary: services.runnerBinary,
+      tokens: services.jobTokens,
+      logger: logger.child({ component: "tasks" }),
+      apiUrl: config.runnerApiUrl,
+    });
+    await runner.register();
+    stoppers.push(() => runner.stop());
+  }
+  if (config.has("worker") || config.has("tasks")) {
     services.queue.start();
     stoppers.push(() => services.queue.stop());
   }

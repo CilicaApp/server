@@ -31,8 +31,11 @@ export interface EnqueueOptions {
 
 /** How a queue's jobs are processed on this node. */
 export interface WorkerOptions {
-  /** Jobs from this queue run at most this many at a time on this node. */
-  concurrency?: number;
+  /**
+   * Jobs from this queue run at most this many at a time on this node. A function is read before
+   * each claim, so a setting can change it while the server runs.
+   */
+  concurrency?: number | (() => number | Promise<number>);
   /** How long a claim lasts before another worker may take the job over. Renewed while running. */
   leaseMs?: number;
 }
@@ -40,7 +43,7 @@ export interface WorkerOptions {
 /** Internal per-queue registration. */
 interface Registration {
   handler: JobHandler;
-  concurrency: number;
+  concurrency: number | (() => number | Promise<number>);
   leaseMs: number;
   running: number;
 }
@@ -181,7 +184,11 @@ export class JobQueue {
     queue: string,
     registration: Registration,
   ): Promise<number> {
-    const free = registration.concurrency - registration.running;
+    const limit =
+      typeof registration.concurrency === "function"
+        ? await registration.concurrency()
+        : registration.concurrency;
+    const free = limit - registration.running;
     if (free <= 0) return 0;
 
     // Take at most one due job per fairness key in this round, oldest first, skipping locked rows

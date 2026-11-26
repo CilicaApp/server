@@ -125,6 +125,25 @@ export const SETTINGS = {
     env: "CILICA_LINK_SUPPORT",
     description: "Where people get help.",
   }),
+
+  "remoteTasks.enabled": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_REMOTE_TASKS",
+    description:
+      "Let people's scheduled tasks run on this server while their computers are off. Needs the task runner and an AI provider.",
+  }),
+  "remoteTasks.concurrency": setting({
+    schema: z.number().int().min(1).max(64),
+    default: 2,
+    env: "CILICA_REMOTE_TASKS_CONCURRENCY",
+    description: "How many task runs each task-runner node does at once.",
+  }),
+  "remoteTasks.maxRunMinutes": setting({
+    schema: z.number().int().min(1).max(60),
+    default: 10,
+    description: "How long one task run may take before the server stops it.",
+  }),
 } as const;
 
 export type SettingKey = keyof typeof SETTINGS;

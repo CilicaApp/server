@@ -3,9 +3,9 @@ import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../http/app.ts";
 import { HttpError } from "../http/errors.ts";
-import { requireSession } from "../http/session.ts";
-import { type DeviceEnv, requireDevice } from "../keys/routes.ts";
+import type { DeviceEnv } from "../keys/routes.ts";
 import type { Services } from "../services.ts";
+import { requireDeviceOrJob } from "../tasks/routes.ts";
 
 /** Largest AI request: conversations with images attached can be big. */
 const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
@@ -26,7 +26,8 @@ const apiKeyAsBearer = createMiddleware<AppEnv>(async (c, next) => {
 
 /**
  * The AI gateway's client API (plan §11), for a signed-in registered device
- * (`Authorization: Bearer <session token>` or `x-api-key: <session token>`, and `X-Cilica-Device`).
+ * (`Authorization: Bearer <session token>` or `x-api-key: <session token>`, and `X-Cilica-Device`),
+ * or a running remote task's job token, which acts as the task's owner (plan §12).
  *
  * - `GET /api/v1/ai/models`: every model on offer, with the protocol to reach it through.
  * - `/api/v1/ai/anthropic`: an Anthropic Messages API root (`POST /v1/messages`, `GET /v1/models`).
@@ -39,8 +40,7 @@ export function aiRoutes(services: Services): Hono<AppEnv> {
   const { aiProviders, aiGateway } = services;
   const routes = new Hono<DeviceEnv>();
   routes.use("/ai/*", apiKeyAsBearer);
-  routes.use("/ai/*", requireSession(services.auth));
-  routes.use("/ai/*", requireDevice(services));
+  routes.use("/ai/*", requireDeviceOrJob(services));
   routes.use(
     "/ai/*",
     bodyLimit({

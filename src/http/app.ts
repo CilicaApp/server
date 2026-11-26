@@ -15,6 +15,7 @@ import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
 import type { Services } from "../services.ts";
 import { transcriptionRoutes } from "../transcription/routes.ts";
 import { WebPages } from "../web/pages.ts";
+import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
 /** Per-request values shared by middleware and handlers. */
@@ -150,8 +151,11 @@ export class HttpApp {
       });
     });
 
-    // Versioned client API; the AI gateway first, since it also accepts sign-in as `x-api-key`
+    // Versioned client API; the AI gateway first, since it also accepts sign-in as `x-api-key`,
+    // then the task runner's routes, which sign in with a job token
     app.route("/api/v1", aiRoutes(services));
+    app.route("/api/v1/runner", runnerRoutes(services));
+    app.route("/api/v1", taskRoutes(services));
     app.route("/api/v1", accountRoutes(services));
 
     app.route("/api/v1", keyRoutes(services));

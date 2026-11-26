@@ -49,7 +49,7 @@ async function decode<T extends DescMessage>(
 }
 
 /** Encodes a protobuf response. */
-function respond<T extends DescMessage>(
+export function respond<T extends DescMessage>(
   c: Context,
   schema: T,
   value: MessageShape<T>,
@@ -62,18 +62,64 @@ function respond<T extends DescMessage>(
 }
 
 /** Checks a path or body id is a UUID. */
-function id(value: string | undefined, what = "id"): string {
+export function id(value: string | undefined, what = "id"): string {
   const parsed = uuid.safeParse(value);
   if (!parsed.success) throw HttpError.badRequest(`That ${what} isn't valid.`);
   return parsed.data.toLowerCase();
 }
 
 /** Reads a non-negative integer query parameter. */
-function count(value: string | undefined, fallback: number): number {
+export function count(value: string | undefined, fallback: number): number {
   const parsed = Number(value ?? fallback);
   if (!Number.isSafeInteger(parsed) || parsed < 0)
     throw HttpError.badRequest("A number in the address isn't valid.");
   return parsed;
+}
+
+/** A page of a space's changes as the `Changes` message. */
+export function changesMessage(
+  spaceId: string,
+  result: Awaited<ReturnType<Services["sync"]["changes"]>>,
+) {
+  return create(ChangesSchema, {
+    spaceId,
+    cursor: BigInt(result.cursor),
+    more: result.more,
+    records: result.records.map((row) => ({
+      id: row.id,
+      change: BigInt(row.change),
+      envelope: row.envelope,
+      tombstone: row.tombstone,
+    })),
+    docs: result.docs.map((row) => ({
+      docId: row.docId,
+      seq: BigInt(row.seq),
+      snapshotSeq: BigInt(row.snapshotSeq),
+      change: BigInt(row.change),
+      deleted: row.deleted,
+    })),
+  });
+}
+
+/** A page of a document's log as the `DocLog` message. */
+export function docLogMessage(
+  log: Awaited<ReturnType<Services["sync"]["docLog"]>>,
+) {
+  return create(DocLogSchema, {
+    docId: log.docId,
+    more: log.more,
+    snapshot: log.snapshot
+      ? {
+          docId: log.docId,
+          seq: BigInt(log.snapshot.seq),
+          envelope: log.snapshot.envelope,
+        }
+      : undefined,
+    updates: log.updates.map((update) => ({
+      seq: BigInt(update.seq),
+      envelope: update.envelope,
+    })),
+  });
 }
 
 /**
@@ -166,28 +212,7 @@ export function syncRoutes(services: Services): Hono<AppEnv> {
       count(c.req.query("since"), 0),
       count(c.req.query("limit"), 500),
     );
-    return respond(
-      c,
-      ChangesSchema,
-      create(ChangesSchema, {
-        spaceId,
-        cursor: BigInt(result.cursor),
-        more: result.more,
-        records: result.records.map((row) => ({
-          id: row.id,
-          change: BigInt(row.change),
-          envelope: row.envelope,
-          tombstone: row.tombstone,
-        })),
-        docs: result.docs.map((row) => ({
-          docId: row.docId,
-          seq: BigInt(row.seq),
-          snapshotSeq: BigInt(row.snapshotSeq),
-          change: BigInt(row.change),
-          deleted: row.deleted,
-        })),
-      }),
-    );
+    return respond(c, ChangesSchema, changesMessage(spaceId, result));
   });
 
   // A document's log
@@ -197,25 +222,7 @@ export function syncRoutes(services: Services): Hono<AppEnv> {
       id(c.req.param("doc"), "note"),
       count(c.req.query("after"), 0),
     );
-    return respond(
-      c,
-      DocLogSchema,
-      create(DocLogSchema, {
-        docId: log.docId,
-        more: log.more,
-        snapshot: log.snapshot
-          ? {
-              docId: log.docId,
-              seq: BigInt(log.snapshot.seq),
-              envelope: log.snapshot.envelope,
-            }
-          : undefined,
-        updates: log.updates.map((update) => ({
-          seq: BigInt(update.seq),
-          envelope: update.envelope,
-        })),
-      }),
-    );
+    return respond(c, DocLogSchema, docLogMessage(log));
   });
 
   // Compaction and deletion

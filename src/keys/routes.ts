@@ -4,6 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../http/errors.ts";
 import { requireSession, type SessionEnv } from "../http/session.ts";
 import type { Services } from "../services.ts";
+import type { Keys } from "./keys.ts";
 
 // ---------- Encoding ---------- //
 
@@ -99,25 +100,9 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
   const device = requireDevice(services);
 
   // The account's key state
-  routes.get("/keys", async (c) => {
-    const status = await keys.status(c.get("user").id);
-    return c.json({
-      account: status.account
-        ? {
-            signPk: enc(status.account.signPk),
-            encPk: enc(status.account.encPk),
-          }
-        : null,
-      hasRecovery: status.hasRecovery,
-      devices: status.devices.map(deviceJson),
-      removedDevices: status.removedDevices.map((row) => ({
-        ...row,
-        signPk: enc(row.signPk),
-        encPk: enc(row.encPk),
-        certificate: enc(row.certificate),
-      })),
-    });
-  });
+  routes.get("/keys", async (c) =>
+    c.json(keyDirectoryJson(await keys.status(c.get("user").id))),
+  );
 
   // First device sets up encryption
   routes.post("/keys", async (c) => {
@@ -289,6 +274,29 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
   });
 
   return routes;
+}
+
+/**
+ * The account's key directory as clients read it (`GET /api/v1/keys`), bytes as base64url. The
+ * task runner gets the same document with each job, to check who wrote what it opens.
+ */
+export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
+  return {
+    account: status.account
+      ? {
+          signPk: enc(status.account.signPk),
+          encPk: enc(status.account.encPk),
+        }
+      : null,
+    hasRecovery: status.hasRecovery,
+    devices: status.devices.map(deviceJson),
+    removedDevices: status.removedDevices.map((row) => ({
+      ...row,
+      signPk: enc(row.signPk),
+      encPk: enc(row.encPk),
+      certificate: enc(row.certificate),
+    })),
+  };
 }
 
 /** A device as JSON. */

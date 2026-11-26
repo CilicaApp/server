@@ -30,6 +30,10 @@ import { UpstreamPolicy } from "./providers/upstream.ts";
 import { TranscriptionProviders } from "./transcription/providers.ts";
 import { TranscriptionRelay } from "./transcription/relay.ts";
 import { Metering } from "./usage/metering.ts";
+import { JobTokens } from "./tasks/job-tokens.ts";
+import { RemoteTasks } from "./tasks/remote-tasks.ts";
+import { RunnerBinary } from "./tasks/runner-binary.ts";
+import { RunnerKeys } from "./tasks/runner-keys.ts";
 
 /** Every service, by name. */
 export interface ServiceParts {
@@ -63,6 +67,10 @@ export interface ServiceParts {
   aiGateway: AiGateway;
   transcriptionProviders: TranscriptionProviders;
   transcription: TranscriptionRelay;
+  runnerBinary: RunnerBinary;
+  runnerKeys: RunnerKeys;
+  jobTokens: JobTokens;
+  remoteTasks: RemoteTasks;
 }
 
 /**
@@ -101,6 +109,10 @@ export class Services implements ServiceParts {
   declare readonly aiGateway: AiGateway;
   declare readonly transcriptionProviders: TranscriptionProviders;
   declare readonly transcription: TranscriptionRelay;
+  declare readonly runnerBinary: RunnerBinary;
+  declare readonly runnerKeys: RunnerKeys;
+  declare readonly jobTokens: JobTokens;
+  declare readonly remoteTasks: RemoteTasks;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -225,7 +237,26 @@ export class Services implements ServiceParts {
       transcriptionProviders.feature(),
     );
 
+    // Remote scheduled tasks: the Rust task runner, its keys, and the tasks people hand it
+    const runnerBinary = RunnerBinary.locate(config.env.CILICA_TASK_RUNNER);
+    const runnerKeys = new RunnerKeys(db, box, audit);
+    const jobTokens = await JobTokens.create(config.masterKey);
+    const remoteTasks = new RemoteTasks(
+      db,
+      box,
+      settings,
+      entitlements,
+      runnerKeys,
+      audit,
+      async () => (await aiProviders.feature()) !== null,
+    );
+    capabilities.register("remoteTasks", () => remoteTasks.feature());
+
     return new Services({
+      runnerBinary,
+      runnerKeys,
+      jobTokens,
+      remoteTasks,
       limiter,
       metering,
       aiProviders,

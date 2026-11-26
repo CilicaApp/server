@@ -3,7 +3,7 @@ import { z } from "zod";
 // ---------- Schema ---------- //
 
 /** The process roles one server binary can take on. `all` runs every role in one process. */
-export const ROLES = ["api", "realtime", "worker"] as const;
+export const ROLES = ["api", "realtime", "worker", "tasks"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Comma-separated list parser for environment variables. */
@@ -63,6 +63,11 @@ const EnvSchema = z.object({
   CILICA_MIGRATE_ON_START: z.stringbool().default(true),
   CILICA_TRUSTED_PROXIES: z.stringbool().default(false),
   CILICA_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+
+  /** The `cilica-task-runner` binary. Defaults to one next to the server binary. */
+  CILICA_TASK_RUNNER: z.string().optional(),
+  /** Where task runner processes reach this server's API. Defaults to this node on loopback. */
+  CILICA_RUNNER_API_URL: z.url().optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -158,6 +163,14 @@ export class Config {
     const url = new URL(this.publicUrl.origin);
     url.port = String(this.env.CILICA_ADMIN_PORT);
     return url;
+  }
+
+  /** Where task runner processes on this node reach the API: an internal address, not the public one. */
+  get runnerApiUrl(): string {
+    return (
+      this.env.CILICA_RUNNER_API_URL ??
+      `http://127.0.0.1:${this.env.CILICA_PORT}`
+    ).replace(/\/$/, "");
   }
 
   /** Whether this process runs the given role. */

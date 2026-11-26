@@ -22,6 +22,7 @@ export const EVENTS = [
   "usage.threshold_reached",
   "usage.period_closed",
   "link.reported",
+  "remote_task.run_failed",
 ] as const;
 
 export type EventType = (typeof EVENTS)[number];

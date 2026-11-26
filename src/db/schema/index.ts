@@ -5,3 +5,4 @@ export * from "./manage.ts";
 export * from "./plans.ts";
 export * from "./sync.ts";
 export * from "./system.ts";
+export * from "./tasks.ts";
