@@ -125,3 +125,84 @@ export function envelope(input: {
   out.set(rest, header.byteLength);
   return out;
 }
+
+/** Concatenates byte strings and ASCII labels, as the signed messages are laid out. */
+function join(...parts: Array<Uint8Array | string>): Uint8Array<ArrayBuffer> {
+  const chunks = parts.map((part) =>
+    typeof part === "string" ? new TextEncoder().encode(part) : part,
+  );
+  const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Big-endian integer bytes. */
+function be(value: number, bytes: 4 | 8): Uint8Array {
+  const out = new Uint8Array(bytes);
+  const view = new DataView(out.buffer);
+  if (bytes === 4) view.setUint32(0, value);
+  else view.setBigUint64(0, BigInt(value));
+  return out;
+}
+
+/** A rotation statement (crypto.md §15) moving `accountId` to `next`, signed by both keys. */
+export async function rotationStatement(
+  accountId: string,
+  generation: number,
+  previous: SigningKey,
+  next: SigningKey,
+  encPk: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fields = join(
+    uuidBytes(accountId),
+    be(generation, 4),
+    next.publicKey,
+    encPk,
+  );
+  const message = join("cilica/account-rotation/v1", fields);
+  return join(fields, await previous.sign(message), await next.sign(message));
+}
+
+/** A link certificate (crypto.md §16) signed by the owner's device. */
+export async function linkCertificate(
+  deviceKey: SigningKey,
+  deviceId: string,
+  spaceId: string,
+  linkId: string,
+  role: number,
+  linkSignPk: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fields = join(
+    uuidBytes(spaceId),
+    uuidBytes(linkId),
+    Uint8Array.of(role),
+    linkSignPk,
+    uuidBytes(deviceId),
+  );
+  return join(
+    fields,
+    await deviceKey.sign(join("cilica/link-cert/v1", fields)),
+  );
+}
+
+/** A guest certificate (crypto.md §16) signed by the link's key. */
+export async function guestCertificate(
+  linkKey: SigningKey,
+  spaceId: string,
+  linkId: string,
+  guestId: string,
+  guestSignPk: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fields = join(
+    uuidBytes(spaceId),
+    uuidBytes(linkId),
+    uuidBytes(guestId),
+    guestSignPk,
+    be(Date.now(), 8),
+  );
+  return join(fields, await linkKey.sign(join("cilica/guest-cert/v1", fields)));
+}

@@ -57,6 +57,13 @@
       "when": 1795666500052,
       "tag": "0007_remote_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795679352209,
+      "tag": "0008_sharing",
+      "breakpoints": true
     }
   ]
 }

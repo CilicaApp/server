@@ -10,6 +10,7 @@ import {
   certifiedDevice,
   grant,
   random,
+  type SigningKey,
   signingKey,
 } from "./client-keys.ts";
 
@@ -19,17 +20,24 @@ type TestServer = Awaited<ReturnType<typeof createTestServer>>;
 export interface ReadyAccount {
   userId: string;
   email: string;
+  password: string;
   token: string;
   deviceId: string;
   spaceId: string;
+  /** The account signing key and this device's signing key, for signing what the API checks. */
+  accountKey: SigningKey;
+  deviceKey: SigningKey;
   /** Calls `/api/v1<path>` as this account's device. */
   api(path: string, init?: RequestInit & { json?: unknown }): Promise<Response>;
 }
 
 /** Provisions an account, signs in and sets up encryption from a first device. */
-export async function readyAccount(server: TestServer): Promise<ReadyAccount> {
+export async function readyAccount(
+  server: TestServer,
+  options: { email?: string } = {},
+): Promise<ReadyAccount> {
   const { services, request } = server;
-  const email = uniqueEmail();
+  const email = options.email ?? uniqueEmail();
   const password = "correct horse battery";
   const userId = (
     await services.accounts.provision(
@@ -71,5 +79,15 @@ export async function readyAccount(server: TestServer): Promise<ReadyAccount> {
   });
   if (setup.status !== 201)
     throw new Error(`Key setup failed: ${setup.status}`);
-  return { userId, email, token, deviceId: device.json.id, spaceId, api };
+  return {
+    userId,
+    email,
+    password,
+    token,
+    deviceId: device.json.id,
+    spaceId,
+    accountKey,
+    deviceKey: device.key,
+    api,
+  };
 }

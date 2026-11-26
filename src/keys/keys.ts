@@ -1,4 +1,16 @@
-import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { Auth } from "../auth/auth.ts";
 import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
@@ -8,16 +20,20 @@ import {
   ROLE,
   spaceGrantMessage,
   verifyEd25519,
+  verifyRotation,
 } from "../crypto/signatures.ts";
 import type { Database } from "../db/database.ts";
 import {
   accountKey,
+  accountKeyHandoff,
+  accountRotation,
   device,
   deviceApproval,
   recoveryWrap,
   space,
   spaceEpochChain,
   spaceGrant,
+  spaceMember,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 
@@ -51,8 +67,31 @@ export interface InitializeInput {
   signPk: Uint8Array;
   encPk: Uint8Array;
   recoveryWrap: Uint8Array;
+  /** 1 for the account keys under the recovery secret (§3), 2 for the sealed bundle (§3 v2). */
+  recoveryVersion?: number;
   device: CertifiedDeviceInput;
   personalSpace: { id: string; grant: Omit<GrantInput, "userId" | "role"> };
+}
+
+/** What a device publishes when it moves the account to new keys (crypto.md §15). */
+export interface AccountRotationInput {
+  statement: Uint8Array;
+  /** New certificates, under the new signing key, for every current device. */
+  devices: Array<{
+    id: string;
+    certificate: Uint8Array;
+    certifiedAtMs: number;
+  }>;
+  /** The new bundle sealed to each current device but the acting one. */
+  handoffs: Array<{ deviceId: string; sealed: Uint8Array }>;
+  /** The bundle sealed to the recovery key (§3 v2), or `null` when this device can't make one. */
+  recoveryWrap: Uint8Array | null;
+  /** The personal space's next epoch, granted to the new account key. */
+  personalSpace: {
+    epoch: number;
+    grant: { wrapped: Uint8Array; signature: Uint8Array };
+    wrappedPrevious: Uint8Array;
+  };
 }
 
 /** How long a device approval request stays open. */
@@ -104,15 +143,33 @@ export class Keys {
       .from(accountKey)
       .where(eq(accountKey.userId, userId));
     const [recovery] = await this.db.primary
-      .select({ userId: recoveryWrap.userId })
+      .select({ userId: recoveryWrap.userId, version: recoveryWrap.version })
       .from(recoveryWrap)
       .where(eq(recoveryWrap.userId, userId));
     return {
-      account: keys ? { signPk: keys.signPk, encPk: keys.encPk } : null,
+      account: keys
+        ? {
+            signPk: keys.signPk,
+            encPk: keys.encPk,
+            generation: keys.generation,
+            rotations: await this.rotations(userId),
+          }
+        : null,
       hasRecovery: recovery !== undefined,
+      recoveryVersion: recovery?.version ?? null,
       devices: await this.devices(userId),
       removedDevices: await this.removedDevices(userId),
     };
+  }
+
+  /** The account's rotation statements, oldest first (crypto.md §15). */
+  async rotations(userId: string): Promise<Uint8Array[]> {
+    const rows = await this.db.primary
+      .select({ statement: accountRotation.statement })
+      .from(accountRotation)
+      .where(eq(accountRotation.userId, userId))
+      .orderBy(asc(accountRotation.generation));
+    return rows.map((row) => row.statement);
   }
 
   /**
@@ -129,6 +186,7 @@ export class Keys {
         encPk: device.encPk,
         certificate: device.certificate,
         certifiedAtMs: device.certifiedAtMs,
+        generation: device.generation,
         revokedAt: device.revokedAt,
       })
       .from(device)
@@ -147,6 +205,7 @@ export class Keys {
         encPk: device.encPk,
         certificate: device.certificate,
         certifiedAtMs: device.certifiedAtMs,
+        generation: device.generation,
         createdAt: device.createdAt,
         lastSeenAt: device.lastSeenAt,
       })
@@ -192,9 +251,11 @@ export class Keys {
         );
 
       // Recovery wrap, first device, personal space with its owner grant
-      await tx
-        .insert(recoveryWrap)
-        .values({ userId, wrapped: input.recoveryWrap });
+      await tx.insert(recoveryWrap).values({
+        userId,
+        wrapped: input.recoveryWrap,
+        version: recoveryVersion(input.recoveryVersion),
+      });
       await tx
         .insert(device)
         .values({ ...deviceRow(userId, input.device), sessionId });
@@ -343,6 +404,7 @@ export class Keys {
         .where(eq(deviceApproval.id, approvalId));
       await tx.insert(device).values({
         ...deviceRow(userId, candidate),
+        generation: keys.generation,
         sessionId: request.sessionId,
       });
       await this.audit.record(
@@ -449,9 +511,11 @@ export class Keys {
     await this.assertCertificate(userId, keys.signPk, input);
 
     await this.db.primary.transaction(async (tx) => {
-      await tx
-        .insert(device)
-        .values({ ...deviceRow(userId, input), sessionId });
+      await tx.insert(device).values({
+        ...deviceRow(userId, input),
+        generation: keys.generation,
+        sessionId,
+      });
       await this.audit.record(
         { type: "user", id: userId },
         {
@@ -470,15 +534,17 @@ export class Keys {
     userId: string,
     deviceId: string,
     wrapped: Uint8Array,
+    version?: number,
   ): Promise<void> {
     assertWrapped(wrapped);
+    const v = recoveryVersion(version);
     await this.db.primary.transaction(async (tx) => {
       await tx
         .insert(recoveryWrap)
-        .values({ userId, wrapped })
+        .values({ userId, wrapped, version: v })
         .onConflictDoUpdate({
           target: recoveryWrap.userId,
-          set: { wrapped, updatedAt: new Date() },
+          set: { wrapped, version: v, updatedAt: new Date() },
         });
       await this.audit.record(
         { type: "user", id: userId },
@@ -678,7 +744,16 @@ export class Keys {
       })
       .from(spaceGrant)
       .innerJoin(space, eq(space.id, spaceGrant.spaceId))
-      .where(eq(spaceGrant.userId, userId))
+      .leftJoin(
+        spaceMember,
+        and(eq(spaceMember.spaceId, space.id), eq(spaceMember.userId, userId)),
+      )
+      .where(
+        and(
+          eq(spaceGrant.userId, userId),
+          or(eq(space.kind, "personal"), isNotNull(spaceMember.userId)),
+        ),
+      )
       .orderBy(desc(spaceGrant.epoch));
 
     // Keep only the newest grant per space
@@ -713,11 +788,17 @@ export class Keys {
   ): Promise<void> {
     await this.assertMember(userId, spaceId, ROLE.editor);
     assertWrapped(input.wrappedPrevious);
-    const [actor] = await this.db.primary
-      .select({ signPk: device.signPk })
-      .from(device)
-      .where(eq(device.id, deviceId));
-    if (!actor) throw HttpError.forbidden();
+    const [target] = await this.db.primary
+      .select({ kind: space.kind })
+      .from(space)
+      .where(eq(space.id, spaceId));
+    if (target?.kind !== "personal")
+      throw HttpError.badRequest(
+        "Change a shared note's key through its sharing settings.",
+      );
+    const actor = await this.currentDevice(userId, deviceId);
+    if (input.grants.some((grant) => grant.userId !== userId))
+      throw HttpError.badRequest("A personal space only has its owner.");
     for (const grant of input.grants)
       await this.assertGrant(spaceId, input.epoch, grant, {
         id: deviceId,
@@ -767,6 +848,262 @@ export class Keys {
     });
   }
 
+  // ---------- Rotating the account keys ---------- //
+
+  /**
+   * Moves the account to new keys after a device was removed (crypto.md §15), all or nothing:
+   * the statement signed by the old and new keys, new certificates for every current device, the
+   * new keys sealed to each of the others, the recovery wrap (or none, when the acting device
+   * can't make one, so a stale one can't unlock old keys), and the personal space's next epoch
+   * granted to the new key. Every shared space the account belongs to is marked for a new key,
+   * since its current key was sealed to keys a removed device holds.
+   */
+  async rotateAccount(
+    userId: string,
+    deviceId: string,
+    input: AccountRotationInput,
+  ): Promise<{ generation: number }> {
+    // The statement must follow on from the published keys
+    const [keys] = await this.db.primary
+      .select()
+      .from(accountKey)
+      .where(eq(accountKey.userId, userId));
+    if (!keys)
+      throw HttpError.conflict(
+        "Encryption isn't set up for this account yet.",
+        "keys_missing",
+      );
+    const statement = await verifyRotation(input.statement, keys.signPk);
+    if (
+      !statement ||
+      statement.accountId !== userId.toLowerCase() ||
+      statement.generation !== keys.generation + 1
+    )
+      throw HttpError.badRequest(
+        "The account's new keys aren't signed by its current keys.",
+        "bad_rotation",
+      );
+    assertKey(statement.encPk, "account encryption key");
+
+    // Every current device gets a certificate under the new key, and every other one its keys
+    const actor = await this.currentDevice(userId, deviceId);
+    const current = await this.devices(userId);
+    const certificates = new Map(input.devices.map((row) => [row.id, row]));
+    const handoffs = new Map(input.handoffs.map((row) => [row.deviceId, row]));
+    if (
+      certificates.size !== current.length ||
+      handoffs.size !== current.length - 1 ||
+      handoffs.has(deviceId)
+    )
+      throw HttpError.badRequest(
+        "Every device on the account needs the new keys.",
+        "bad_rotation",
+      );
+    for (const row of current) {
+      const certificate = certificates.get(row.id);
+      if (!certificate)
+        throw HttpError.badRequest(
+          "Every device on the account needs the new keys.",
+          "bad_rotation",
+        );
+      await this.assertCertificate(userId, statement.signPk, {
+        ...row,
+        certificate: certificate.certificate,
+        certifiedAtMs: certificate.certifiedAtMs,
+      });
+      if (row.id !== deviceId) {
+        const handoff = handoffs.get(row.id);
+        if (!handoff)
+          throw HttpError.badRequest(
+            "Every device on the account needs the new keys.",
+            "bad_rotation",
+          );
+        assertWrapped(handoff.sealed);
+      }
+    }
+    if (input.recoveryWrap) assertWrapped(input.recoveryWrap);
+
+    // The personal space's next epoch, for the new key
+    const [personal] = await this.db.primary
+      .select()
+      .from(space)
+      .where(and(eq(space.ownerId, userId), eq(space.kind, "personal")));
+    if (!personal || input.personalSpace.epoch !== personal.epoch + 1)
+      throw HttpError.conflict(
+        "This account's key changed at the same time. Sync and try again.",
+        "epoch_conflict",
+      );
+    assertWrapped(input.personalSpace.wrappedPrevious);
+    await this.assertGrant(
+      personal.id,
+      input.personalSpace.epoch,
+      { ...input.personalSpace.grant, userId, role: ROLE.owner },
+      actor,
+    );
+
+    await this.db.primary.transaction(async (tx) => {
+      // Move the keys forward by exactly one generation
+      const [moved] = await tx
+        .update(accountKey)
+        .set({
+          signPk: statement.signPk,
+          encPk: statement.encPk,
+          generation: statement.generation,
+        })
+        .where(
+          and(
+            eq(accountKey.userId, userId),
+            eq(accountKey.generation, keys.generation),
+          ),
+        )
+        .returning({ userId: accountKey.userId });
+      if (!moved)
+        throw HttpError.conflict(
+          "Another device changed the account's keys at the same time. Sync and try again.",
+          "rotation_conflict",
+        );
+      await tx.insert(accountRotation).values({
+        userId,
+        generation: statement.generation,
+        statement: input.statement,
+      });
+
+      // New certificates, and the keys for every other device to collect
+      for (const row of current) {
+        const certificate = certificates.get(row.id)!;
+        await tx
+          .update(device)
+          .set({
+            certificate: certificate.certificate,
+            certifiedAtMs: certificate.certifiedAtMs,
+            generation: statement.generation,
+          })
+          .where(eq(device.id, row.id));
+      }
+      await tx.delete(accountKeyHandoff).where(
+        inArray(
+          accountKeyHandoff.deviceId,
+          current.map((row) => row.id),
+        ),
+      );
+      if (handoffs.size > 0)
+        await tx.insert(accountKeyHandoff).values(
+          [...handoffs.values()].map((row) => ({
+            deviceId: row.deviceId,
+            generation: statement.generation,
+            sealed: row.sealed,
+          })),
+        );
+
+      // Recovery follows the new keys, or stops pointing at the old ones
+      if (input.recoveryWrap)
+        await tx
+          .insert(recoveryWrap)
+          .values({ userId, wrapped: input.recoveryWrap, version: 2 })
+          .onConflictDoUpdate({
+            target: recoveryWrap.userId,
+            set: {
+              wrapped: input.recoveryWrap,
+              version: 2,
+              updatedAt: new Date(),
+            },
+          });
+      else await tx.delete(recoveryWrap).where(eq(recoveryWrap.userId, userId));
+
+      // The personal space moves on under the new key
+      const [stepped] = await tx
+        .update(space)
+        .set({ epoch: input.personalSpace.epoch })
+        .where(and(eq(space.id, personal.id), eq(space.epoch, personal.epoch)))
+        .returning({ id: space.id });
+      if (!stepped)
+        throw HttpError.conflict(
+          "This account's key changed at the same time. Sync and try again.",
+          "epoch_conflict",
+        );
+      await tx.insert(spaceGrant).values({
+        spaceId: personal.id,
+        userId,
+        epoch: input.personalSpace.epoch,
+        role: ROLE.owner,
+        wrapped: input.personalSpace.grant.wrapped,
+        grantedBy: deviceId,
+        signature: input.personalSpace.grant.signature,
+      });
+      await tx.insert(spaceEpochChain).values({
+        spaceId: personal.id,
+        epoch: input.personalSpace.epoch,
+        wrappedPrevious: input.personalSpace.wrappedPrevious,
+      });
+
+      // Shared spaces this account is in need a key its removed devices never saw
+      await tx
+        .update(space)
+        .set({ rotationNeeded: true })
+        .where(
+          inArray(
+            space.id,
+            tx
+              .select({ id: spaceMember.spaceId })
+              .from(spaceMember)
+              .where(eq(spaceMember.userId, userId)),
+          ),
+        );
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: "keys.rotate",
+          targetType: "user",
+          targetId: userId,
+          after: {
+            generation: statement.generation,
+            devices: current.length,
+            recovery: input.recoveryWrap !== null,
+          },
+        },
+        tx,
+      );
+    });
+    return { generation: statement.generation };
+  }
+
+  /** The newest keys sealed to this device after a rotation, if it hasn't collected them. */
+  async handoff(userId: string, deviceId: string) {
+    const [row] = await this.db.primary
+      .select({
+        generation: accountKeyHandoff.generation,
+        sealed: accountKeyHandoff.sealed,
+      })
+      .from(accountKeyHandoff)
+      .innerJoin(device, eq(device.id, accountKeyHandoff.deviceId))
+      .where(
+        and(
+          eq(accountKeyHandoff.deviceId, deviceId),
+          eq(device.userId, userId),
+        ),
+      )
+      .orderBy(desc(accountKeyHandoff.generation))
+      .limit(1);
+    return row ?? null;
+  }
+
+  /** The device stored the keys of `generation`: drop what was sealed to it up to there. */
+  async collectedHandoff(
+    userId: string,
+    deviceId: string,
+    generation: number,
+  ): Promise<void> {
+    await this.currentDevice(userId, deviceId);
+    await this.db.primary
+      .delete(accountKeyHandoff)
+      .where(
+        and(
+          eq(accountKeyHandoff.deviceId, deviceId),
+          sql`${accountKeyHandoff.generation} <= ${generation}`,
+        ),
+      );
+  }
+
   // ---------- Checks ---------- //
 
   /** Throws unless the certificate verifies under the account signing key for exactly this device. */
@@ -794,7 +1131,7 @@ export class Keys {
   }
 
   /** Throws unless the grant is well formed and signed by the granting device, which it names. */
-  private async assertGrant(
+  async assertGrant(
     spaceId: string,
     epoch: number,
     grant: GrantInput,
@@ -821,14 +1158,21 @@ export class Keys {
     }
   }
 
-  /** Throws unless the person holds at least `role` in the space at its current epoch. */
+  /**
+   * Throws unless the person holds at least `role` in the space at its current epoch: by their
+   * grant in a personal space, by their membership (and a grant) in a shared one.
+   */
   private async assertMember(
     userId: string,
     spaceId: string,
     role: number,
   ): Promise<void> {
     const [row] = await this.db.primary
-      .select({ role: spaceGrant.role })
+      .select({
+        kind: space.kind,
+        grantRole: spaceGrant.role,
+        memberRole: spaceMember.role,
+      })
       .from(spaceGrant)
       .innerJoin(
         space,
@@ -837,10 +1181,32 @@ export class Keys {
           eq(space.epoch, spaceGrant.epoch),
         ),
       )
+      .leftJoin(
+        spaceMember,
+        and(eq(spaceMember.spaceId, space.id), eq(spaceMember.userId, userId)),
+      )
       .where(
         and(eq(spaceGrant.spaceId, spaceId), eq(spaceGrant.userId, userId)),
       );
-    if (!row || row.role < role) throw HttpError.notFound();
+    const held = row?.kind === "personal" ? row.grantRole : row?.memberRole;
+    if (held === undefined || held === null || held < role)
+      throw HttpError.notFound();
+  }
+
+  /** A current (not removed) device of the account, or 403. */
+  async currentDevice(userId: string, deviceId: string) {
+    const [row] = await this.db.primary
+      .select({ id: device.id, signPk: device.signPk })
+      .from(device)
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          isNull(device.revokedAt),
+        ),
+      );
+    if (!row) throw HttpError.forbidden();
+    return row;
   }
 
   /** Throws 409 when a device with this id is already registered. */
@@ -897,6 +1263,13 @@ function deviceRow(userId: string, input: CertifiedDeviceInput) {
   };
 }
 
+/** The recovery wrap's version, 1 unless the client says 2. */
+function recoveryVersion(version: number | undefined): number {
+  if (version === undefined || version === 1) return 1;
+  if (version === 2) return 2;
+  throw HttpError.badRequest("Unknown recovery wrap version.");
+}
+
 /** Public keys are exactly 32 bytes. */
 function assertKey(key: Uint8Array, what: string): void {
   if (key.byteLength !== 32)
@@ -904,7 +1277,7 @@ function assertKey(key: Uint8Array, what: string): void {
 }
 
 /** Sealed values have a sane size. */
-function assertWrapped(value: Uint8Array): void {
+export function assertWrapped(value: Uint8Array): void {
   if (value.byteLength < 16 || value.byteLength > MAX_WRAPPED_BYTES)
     throw HttpError.badRequest("A sealed key has the wrong size.");
 }
