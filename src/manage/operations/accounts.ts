@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ADMIN_ROLES } from "../../auth/auth.ts";
+import { periodOf } from "../../usage/metering.ts";
 import { operation } from "../operation.ts";
 
 const idParams = z.object({ id: z.string().min(1) });
@@ -123,6 +124,91 @@ export const accountOperations = [
   }),
 
   operation({
+    id: "accounts.devices",
+    method: "GET",
+    path: "/accounts/:id/devices",
+    summary:
+      "An account's devices: names, platforms and when they were last seen. Never their keys.",
+    scope: "accounts:read",
+    params: idParams,
+    handler: async ({ services, input }) => ({
+      devices: await services.accounts.devices(input.params.id),
+    }),
+  }),
+
+  operation({
+    id: "accounts.sessions",
+    method: "GET",
+    path: "/accounts/:id/sessions",
+    summary:
+      "An account's sessions: when they started, their address and browser or app. Never their tokens.",
+    scope: "accounts:read",
+    params: idParams,
+    handler: async ({ services, input }) => ({
+      sessions: await services.accounts.sessions(input.params.id),
+    }),
+  }),
+
+  operation({
+    id: "accounts.resetTwoFactor",
+    method: "POST",
+    path: "/accounts/:id/reset-two-factor",
+    summary:
+      "Turn off two-factor sign-in for someone who lost their authenticator. Their passkeys and password stay.",
+    scope: "accounts:write",
+    destructive: true,
+    params: idParams,
+    handler: async ({ services, input, actor }) => {
+      await services.accounts.resetTwoFactor(input.params.id, actor);
+    },
+  }),
+
+  operation({
+    id: "accounts.resendVerification",
+    method: "POST",
+    path: "/accounts/:id/resend-verification",
+    summary: "Email the address confirmation link again.",
+    scope: "accounts:write",
+    params: idParams,
+    handler: async ({ services, input, actor }) => {
+      await services.accounts.resendVerification(input.params.id, actor);
+    },
+  }),
+
+  operation({
+    id: "accounts.export",
+    method: "GET",
+    path: "/accounts/:id/export",
+    summary:
+      "Everything the server knows about an account, as metadata: profile, devices, sessions, organisations, plans, usage and its audit history. Content isn't included; the server can't read it.",
+    scope: "accounts:read",
+    params: idParams,
+    handler: async ({ services, input, actor }) => {
+      const id = input.params.id;
+      const exported = {
+        exportedAt: new Date().toISOString(),
+        account: await services.accounts.detail(id),
+        devices: await services.accounts.devices(id),
+        sessions: await services.accounts.sessions(id),
+        entitlements: await services.planAdmin.entitlementsFor("user", id),
+        storageBytes: await services.sync.storageUsed(id),
+        usage: await services.metering.summary(id, periodOf()),
+        audit: await services.audit.list({
+          targetType: "user",
+          targetId: id,
+          limit: 200,
+        }),
+      };
+      await services.audit.record(actor, {
+        action: "account.export",
+        targetType: "user",
+        targetId: id,
+      });
+      return exported;
+    },
+  }),
+
+  operation({
     id: "accounts.delete",
     method: "DELETE",
     path: "/accounts/:id",
@@ -143,10 +229,20 @@ export const accountOperations = [
     method: "GET",
     path: "/accounts/:id/usage",
     summary:
-      "What an account has used: storage now, and metered features this period.",
+      "What an account has used: storage now, and AI credits and transcription seconds in a calendar month (UTC), this one by default.",
     scope: "usage:read",
     params: idParams,
+    query: z.object({
+      period: z
+        .string()
+        .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "use YYYY-MM")
+        .optional(),
+    }),
     handler: async ({ services, input }) => ({
+      ...(await services.metering.summary(
+        input.params.id,
+        periodOf(input.query.period),
+      )),
       storageBytes: await services.sync.storageUsed(input.params.id),
     }),
   }),

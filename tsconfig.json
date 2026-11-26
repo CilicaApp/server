@@ -27,6 +27,6 @@
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
   },
-  // The account pages' browser code is checked on its own, with DOM types (src/web/client/tsconfig.json)
-  "exclude": ["node_modules", "src/web/client"]
+  // Browser code (the account pages and the dashboard) is checked on its own, with DOM types
+  "exclude": ["node_modules", "src/web/client", "src/admin/client"]
 }

@@ -1,0 +1,385 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { Access, PAGES, roleFor } from "../src/admin/access.ts";
+import { SYSTEM } from "../src/audit/audit-log.ts";
+import { uuidv7Floor } from "../src/manage/insights.ts";
+import { PAGE_CSP } from "../src/web/bundle.ts";
+import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
+
+const server = await createTestServer();
+const { services, app, request } = server;
+afterAll(async () => {
+  app.pages.stop();
+  app.adminPages?.stop();
+  await services.close();
+});
+
+/** Provisions an account with a role, signs it in and returns its session cookie. */
+async function signIn(
+  role: "owner" | "admin" | "support" | "billing" | "user",
+  options: { strong?: boolean } = {},
+) {
+  const email = uniqueEmail(role);
+  const { id } = await services.accounts.provision(
+    { email, name: role, password: "correct horse battery", role },
+    SYSTEM,
+  );
+  const response = await request("/api/auth/sign-in/email", {
+    method: "POST",
+    json: { email, password: "correct horse battery" },
+  });
+  if (options.strong !== false)
+    await services.db.primary.execute(
+      `UPDATE "user" SET two_factor_enabled = true WHERE id = '${id}'`,
+    );
+  const cookie = response.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0])
+    .join("; ");
+  return { id, email, cookie };
+}
+
+describe("dashboard pages", () => {
+  test("every dashboard path gets the document with a strict CSP, no caching and no framing", async () => {
+    for (const path of [
+      "/admin",
+      "/admin/accounts",
+      "/admin/accounts/some-id",
+      "/admin/setup",
+    ]) {
+      const response = await request(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toStartWith("text/html");
+      expect(response.headers.get("content-security-policy")).toBe(PAGE_CSP);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    }
+  });
+
+  test("the document has no inline code, and its assets load from under /admin", async () => {
+    const html = await (await request("/admin")).text();
+    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/);
+    expect(html).not.toMatch(/<style[\s>]/);
+    expect(html).not.toMatch(/\sstyle=/);
+
+    const assets = [...html.matchAll(/(?:src|href)="(\/[^"]+)"/g)].map(
+      (m) => m[1]!,
+    );
+    expect(assets.length).toBeGreaterThan(1);
+    for (const asset of assets) {
+      expect(asset).toStartWith("/admin/");
+      const response = await request(asset);
+      expect(response.status).toBe(200);
+    }
+  });
+
+  test("no asset points at another origin", async () => {
+    const html = await (await request("/admin")).text();
+    expect(html).not.toMatch(/(?:src|href)="(?:https?:)?\/\//);
+  });
+});
+
+describe("where the dashboard is served", () => {
+  test("CILICA_ADMIN_ENABLED=false turns off the dashboard and its API", async () => {
+    const off = await createTestServer({ CILICA_ADMIN_ENABLED: "false" });
+    try {
+      expect((await off.request("/admin")).status).toBe(404);
+      expect((await off.request("/api/admin/me")).status).toBe(404);
+      // The management API stays
+      expect((await off.request("/api/manage/v1/openapi.json")).status).toBe(
+        200,
+      );
+    } finally {
+      off.app.pages.stop();
+      await off.services.close();
+    }
+  });
+
+  test("CILICA_ADMIN_PORT moves the dashboard off the public port", async () => {
+    const separate = await createTestServer({ CILICA_ADMIN_PORT: "9091" });
+    const on = (port: number, path: string) =>
+      separate.app.hono.fetch(new Request(`${TEST_ORIGIN}${path}`), {
+        port,
+        requestIP: () => null,
+      } as never);
+    try {
+      // The public port no longer answers for the dashboard
+      expect((await on(8080, "/admin")).status).toBe(404);
+      expect((await on(8080, "/api/admin/me")).status).toBe(404);
+      expect((await on(8080, "/healthz")).status).toBe(200);
+
+      // The admin port serves the dashboard and signing in, and nothing else
+      expect((await on(9091, "/admin")).status).toBe(200);
+      expect((await on(9091, "/api/admin/me")).status).toBe(401);
+      expect((await on(9091, "/api/setup")).status).toBe(200);
+      expect((await on(9091, "/api/v1/me")).status).toBe(404);
+      expect((await on(9091, "/welcome")).status).toBe(404);
+    } finally {
+      separate.app.pages.stop();
+      separate.app.adminPages?.stop();
+      await separate.services.close();
+    }
+  });
+
+  test("the admin port's origin is trusted for sign-in, and must differ from the main port", async () => {
+    const separate = await createTestServer({ CILICA_ADMIN_PORT: "9092" });
+    try {
+      expect(separate.services.config.adminOrigin?.origin).toBe(
+        "http://localhost:9092",
+      );
+    } finally {
+      separate.app.pages.stop();
+      separate.app.adminPages?.stop();
+      await separate.services.close();
+    }
+    await expect(
+      createTestServer({ CILICA_ADMIN_PORT: "8080", CILICA_PORT: "8080" }),
+    ).rejects.toThrow("CILICA_ADMIN_PORT");
+  });
+});
+
+describe("the signed-in admin", () => {
+  test("me answers before strong sign-in is set up, and says what's missing", async () => {
+    const owner = await signIn("owner", { strong: false });
+    const me = await request("/api/admin/me", {
+      headers: { cookie: owner.cookie },
+    });
+    expect(me.status).toBe(200);
+    const data = await body(me);
+    expect(data.role).toBe("owner");
+    expect(data.signIn).toEqual({
+      passkeys: 0,
+      twoFactor: false,
+      password: true,
+    });
+    expect(data.scopes).toContain("admins:manage");
+    expect(
+      new Date(data.expiresAt).getTime() - new Date(data.signedInAt).getTime(),
+    ).toBe(12 * 60 * 60 * 1000);
+    // Everything else still needs strong sign-in
+    const overview = await request("/api/admin/overview", {
+      headers: { cookie: owner.cookie },
+    });
+    expect((await body(overview)).error.code).toBe("strong_sign_in_required");
+  });
+
+  test("an expired dashboard sign-in says so", async () => {
+    const owner = await signIn("owner");
+    await services.db.primary.execute(
+      `UPDATE session SET created_at = created_at - interval '13 hours' WHERE user_id = '${owner.id}'`,
+    );
+    const me = await request("/api/admin/me", {
+      headers: { cookie: owner.cookie },
+    });
+    expect(me.status).toBe(401);
+    expect((await body(me)).error.code).toBe("admin_session_expired");
+  });
+
+  test("writes from another origin are refused", async () => {
+    const owner = await signIn("owner");
+    const response = await app.hono.fetch(
+      new Request(`${TEST_ORIGIN}/api/admin/plans`, {
+        method: "POST",
+        headers: {
+          cookie: owner.cookie,
+          origin: "https://evil.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ id: "nope", name: "Nope" }),
+      }),
+    );
+    expect(response.status).toBe(403);
+  });
+});
+
+describe("dashboard operations", () => {
+  test("the overview reports health, counts, sign-ups and what's left to set up", async () => {
+    const owner = await signIn("owner");
+    const response = await request("/api/admin/overview", {
+      headers: { cookie: owner.cookie },
+    });
+    expect(response.status).toBe(200);
+    const data = await body(response);
+    expect(
+      data.health.map((cell: { service: string }) => cell.service),
+    ).toEqual([
+      "api",
+      "realtime",
+      "workers",
+      "database",
+      "storage",
+      "transcription",
+      "ai",
+    ]);
+    expect(data.counts.accounts).toBeGreaterThan(0);
+    expect(data.signUps).toHaveLength(12);
+    expect(data.signUps.at(-1).count).toBeGreaterThan(0);
+    expect(data.setUp).toEqual({
+      email: false,
+      transcription: false,
+      ai: false,
+    });
+    expect(typeof data.storageBytes).toBe("number");
+  });
+
+  test("system, usage and queues answer, and the overview is in the management API too", async () => {
+    const owner = await signIn("owner");
+    for (const path of [
+      "/system",
+      "/usage",
+      "/usage?period=2026-01",
+      "/jobs/queues",
+    ]) {
+      const response = await request(`/api/admin${path}`, {
+        headers: { cookie: owner.cookie },
+      });
+      expect(response.status).toBe(200);
+    }
+    const document = await body(await request("/api/manage/v1/openapi.json"));
+    expect(document.paths["/overview"].get.operationId).toBe("overview.get");
+  });
+
+  test("account details list devices and sessions without tokens or keys", async () => {
+    const owner = await signIn("owner");
+    const person = await signIn("user", { strong: false });
+    const sessions = await body(
+      await request(`/api/admin/accounts/${person.id}/sessions`, {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(sessions.sessions.length).toBeGreaterThan(0);
+    expect(Object.keys(sessions.sessions[0])).not.toContain("token");
+    const devices = await body(
+      await request(`/api/admin/accounts/${person.id}/devices`, {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(devices.devices).toEqual([]);
+    const detail = await body(
+      await request(`/api/admin/accounts/${person.id}`, {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(detail.hasPassword).toBe(true);
+    expect(detail.organizations).toEqual([]);
+  });
+
+  test("resetting two-factor is destructive, and audited", async () => {
+    const owner = await signIn("owner");
+    const person = await signIn("user");
+    const response = await request(
+      `/api/admin/accounts/${person.id}/reset-two-factor`,
+      {
+        method: "POST",
+        headers: { cookie: owner.cookie },
+      },
+    );
+    expect(response.status).toBe(204);
+    expect((await services.accounts.detail(person.id)).twoFactorEnabled).toBe(
+      false,
+    );
+    const [event] = await services.audit.list({
+      targetId: person.id,
+      limit: 1,
+    });
+    expect(event?.action).toBe("account.reset_two_factor");
+  });
+
+  test("the audit log names the people in it", async () => {
+    const owner = await signIn("owner");
+    const log = await body(
+      await request("/api/admin/audit?limit=20", {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    const created = log.events.find(
+      (event: { action: string; targetId: string }) =>
+        event.action === "account.create" && event.targetId === owner.id,
+    );
+    expect(log.names[created.targetId]).toBe(owner.email);
+  });
+
+  test("support can read the dashboard but change nothing", async () => {
+    const support = await signIn("support");
+    expect(
+      (
+        await request("/api/admin/overview", {
+          headers: { cookie: support.cookie },
+        })
+      ).status,
+    ).toBe(200);
+    const write = await request(`/api/admin/accounts/${support.id}/sign-out`, {
+      method: "POST",
+      headers: { cookie: support.cookie },
+    });
+    expect(write.status).toBe(403);
+  });
+});
+
+describe("what each role sees", () => {
+  test("pages follow the role's scopes", () => {
+    const ids = (role: ConstructorParameters<typeof Access>[0]) =>
+      new Access(role).pages().map((page) => page.id);
+    expect(ids("owner")).toEqual(PAGES.map((page) => page.id));
+    expect(ids("admin")).not.toContain("admins");
+    expect(ids("support")).toEqual([
+      "overview",
+      "accounts",
+      "organizations",
+      "plans",
+      "usage",
+      "jobs",
+      "audit",
+      "system",
+      "settings",
+    ]);
+    expect(ids("billing")).toEqual([
+      "overview",
+      "accounts",
+      "organizations",
+      "plans",
+      "usage",
+    ]);
+  });
+
+  test("locked actions name the least powerful role that can take them", () => {
+    expect(roleFor("entitlements:write")).toBe("billing");
+    expect(roleFor("accounts:write")).toBe("admin");
+    expect(roleFor("admins:manage")).toBe("owner");
+    expect(new Access("support").can("accounts:write")).toBe(false);
+  });
+});
+
+describe("design tokens", () => {
+  test("tokens.css carries every colour in tokens.json, light and dark", async () => {
+    const tokens = await Bun.file(
+      "docs/admin-design-system/tokens.json",
+    ).json();
+    const css = (
+      await Bun.file("src/admin/client/styles/tokens.css").text()
+    )
+      .toLowerCase()
+      .replace(/:\s+/g, ":");
+    const [light, dark] = css.split("@media (prefers-color-scheme:dark)");
+    for (const token of tokens.color.tokens as Array<{
+      name: string;
+      value: { light: string; dark: string };
+    }>) {
+      expect(light).toContain(
+        `--${token.name}:${token.value.light.toLowerCase()}`,
+      );
+      expect(dark).toContain(
+        `--${token.name}:${token.value.dark.toLowerCase()}`,
+      );
+    }
+  });
+});
+
+describe("UUIDv7 bounds", () => {
+  test("ids made from a moment on sort at or after its floor", () => {
+    const at = Date.now();
+    const id = Bun.randomUUIDv7("hex", at + 1);
+    expect(id >= uuidv7Floor(at)).toBe(true);
+    expect(Bun.randomUUIDv7("hex", at - 1) < uuidv7Floor(at)).toBe(true);
+  });
+});

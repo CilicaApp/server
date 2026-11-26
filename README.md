@@ -23,6 +23,15 @@ Settings needed at start-up come from environment variables (see `src/config.ts`
 
 `CILICA_MASTER_KEY` protects the server's own secrets (provider keys, email credentials). Keep it safe and back it up: without it those settings can't be read. To rotate it, set the new key as `CILICA_MASTER_KEY` and the old one as `CILICA_MASTER_KEY_PREVIOUS` until the server has re-sealed everything.
 
+## Admin dashboard
+
+The dashboard is built in and served at `/admin`. On a fresh server, the log prints a one-time setup link (`/admin/setup?code=…`) for creating the owner account; `cilica-server setup-code` prints a new one if the log is lost. Admins sign in with a passkey or two-factor, dashboard sign-ins last 12 hours, and destructive actions ask them to confirm it's them again.
+
+- `CILICA_ADMIN_ENABLED=false` turns the dashboard and its API (`/api/admin`) off.
+- `CILICA_ADMIN_PORT` serves the dashboard on its own port, bound on `CILICA_HOST`, and removes it from the public port. Keep that port off the internet (Cilica Cloud only reaches it from its internal network). `CILICA_ADMIN_URL` is the address admins open, when it isn't the public host on that port; it must be on the same site as `CILICA_PUBLIC_URL` (the same host or a subdomain) so passkeys work.
+
+The management API (`/api/manage/v1`, OpenAPI document at `/api/manage/v1/openapi.json`) offers every dashboard action to other services and stays on the public port.
+
 ## Self-host with Docker
 
 ```bash

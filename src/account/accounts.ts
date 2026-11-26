@@ -2,7 +2,16 @@ import { and, count, desc, eq, ilike, isNull, lt, or } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import { type AdminRole, asProvisioning, type Auth } from "../auth/auth.ts";
 import type { Database } from "../db/database.ts";
-import { device, session, user } from "../db/schema/index.ts";
+import {
+  account,
+  device,
+  member,
+  organization,
+  passkey,
+  session,
+  twoFactor,
+  user,
+} from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 
 /** What's needed to create an account on someone's behalf. */
@@ -154,7 +163,13 @@ export class Accounts {
     const filters = [];
     if (query.search) {
       const pattern = `%${query.search.replace(/[%_\\]/g, (char) => `\\${char}`)}%`;
-      filters.push(or(ilike(user.email, pattern), ilike(user.name, pattern)));
+      filters.push(
+        or(
+          ilike(user.email, pattern),
+          ilike(user.name, pattern),
+          eq(user.id, query.search),
+        ),
+      );
     }
     if (query.role) filters.push(eq(user.role, query.role));
     if (query.suspended !== undefined)
@@ -170,6 +185,7 @@ export class Accounts {
         role: user.role,
         emailVerified: user.emailVerified,
         suspended: user.banned,
+        suspendedReason: user.banReason,
         twoFactorEnabled: user.twoFactorEnabled,
         createdAt: user.createdAt,
       })
@@ -183,7 +199,10 @@ export class Accounts {
     };
   }
 
-  /** One account with its device and session counts. Never content: the server has none. */
+  /**
+   * One account with its device and session counts, how it signs in and its organisations. Never
+   * content: the server has none.
+   */
   async detail(userId: string) {
     const [row] = await this.db.reader
       .select()
@@ -198,6 +217,25 @@ export class Accounts {
       .select({ count: count() })
       .from(session)
       .where(eq(session.userId, userId));
+    const [passkeys] = await this.db.reader
+      .select({ count: count() })
+      .from(passkey)
+      .where(eq(passkey.userId, userId));
+    const [passwords] = await this.db.reader
+      .select({ count: count() })
+      .from(account)
+      .where(
+        and(eq(account.userId, userId), eq(account.providerId, "credential")),
+      );
+    const organizations = await this.db.reader
+      .select({
+        id: organization.id,
+        name: organization.name,
+        role: member.role,
+      })
+      .from(member)
+      .innerJoin(organization, eq(organization.id, member.organizationId))
+      .where(eq(member.userId, userId));
     return {
       id: row.id,
       email: row.email,
@@ -210,7 +248,89 @@ export class Accounts {
       createdAt: row.createdAt,
       devices: devices?.count ?? 0,
       sessions: sessions?.count ?? 0,
+      passkeys: passkeys?.count ?? 0,
+      hasPassword: (passwords?.count ?? 0) > 0,
+      organizations,
     };
+  }
+
+  /** The account's devices that haven't been removed: names and dates, never their keys. */
+  async devices(userId: string) {
+    await this.detail(userId);
+    return this.db.reader
+      .select({
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        createdAt: device.createdAt,
+        lastSeenAt: device.lastSeenAt,
+      })
+      .from(device)
+      .where(and(eq(device.userId, userId), isNull(device.revokedAt)))
+      .orderBy(desc(device.lastSeenAt));
+  }
+
+  /** The account's sessions: when, from where and with what. Never their tokens. */
+  async sessions(userId: string) {
+    await this.detail(userId);
+    return this.db.reader
+      .select({
+        id: session.id,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        expiresAt: session.expiresAt,
+        ipAddress: session.ipAddress,
+        userAgent: session.userAgent,
+      })
+      .from(session)
+      .where(eq(session.userId, userId))
+      .orderBy(desc(session.updatedAt))
+      .limit(100);
+  }
+
+  /**
+   * Turns off two-factor sign-in for someone who lost their authenticator. Their passkeys and
+   * password stay; they can set two-factor up again from the app.
+   */
+  async resetTwoFactor(userId: string, actor: Actor): Promise<void> {
+    await this.db.primary.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(user)
+        .set({ twoFactorEnabled: false })
+        .where(eq(user.id, userId))
+        .returning({ id: user.id });
+      if (!updated)
+        throw HttpError.notFound("There's no account with that id.");
+      await tx.delete(twoFactor).where(eq(twoFactor.userId, userId));
+      await this.audit.record(
+        actor,
+        {
+          action: "account.reset_two_factor",
+          targetType: "user",
+          targetId: userId,
+        },
+        tx,
+      );
+    });
+  }
+
+  /** Emails the address confirmation link again. Refuses when the address is already confirmed. */
+  async resendVerification(userId: string, actor: Actor): Promise<void> {
+    const person = await this.detail(userId);
+    if (person.emailVerified)
+      throw HttpError.conflict(
+        "This email address is already confirmed, so there's nothing to resend.",
+        "already_verified",
+      );
+    await this.auth.api.sendVerificationEmail({
+      body: { email: person.email, callbackURL: "/welcome" },
+      headers: new Headers(),
+    });
+    await this.audit.record(actor, {
+      action: "account.resend_verification",
+      targetType: "user",
+      targetId: userId,
+    });
   }
 
   /** Changes an account's name or server role. Role changes end the person's sessions. */

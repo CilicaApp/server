@@ -37,6 +37,8 @@ const EnvSchema = z.object({
 
   CILICA_ADMIN_ENABLED: z.stringbool().default(true),
   CILICA_ADMIN_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  /** Where admins reach the dashboard when it has its own port. Defaults to the public host on that port. */
+  CILICA_ADMIN_URL: z.url().optional(),
 
   CILICA_MASTER_KEY: key32,
   CILICA_MASTER_KEY_PREVIOUS: key32.optional(),
@@ -56,6 +58,8 @@ const EnvSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().optional(),
 
   CILICA_WEBHOOKS_ALLOW_PRIVATE: z.stringbool().default(false),
+  /** AI and transcription providers on this machine or a private network (a local Ollama, say). */
+  CILICA_PROVIDERS_ALLOW_PRIVATE: z.stringbool().default(true),
   CILICA_MIGRATE_ON_START: z.stringbool().default(true),
   CILICA_TRUSTED_PROXIES: z.stringbool().default(false),
   CILICA_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
@@ -123,6 +127,11 @@ export class Config {
     ) {
       problems.push("CILICA_PUBLIC_URL: must use https in production");
     }
+    if (env.CILICA_ADMIN_PORT === env.CILICA_PORT) {
+      problems.push(
+        "CILICA_ADMIN_PORT: must differ from CILICA_PORT (leave it unset to serve the dashboard on the main port)",
+      );
+    }
     if (problems.length > 0) throw new ConfigError(problems);
 
     return new Config(env);
@@ -136,6 +145,19 @@ export class Config {
   /** True when more than one node may be running, so shared state must go through Valkey. */
   get isClustered(): boolean {
     return this.env.VALKEY_URL !== undefined;
+  }
+
+  /**
+   * The origin admins open the dashboard on, or `undefined` when the dashboard is off. With
+   * `CILICA_ADMIN_PORT` it's `CILICA_ADMIN_URL`, or the public host on the admin port.
+   */
+  get adminOrigin(): URL | undefined {
+    if (!this.env.CILICA_ADMIN_ENABLED) return undefined;
+    if (this.env.CILICA_ADMIN_PORT === undefined) return this.publicUrl;
+    if (this.env.CILICA_ADMIN_URL) return new URL(this.env.CILICA_ADMIN_URL);
+    const url = new URL(this.publicUrl.origin);
+    url.port = String(this.env.CILICA_ADMIN_PORT);
+    return url;
   }
 
   /** Whether this process runs the given role. */

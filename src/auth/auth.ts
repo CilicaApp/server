@@ -20,13 +20,12 @@ import * as schema from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import type { Settings } from "../settings/settings.ts";
+import { ADMIN_ROLES } from "./roles.ts";
 
 /** The OAuth client id the desktop app uses for device authorization. */
 export const DESKTOP_CLIENT_ID = "cilica-desktop";
 
-/** Server admin roles (plan §13). `user` is everyone else. */
-export const ADMIN_ROLES = ["owner", "admin", "support", "billing"] as const;
-export type AdminRole = (typeof ADMIN_ROLES)[number];
+export { ADMIN_ROLES, type AdminRole } from "./roles.ts";
 
 /**
  * Better Auth's view of the admin roles. Its admin endpoints are disabled, so these only need to
@@ -82,6 +81,14 @@ export async function createAuth(deps: AuthDependencies) {
   const { config, db, settings, outbox, templates } = deps;
   const publicUrl = config.publicUrl;
 
+  // The dashboard may have its own port, which is another origin on the same site
+  const origins = [
+    ...new Set([
+      publicUrl.origin,
+      config.adminOrigin?.origin ?? publicUrl.origin,
+    ]),
+  ];
+
   // Better Auth's signing secret is derived from the master key, so operators manage one secret
   const secret = Buffer.from(
     await deriveKey(config.masterKey, "better-auth"),
@@ -105,7 +112,7 @@ export async function createAuth(deps: AuthDependencies) {
       : undefined,
     database: drizzleAdapter(db.primary, { provider: "pg", schema }),
     secondaryStorage: deps.secondaryStorage,
-    trustedOrigins: [publicUrl.origin],
+    trustedOrigins: origins,
     telemetry: { enabled: false },
 
     // Sign-in methods
@@ -205,7 +212,7 @@ export async function createAuth(deps: AuthDependencies) {
       passkey({
         rpID: publicUrl.hostname,
         rpName: "Cilica",
-        origin: publicUrl.origin,
+        origin: origins,
       }),
       twoFactor({ issuer: "Cilica" }),
       organization({ allowUserToCreateOrganization: false }),

@@ -10,8 +10,8 @@
 import { Setup } from "./account/setup.ts";
 import { Config, ConfigError } from "./config.ts";
 import { HttpApp } from "./http/app.ts";
+import { type SocketData, SocketRouter } from "./http/sockets.ts";
 import { Housekeeping } from "./jobs/housekeeping.ts";
-import type { Connection } from "./realtime/realtime.ts";
 import { Services } from "./services.ts";
 
 // ---------- Commands ---------- //
@@ -26,26 +26,45 @@ async function serve(config: Config): Promise<void> {
   if (config.env.CILICA_MIGRATE_ON_START) await services.db.migrate(logger);
 
   // API and realtime roles share one listener: HTTP for the API, WebSocket upgrades for realtime
+  // and transcription streams
   const stoppers: Array<() => Promise<void>> = [];
   if (config.has("api") || config.has("realtime")) {
     const app = config.has("api") ? new HttpApp(services) : undefined;
-    const server = Bun.serve<Connection>({
+    const sockets = new SocketRouter(services.realtime, services.transcription);
+    const server = Bun.serve<SocketData>({
       hostname: config.env.CILICA_HOST,
       port: config.env.CILICA_PORT,
       maxRequestBodySize: 512 * 1024 * 1024,
       development: config.isDevelopment,
-      websocket: services.realtime.handlers,
+      websocket: sockets.handlers,
       fetch(request, server) {
         const { pathname } = new URL(request.url);
-        if (config.has("realtime") && pathname === "/api/v1/realtime")
-          return services.realtime.upgrade(request, server);
+        const upgraded = config.has("realtime")
+          ? sockets.upgrade(request, server)
+          : null;
+        if (upgraded !== null) return upgraded;
         if (app) return app.hono.fetch(request, server);
         return pathname === "/healthz"
           ? Response.json({ ok: true })
           : new Response("Not found", { status: 404 });
       },
     });
-    services.realtime.attach(server);
+    sockets.attach(server);
+
+    // The dashboard on its own port, which Cilica Cloud keeps internal (plan §13)
+    const adminPort = config.env.CILICA_ADMIN_ENABLED
+      ? config.env.CILICA_ADMIN_PORT
+      : undefined;
+    if (app && adminPort !== undefined) {
+      const adminServer = Bun.serve({
+        hostname: config.env.CILICA_HOST,
+        port: adminPort,
+        development: config.isDevelopment,
+        fetch: (request, server) => app.hono.fetch(request, server),
+      });
+      logger.info("dashboard listening", { url: adminServer.url.href });
+      stoppers.push(() => adminServer.stop());
+    }
 
     // A fresh server prints a one-time code for creating its owner
     const setupCode = await new Setup(services).issueCode();
@@ -53,15 +72,17 @@ async function serve(config: Config): Promise<void> {
       logger.warn(
         "this server has no owner yet; open the dashboard and use this setup code",
         {
-          setupUrl: new URL(`/admin/setup?code=${setupCode}`, config.publicUrl)
-            .href,
+          setupUrl: new URL(
+            `/admin/setup?code=${setupCode}`,
+            config.adminOrigin ?? config.publicUrl,
+          ).href,
         },
       );
     logger.info("listening", { url: server.url.href });
 
     // On shutdown, hand sockets off to other nodes first, then stop taking requests
     stoppers.push(async () => {
-      await services.realtime.drain();
+      await sockets.drain();
       await server.stop();
     });
   }

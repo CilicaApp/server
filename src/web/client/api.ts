@@ -38,6 +38,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    /** The server's own wording, for messages the pages show as-is (the dashboard's validation). */
+    readonly serverMessage?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -97,10 +99,13 @@ const GENERIC =
 
 // ---------- Requests ---------- //
 
-/** Sends one request and returns its JSON body, or throws an `ApiError`. */
-async function request<T>(
+/** Sends one request and returns its JSON body, or throws an `ApiError`. The dashboard uses it too. */
+export async function request<T>(
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: {
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+    body?: unknown;
+  } = {},
 ): Promise<T> {
   // Network failures say so, rather than looking like a server error
   let response: Response;
@@ -122,7 +127,8 @@ async function request<T>(
     );
   }
 
-  const data = await response.json().catch(() => null);
+  const data =
+    response.status === 204 ? null : await response.json().catch(() => null);
   if (response.ok) return data as T;
 
   // Rate limits get their own plain answer
@@ -145,7 +151,7 @@ async function request<T>(
   const message =
     MESSAGES[code] ??
     (isWrittenForPeople(serverMessage) ? serverMessage : GENERIC);
-  throw new ApiError(message, response.status, code);
+  throw new ApiError(message, response.status, code, serverMessage);
 }
 
 /** The server's own messages are full sentences; Better Auth's bare ones ("Invalid user") aren't. */

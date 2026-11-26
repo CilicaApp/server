@@ -1,4 +1,4 @@
-import type { AdminRole } from "../auth/auth.ts";
+import type { AdminRole } from "../auth/roles.ts";
 
 /**
  * Everything the management API and the admin dashboard can do, as scopes (plan §14). An API key

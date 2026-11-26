@@ -3,6 +3,8 @@ import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
+import { AdminPages, adminExposure } from "../admin/pages.ts";
+import { aiRoutes } from "../ai/routes.ts";
 import { Setup } from "../account/setup.ts";
 import { keyRoutes } from "../keys/routes.ts";
 import { ManagementRouter } from "../manage/router.ts";
@@ -11,6 +13,7 @@ import { realtimeRoutes } from "../realtime/routes.ts";
 import { DiskBlobStore } from "../storage/blob-store.ts";
 import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
 import type { Services } from "../services.ts";
+import { transcriptionRoutes } from "../transcription/routes.ts";
 import { WebPages } from "../web/pages.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
@@ -32,6 +35,8 @@ const DEFAULT_BODY_LIMIT = 1024 * 1024;
 export class HttpApp {
   readonly hono = new Hono<AppEnv>();
   readonly pages: WebPages;
+  /** The admin dashboard's pages, unless `CILICA_ADMIN_ENABLED=false` turned it off. */
+  readonly adminPages: AdminPages | undefined;
 
   constructor(private readonly services: Services) {
     const { config, logger } = services;
@@ -57,7 +62,7 @@ export class HttpApp {
       }),
     );
 
-    // Small bodies by default; sync sets its own, larger limits
+    // Small bodies by default; sync, AI and transcription set their own, larger limits
     const smallBodies = bodyLimit({
       maxSize: DEFAULT_BODY_LIMIT,
       onError: () => {
@@ -66,10 +71,15 @@ export class HttpApp {
     });
     app.use((c, next) =>
       c.req.path.startsWith("/api/v1/sync/") ||
-      c.req.path.startsWith("/blob-data/")
+      c.req.path.startsWith("/blob-data/") ||
+      c.req.path.startsWith("/api/v1/ai/") ||
+      c.req.path.startsWith("/api/v1/transcribe/")
         ? next()
         : smallBodies(c, next),
     );
+
+    // The dashboard answers only on its own port when it has one
+    app.use(adminExposure(config));
 
     // Errors become `{ error: { code, message } }`; unexpected ones are logged, never echoed
     app.onError((error, c) => {
@@ -125,7 +135,8 @@ export class HttpApp {
       services.auth.handler(c.req.raw),
     );
 
-    // Versioned client API
+    // Versioned client API; the AI gateway first, since it also accepts sign-in as `x-api-key`
+    app.route("/api/v1", aiRoutes(services));
     app.route("/api/v1", accountRoutes(services));
 
     app.route("/api/v1", keyRoutes(services));
@@ -134,6 +145,7 @@ export class HttpApp {
     }
     app.route("/api/v1/sync", syncRoutes(services));
     app.route("/api/v1/realtime", realtimeRoutes(services));
+    app.route("/api/v1/transcribe", transcriptionRoutes(services));
 
     // First-run setup of the owner account
     app.route("/api/setup", new Setup(services).routes());
@@ -141,7 +153,11 @@ export class HttpApp {
     // Administration: the management API for services, and the same operations for the dashboard
     const management = new ManagementRouter(services, OPERATIONS);
     app.route("/api/manage/v1", management.apiKeyRoutes());
-    app.route("/api/admin", management.adminRoutes());
+    if (config.adminOrigin) {
+      app.route("/api/admin", management.adminRoutes());
+      this.adminPages = new AdminPages({ development: config.isDevelopment });
+      app.route("/", this.adminPages.routes());
+    }
 
     // Account pages people see in a browser: sign in, device approval, password reset, welcome
     this.pages = new WebPages({ development: config.isDevelopment });

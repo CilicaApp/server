@@ -1,0 +1,10 @@
+{
+  // The dashboard runs in a browser: DOM types here, and only here
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": ["./**/*", "../access.ts"],
+  "exclude": []
+}

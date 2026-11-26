@@ -1,7 +1,7 @@
-import { desc, ne } from "drizzle-orm";
+import { desc, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import { ADMIN_ROLES } from "../../auth/auth.ts";
-import { failedJob, user } from "../../db/schema/index.ts";
+import { failedJob, serviceAccount, user } from "../../db/schema/index.ts";
 import { HttpError } from "../../http/errors.ts";
 import { SETTINGS, type SettingKey } from "../../settings/catalog.ts";
 import { SettingError } from "../../settings/settings.ts";
@@ -46,7 +46,8 @@ export const systemOperations = [
     id: "audit.list",
     method: "GET",
     path: "/audit",
-    summary: "The audit log, newest first.",
+    summary:
+      "The audit log, newest first, with the email or name of each person and service account it mentions.",
     scope: "audit:read",
     query: z.object({
       targetType: z.string().max(40).optional(),
@@ -55,9 +56,49 @@ export const systemOperations = [
       before: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(200).optional(),
     }),
-    handler: async ({ services, input }) => ({
-      events: await services.audit.list(input.query),
-    }),
+    handler: async ({ services, input }) => {
+      const events = await services.audit.list(input.query);
+
+      // Names for the people and service accounts in these entries, so they read as sentences
+      const ids = (type: string, field: "actor" | "target") => [
+        ...new Set(
+          events
+            .filter((event) =>
+              field === "actor"
+                ? event.actorType === type
+                : event.targetType === type,
+            )
+            .map((event) =>
+              field === "actor" ? event.actorId : event.targetId,
+            )
+            .filter((id): id is string => !!id),
+        ),
+      ];
+      const personIds = [...ids("user", "actor"), ...ids("user", "target")];
+      const serviceIds = [
+        ...ids("service", "actor"),
+        ...ids("service_account", "target"),
+      ];
+      const people = personIds.length
+        ? await services.db.reader
+            .select({ id: user.id, email: user.email })
+            .from(user)
+            .where(inArray(user.id, personIds))
+        : [];
+      const serviceAccounts = serviceIds.length
+        ? await services.db.reader
+            .select({ id: serviceAccount.id, name: serviceAccount.name })
+            .from(serviceAccount)
+            .where(inArray(serviceAccount.id, serviceIds))
+        : [];
+      return {
+        events,
+        names: Object.fromEntries([
+          ...people.map((row) => [row.id, row.email]),
+          ...serviceAccounts.map((row) => [row.id, row.name]),
+        ]) as Record<string, string>,
+      };
+    },
   }),
 
   operation({

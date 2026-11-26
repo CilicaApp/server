@@ -41,7 +41,7 @@ interface ManageEnv extends AppEnv {
  *   allow-lists, idempotency keys on writes, and an OpenAPI document.
  * - **Admin API** (`/api/admin`), used by the dashboard: a signed-in admin whose role grants the
  *   scope, with passkey or two-factor set up, a sign-in from the last 12 hours, and a fresh
- *   sign-in for destructive actions.
+ *   sign-in for destructive actions. Its writes must come from the dashboard's own origin.
  *
  * Both run the same handlers, so the dashboard and the API can never drift apart.
  */
@@ -97,31 +97,44 @@ export class ManagementRouter {
   /** The same operations for the admin dashboard, behind an admin sign-in. */
   adminRoutes(): Hono<AppEnv> {
     const routes = new Hono<ManageEnv>();
-    const { auth, config } = this.services;
+    const { config } = this.services;
 
+    // Writes must come from the dashboard's own pages, as defence in depth beside SameSite cookies
+    const origins = new Set([
+      config.publicUrl.origin,
+      config.adminOrigin?.origin ?? config.publicUrl.origin,
+    ]);
     routes.use("*", async (c, next) => {
-      // Signed in, as an admin, recently
-      const session = await auth.api.getSession({ headers: c.req.raw.headers });
-      if (!session)
-        throw HttpError.unauthorized("Sign in to the dashboard to continue.");
-      const role = session.user.role as AdminRole | undefined;
-      if (!role || !ADMIN_ROLES.includes(role))
+      if (c.req.method !== "GET" && !origins.has(c.req.header("origin") ?? ""))
         throw HttpError.forbidden(
-          "This account isn't an admin of this server.",
+          "This request didn't come from the dashboard. Reload the dashboard and try again.",
         );
-      const signedInAt = new Date(session.session.createdAt);
-      if (Date.now() - signedInAt.getTime() > ADMIN_SESSION_MS)
-        throw HttpError.unauthorized(
-          "Your dashboard sign-in has expired. Sign in again.",
-        );
+      await next();
+    });
 
-      // Admins must have a passkey or two-factor before they can do anything
-      if (
-        !(await this.hasStrongSignIn(
-          session.user.id,
-          session.user.twoFactorEnabled ?? false,
-        ))
-      ) {
+    // Who's signed in, for the dashboard itself. It answers before the strong sign-in check, so an
+    // admin without a passkey or two-factor learns that they need one
+    routes.get("/me", async (c) => {
+      const admin = await this.adminSession(c.req.raw.headers);
+      const at = admin.signedInAt.getTime();
+      return c.json({
+        id: admin.userId,
+        email: admin.email,
+        name: admin.name,
+        role: admin.role,
+        scopes: ROLE_SCOPES[admin.role],
+        signedInAt: admin.signedInAt.toISOString(),
+        expiresAt: new Date(at + ADMIN_SESSION_MS).toISOString(),
+        freshUntil: new Date(at + STEP_UP_MS).toISOString(),
+        signIn: admin.signIn,
+        serverName: await this.services.settings.get("server.name"),
+      });
+    });
+
+    // Signed in, as an admin, recently, with a passkey or two-factor
+    routes.use("*", async (c, next) => {
+      const admin = await this.adminSession(c.req.raw.headers);
+      if (admin.signIn.passkeys === 0 && !admin.signIn.twoFactor) {
         throw new HttpError(
           403,
           "strong_sign_in_required",
@@ -133,18 +146,49 @@ export class ManagementRouter {
       c.set("caller", {
         actor: {
           type: "user",
-          id: session.user.id,
+          id: admin.userId,
           ip: clientIp(c, config.env.CILICA_TRUSTED_PROXIES),
           requestId: c.get("requestId"),
         },
-        scopes: new Set(ROLE_SCOPES[role]),
-        signedInAt,
+        scopes: new Set(ROLE_SCOPES[admin.role]),
+        signedInAt: admin.signedInAt,
       });
       await next();
     });
 
     this.mount(routes, "admin");
     return routes as unknown as Hono<AppEnv>;
+  }
+
+  /**
+   * The signed-in admin behind a dashboard request: who they are, their role, when they signed in
+   * and how they can sign in. Throws unless they're an admin who signed in within 12 hours.
+   */
+  private async adminSession(headers: Headers) {
+    const session = await this.services.auth.api.getSession({ headers });
+    if (!session)
+      throw HttpError.unauthorized("Sign in to the dashboard to continue.");
+    const role = session.user.role as AdminRole | undefined;
+    if (!role || !ADMIN_ROLES.includes(role))
+      throw HttpError.forbidden("This account isn't an admin of this server.");
+    const signedInAt = new Date(session.session.createdAt);
+    if (Date.now() - signedInAt.getTime() > ADMIN_SESSION_MS)
+      throw new HttpError(
+        401,
+        "admin_session_expired",
+        "Your dashboard sign-in has expired. Sign in again.",
+      );
+    return {
+      userId: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      role,
+      signedInAt,
+      signIn: await this.signInMethods(
+        session.user.id,
+        session.user.twoFactorEnabled ?? false,
+      ),
+    };
   }
 
   // ---------- Serving operations ---------- //
@@ -269,18 +313,23 @@ export class ManagementRouter {
       .onConflictDoNothing();
   }
 
-  /** Whether an account has a passkey or two-factor sign-in. */
-  private async hasStrongSignIn(
-    userId: string,
-    twoFactorEnabled: boolean,
-  ): Promise<boolean> {
-    if (twoFactorEnabled) return true;
+  /** How an account can sign in: how many passkeys, whether two-factor is on, whether it has a password. */
+  private async signInMethods(userId: string, twoFactor: boolean) {
     const ctx = await this.services.auth.$context;
-    const passkeys = await ctx.adapter.count({
-      model: "passkey",
-      where: [{ field: "userId", value: userId }],
-    });
-    return passkeys > 0;
+    const [passkeys, passwords] = await Promise.all([
+      ctx.adapter.count({
+        model: "passkey",
+        where: [{ field: "userId", value: userId }],
+      }),
+      ctx.adapter.count({
+        model: "account",
+        where: [
+          { field: "userId", value: userId },
+          { field: "providerId", value: "credential" },
+        ],
+      }),
+    ]);
+    return { passkeys, twoFactor, password: passwords > 0 };
   }
 
   // ---------- OpenAPI ---------- //
