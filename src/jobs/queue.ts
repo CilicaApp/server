@@ -195,7 +195,9 @@ export class JobQueue {
         LIMIT 500
       ), picked AS (
         SELECT job.id FROM job JOIN due ON due.id = job.id
-        WHERE due.rank = 1
+        -- Repeat the "still free" check here: after waiting on a row lock, Postgres re-checks
+        -- only this query's own conditions, so without them two workers could claim one job
+        WHERE due.rank = 1 AND job.run_at <= now() AND (job.locked_until IS NULL OR job.locked_until < now())
         ORDER BY job.run_at
         LIMIT ${free}
         FOR UPDATE OF job SKIP LOCKED
