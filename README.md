@@ -59,6 +59,10 @@ docker compose logs server    # the first start prints a setup link for creating
 
 The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx) in front of it and set `CILICA_TRUSTED_PROXIES=true`.
 
+**Client addresses.** Rate limits, API key address allowlists and the audit log use each request's client address. With no trusted proxies it's the connection's own address. `CILICA_TRUSTED_PROXIES` says how many proxies in front of the server add to `X-Forwarded-For` (`true` is one, or give a number); the client's address is read that many entries from the end, so a client can't pick its own by sending the header. If your proxy sets a header to the client's address itself, replacing any value the client sent (Cloudflare's `CF-Connecting-IP`, say), name it in `CILICA_CLIENT_IP_HEADER` and it takes precedence.
+
+**More than one node.** Set `VALKEY_URL` on every node and use S3 storage. Valkey carries live updates between nodes and holds every rate limit, sign-in limits included, so each limit counts once across all nodes.
+
 ## Single binary
 
 `bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in, and the web editor when its build is given (see Web editor). It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.

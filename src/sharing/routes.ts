@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
-import { clientIp } from "../http/client-ip.ts";
+import { ClientAddress } from "../http/client-ip.ts";
 import { HttpError } from "../http/errors.ts";
 import type { AppEnv } from "../http/app.ts";
 import { requireSession } from "../http/session.ts";
@@ -214,8 +214,8 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
 export function linkRoutes(services: Services): Hono<AppEnv> {
   const links = services.links;
   const routes = new Hono<ActorEnv>();
-  const trustProxies = services.config.env.CILICA_TRUSTED_PROXIES;
-  const ip = (c: Context) => clientIp(c, trustProxies) ?? "unknown";
+  const addresses = ClientAddress.fromConfig(services.config);
+  const ip = (c: Context) => addresses.of(c) ?? "unknown";
 
   // Public: what the link is, a challenge, a session, a report
   routes.get("/:link", async (c) =>
