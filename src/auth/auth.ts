@@ -12,7 +12,7 @@ import {
   organization,
   twoFactor,
 } from "better-auth/plugins";
-import type { SecondaryStorage } from "@better-auth/core/db";
+import type { BetterAuthRateLimitStorage } from "@better-auth/core";
 import type { Config } from "../config.ts";
 import { deriveKey } from "../crypto/secret-box.ts";
 import type { Database } from "../db/database.ts";
@@ -20,6 +20,7 @@ import * as schema from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import type { Settings } from "../settings/settings.ts";
+import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { ADMIN_ROLES } from "./roles.ts";
 import { SignupPolicy } from "./signup-policy.ts";
 
@@ -64,8 +65,11 @@ export interface AuthDependencies {
   settings: Settings;
   outbox: EmailOutbox;
   templates: EmailTemplates;
-  /** Valkey-backed storage when clustered, so sessions and rate limits are shared across nodes. */
-  secondaryStorage?: SecondaryStorage;
+  /**
+   * Where sign-in rate limits are counted when the server is clustered, so every node shares one
+   * count. Without it, a single node counts in memory.
+   */
+  rateLimitStore?: BetterAuthRateLimitStorage;
 }
 
 /**
@@ -112,7 +116,6 @@ export async function createAuth(deps: AuthDependencies) {
         ]
       : undefined,
     database: drizzleAdapter(db.primary, { provider: "pg", schema }),
-    secondaryStorage: deps.secondaryStorage,
     trustedOrigins: origins,
     telemetry: { enabled: false },
 
@@ -153,7 +156,8 @@ export async function createAuth(deps: AuthDependencies) {
     // Tests sign in many times from one address; everywhere else the limits apply
     rateLimit: {
       enabled: config.env.NODE_ENV !== "test",
-      storage: deps.secondaryStorage ? "secondary-storage" : "memory",
+      storage: "memory",
+      customStorage: deps.rateLimitStore,
       window: 60,
       max: 100,
       customRules: {
@@ -175,9 +179,9 @@ export async function createAuth(deps: AuthDependencies) {
     advanced: {
       cookiePrefix: "cilica",
       useSecureCookies: publicUrl.protocol === "https:",
-      ipAddress: config.env.CILICA_TRUSTED_PROXIES
-        ? { ipAddressHeaders: ["x-forwarded-for"] }
-        : { disableIpTracking: false, ipAddressHeaders: [] },
+      // The HTTP app resolves each request's address and hands it over in one header it sets
+      // itself (see `ClientAddress`), so Better Auth never reads a client's own headers
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
       database: { generateId: () => Bun.randomUUIDv7() },
     },
 

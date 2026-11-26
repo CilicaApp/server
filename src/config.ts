@@ -14,6 +14,27 @@ const csv = z.string().transform((value) =>
     .filter(Boolean),
 );
 
+/** Words accepted for on and off, as `z.stringbool()` takes them. */
+const ON = new Set(["true", "1", "yes", "on", "y", "enabled"]);
+const OFF = new Set(["false", "0", "no", "off", "n", "disabled"]);
+
+/**
+ * How many reverse proxies stand in front of the server: `false` for none, `true` for one, or a
+ * count. `1` and `0` read the same either way.
+ */
+const proxyHops = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine((value) => ON.has(value) || OFF.has(value) || /^\d+$/.test(value), {
+    message:
+      "must be false, true (one proxy) or the number of proxies in front of the server",
+  })
+  .transform((value) =>
+    ON.has(value) ? 1 : OFF.has(value) ? 0 : Number(value),
+  )
+  .pipe(z.number().int().min(0).max(10));
+
 /** Base64 string that must decode to exactly 32 bytes. */
 const key32 = z
   .string()
@@ -67,7 +88,21 @@ const EnvSchema = z.object({
   /** AI and transcription providers on this machine or a private network (a local Ollama, say). */
   CILICA_PROVIDERS_ALLOW_PRIVATE: z.stringbool().default(true),
   CILICA_MIGRATE_ON_START: z.stringbool().default(true),
-  CILICA_TRUSTED_PROXIES: z.stringbool().default(false),
+  /**
+   * Reverse proxies in front of the server that append to `X-Forwarded-For`: `false`, `true` (one)
+   * or how many. The client's address is read that many entries from the end of the header.
+   */
+  CILICA_TRUSTED_PROXIES: proxyHops.default(0),
+  /**
+   * A header the proxy sets to the client's address itself, replacing any value the client sent
+   * (`cf-connecting-ip`, say). Takes precedence over `X-Forwarded-For`.
+   */
+  CILICA_CLIENT_IP_HEADER: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9-]+$/, { message: "must be a header name" })
+    .optional(),
   CILICA_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 
   /** The `cilica-task-runner` binary. Defaults to one next to the server binary. */

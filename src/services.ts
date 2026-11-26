@@ -6,6 +6,7 @@ import { PlanAdmin } from "./plans/plan-admin.ts";
 import { Webhooks } from "./webhooks/webhooks.ts";
 import { AuditLog } from "./audit/audit-log.ts";
 import { type Auth, createAuth } from "./auth/auth.ts";
+import { AuthRateLimitStore } from "./auth/rate-limit-store.ts";
 import { Capabilities } from "./capabilities/capabilities.ts";
 import type { Config } from "./config.ts";
 import { deriveKey, SecretBox } from "./crypto/secret-box.ts";
@@ -158,8 +159,23 @@ export class Services implements ServiceParts {
     const outbox = new EmailOutbox(queue, box);
     const templates = new EmailTemplates(() => settings.get("server.name"));
 
-    // Accounts and the public description of this server
-    const auth = await createAuth({ config, db, settings, outbox, templates });
+    // Limits shared across nodes
+    const limiter: Limiter = config.env.VALKEY_URL
+      ? new ValkeyLimiter(config.env.VALKEY_URL)
+      : new LocalLimiter();
+
+    // Accounts and the public description of this server. Sign-in limits share the nodes' count
+    // when clustered; a single node keeps Better Auth's own in-memory count
+    const auth = await createAuth({
+      config,
+      db,
+      settings,
+      outbox,
+      templates,
+      rateLimitStore: config.isClustered
+        ? new AuthRateLimitStore(limiter)
+        : undefined,
+    });
     const capabilities = new Capabilities(settings);
     const entitlements = new Entitlements(db);
     const webEditor = new WebEditorAccess(
@@ -179,10 +195,7 @@ export class Services implements ServiceParts {
     const blobStore = await createBlobStore(config);
     const sync = new Sync(db, entitlements, blobStore);
 
-    // Limits shared across nodes, and links people open without an account
-    const limiter: Limiter = config.env.VALKEY_URL
-      ? new ValkeyLimiter(config.env.VALKEY_URL)
-      : new LocalLimiter();
+    // Links people open without an account
     const links = await LinkAccess.create(
       db,
       settings,
@@ -363,6 +376,8 @@ export class Services implements ServiceParts {
 
   /** Closes connections. Call after every role has stopped. */
   async close(): Promise<void> {
+    // Valkey connections first: an open one keeps one-off commands such as `migrate` from exiting
+    await this.hub.close();
     await this.limiter.close();
     await this.db.close();
   }

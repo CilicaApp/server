@@ -18,6 +18,7 @@ import { WebEditor } from "../web-editor/routes.ts";
 import { WebPages } from "../web/pages.ts";
 import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
 import { linkRoutes, shareRoutes } from "../sharing/routes.ts";
+import { CLIENT_IP_HEADER, ClientAddress } from "./client-ip.ts";
 import { sameOriginWrites } from "./origin.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
@@ -137,9 +138,17 @@ export class HttpApp {
       return c.json(await services.capabilities.document());
     });
 
-    // Better Auth owns everything under /api/auth
+    // Better Auth owns everything under /api/auth. It reads the client's address only from the
+    // header set here, so its sign-in limits count the same address as every other limit
+    const addresses = ClientAddress.fromConfig(config);
     app.on(["GET", "POST"], "/api/auth/*", async (c) => {
-      const response = await services.auth.handler(c.req.raw);
+      const forwarded = new Headers(c.req.raw.headers);
+      const address = addresses.of(c);
+      if (address) forwarded.set(CLIENT_IP_HEADER, address);
+      else forwarded.delete(CLIENT_IP_HEADER);
+      const response = await services.auth.handler(
+        new Request(c.req.raw, { headers: forwarded }),
+      );
       // Better Auth says how long to wait in X-Retry-After; clients follow the standard header
       const wait = response.headers.get("x-retry-after");
       if (

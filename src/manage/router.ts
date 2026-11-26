@@ -6,7 +6,7 @@ import { ADMIN_ROLES, type AdminRole } from "../auth/auth.ts";
 import { sha256Hex } from "../crypto/secret-box.ts";
 import { idempotencyRecord } from "../db/schema/index.ts";
 import type { AppEnv } from "../http/app.ts";
-import { clientIp } from "../http/client-ip.ts";
+import { ClientAddress } from "../http/client-ip.ts";
 import { HttpError } from "../http/errors.ts";
 import type { Services } from "../services.ts";
 import type { AnyOperation } from "./operation.ts";
@@ -55,6 +55,7 @@ export class ManagementRouter {
   apiKeyRoutes(): Hono<AppEnv> {
     const routes = new Hono<ManageEnv>();
     const { apiKeys, config } = this.services;
+    const addresses = ClientAddress.fromConfig(config);
 
     // The OpenAPI document is public, so integrators can read it before they have a key
     routes.get("/openapi.json", (c) => c.json(this.openApi()));
@@ -66,7 +67,7 @@ export class ManagementRouter {
         throw HttpError.unauthorized(
           "Send an API key as `Authorization: Bearer cilica_…`.",
         );
-      const ip = clientIp(c, config.env.CILICA_TRUSTED_PROXIES);
+      const ip = addresses.of(c);
       const caller = await apiKeys.verify(header.slice(7).trim(), ip);
       const raw = new Uint8Array(await c.req.arrayBuffer());
       const url = new URL(c.req.url);
@@ -98,6 +99,7 @@ export class ManagementRouter {
   adminRoutes(): Hono<AppEnv> {
     const routes = new Hono<ManageEnv>();
     const { config } = this.services;
+    const addresses = ClientAddress.fromConfig(config);
 
     // Writes must come from the dashboard's own pages, as defence in depth beside SameSite cookies
     const origins = new Set([
@@ -147,7 +149,7 @@ export class ManagementRouter {
         actor: {
           type: "user",
           id: admin.userId,
-          ip: clientIp(c, config.env.CILICA_TRUSTED_PROXIES),
+          ip: addresses.of(c),
           requestId: c.get("requestId"),
         },
         scopes: new Set(ROLE_SCOPES[admin.role]),
