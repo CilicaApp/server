@@ -8,6 +8,7 @@ import { DevicePage } from "./pages/Device.tsx";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/Password.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
 import { SignUpPage } from "./pages/SignUp.tsx";
+import { WebEditorPage } from "./pages/WebEditor.tsx";
 import { WelcomePage } from "./pages/Welcome.tsx";
 import { useLocation } from "./router.ts";
 import { Button, Loading, Notice, ServerContext, Shell, Step } from "./ui.tsx";
@@ -20,6 +21,7 @@ const TITLES: Record<string, (server: string) => string> = {
   "/forgot-password": () => "Reset your password",
   "/reset-password": () => "Choose a new password",
   "/welcome": (server) => `Welcome to ${server}`,
+  "/app": () => "Cilica",
 };
 
 /** Picks the page for the current path. Unknown paths show sign in. */
@@ -35,6 +37,8 @@ function Page({ path, params }: { path: string; params: URLSearchParams }) {
       return <ResetPasswordPage params={params} />;
     case "/welcome":
       return <WelcomePage params={params} />;
+    case "/app":
+      return <WebEditorPage />;
     default:
       return <SignInPage params={params} />;
   }

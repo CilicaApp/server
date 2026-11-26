@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { getSession, type SessionUser, signOut } from "../api.ts";
+import {
+  getSession,
+  getWebEditorStatus,
+  type SessionUser,
+  signOut,
+} from "../api.ts";
 import { CheckIcon, CopyIcon } from "../icons.tsx";
 import { safeNextPath, withNext } from "../../paths.ts";
 import { navigate } from "../router.ts";
@@ -10,19 +15,29 @@ const DOWNLOAD_URL = "https://cilica.si";
 
 /**
  * Where emailed links land: sign-in links for new accounts, email confirmation, and links that
- * no longer work. There's no web editor yet, so this points people to the desktop app.
+ * no longer work. It points people to the desktop app, and to the web editor when their plan
+ * includes it.
  */
 export function WelcomePage({ params }: { params: URLSearchParams }) {
   const server = useServer();
   const next = safeNextPath(params.get("next"));
   const linkFailed = params.get("error") !== null;
   const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
+  const [editor, setEditor] = useState(false);
 
   useEffect(() => {
     getSession()
       .then(setUser)
       .catch(() => setUser(null));
   }, []);
+
+  // Once signed in: whether Cilica also opens in this browser
+  useEffect(() => {
+    if (!user) return;
+    getWebEditorStatus()
+      .then((status) => setEditor(status.state === "ready"))
+      .catch(() => setEditor(false));
+  }, [user]);
 
   if (user === undefined) return <Loading />;
 
@@ -80,9 +95,14 @@ export function WelcomePage({ params }: { params: URLSearchParams }) {
   return (
     <Done title="You're in">
       <p className="lead">
-        Your account on {server.name} is ready. There's nothing more to do in
-        the browser: your notes live in the Cilica app.
+        Your account on {server.name} is ready. Your notes live in the Cilica
+        app{editor ? ", and you can open them in this browser too" : ""}.
       </p>
+      {editor && (
+        <Button variant="primary" onClick={() => location.assign("/app")}>
+          Open Cilica in your browser
+        </Button>
+      )}
       <ol className="steps">
         <li>
           <a href={DOWNLOAD_URL}>Download Cilica</a>, or open it if you already

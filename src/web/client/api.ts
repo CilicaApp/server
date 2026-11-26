@@ -172,6 +172,17 @@ export function getCapabilities(): Promise<Capabilities> {
   return request<Capabilities>("/.well-known/cilica");
 }
 
+/** Whether the web editor opens for the signed-in person, and where to upgrade when it doesn't. */
+export interface WebEditorStatus {
+  state: "ready" | "off" | "not_installed" | "no_plan";
+  upgradeUrl: string | null;
+}
+
+/** The web editor's status for the signed-in person. Throws a 401 `ApiError` when signed out. */
+export function getWebEditorStatus(): Promise<WebEditorStatus> {
+  return request<WebEditorStatus>("/api/v1/web-editor");
+}
+
 /** The signed-in person, or `null`. */
 export async function getSession(): Promise<SessionUser | null> {
   const data = await auth<{ user: SessionUser } | null>("/get-session");
