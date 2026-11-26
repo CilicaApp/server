@@ -356,7 +356,10 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
           signPk: enc(status.account.signPk),
           encPk: enc(status.account.encPk),
           generation: status.account.generation,
-          rotations: status.account.rotations.map(enc),
+          rotations: status.account.rotations.map((row) => ({
+            statement: enc(row.statement),
+            previous: enc(row.previous),
+          })),
         }
       : null,
     hasRecovery: status.hasRecovery,

@@ -162,14 +162,16 @@ export class Keys {
     };
   }
 
-  /** The account's rotation statements, oldest first (crypto.md §15). */
-  async rotations(userId: string): Promise<Uint8Array[]> {
-    const rows = await this.db.primary
-      .select({ statement: accountRotation.statement })
+  /**
+   * The account's rotation statements, oldest first (crypto.md §15), each with the keys it moved
+   * from, so certificates signed by an older generation can still be checked.
+   */
+  async rotations(userId: string) {
+    return this.db.primary
+      .select({ statement: accountRotation.statement, previous: accountRotation.previous })
       .from(accountRotation)
       .where(eq(accountRotation.userId, userId))
       .orderBy(asc(accountRotation.generation));
-    return rows.map((row) => row.statement);
   }
 
   /**
@@ -966,6 +968,7 @@ export class Keys {
         userId,
         generation: statement.generation,
         statement: input.statement,
+        previous: Buffer.concat([keys.signPk, keys.encPk]),
       });
 
       // New certificates, and the keys for every other device to collect

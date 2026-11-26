@@ -50,6 +50,8 @@ export const accountRotation = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     generation: integer().notNull(),
     statement: bytes().notNull(),
+    /** The keys it moved from, `sign_pk || enc_pk`, so older certificates can still be checked. */
+    previous: bytes().notNull(),
     createdAt: createdAt(),
   },
   (table) => [primaryKey({ columns: [table.userId, table.generation] })],

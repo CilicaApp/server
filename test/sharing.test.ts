@@ -1129,7 +1129,7 @@ describe("removing a device rotates the account keys", () => {
     const after = await body(await me.api("/keys"));
     expect(after.account.generation).toBe(1);
     expect(after.account.signPk).toBe(b64(next.publicKey));
-    expect(after.account.rotations).toEqual([b64(statement)]);
+    expect(after.account.rotations).toEqual([{ statement: b64(statement), previous: b64(Buffer.concat([me.accountKey.publicKey, Buffer.from(directory.account.encPk, "base64url")])) }]);
     expect(after.recoveryVersion).toBe(2);
     expect(
       after.devices.every((d: { generation: number }) => d.generation === 1),

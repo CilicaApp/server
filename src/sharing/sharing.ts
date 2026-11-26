@@ -78,7 +78,7 @@ export interface PersonKeys {
   signPk: Uint8Array;
   encPk: Uint8Array;
   generation: number;
-  rotations: Uint8Array[];
+  rotations: Array<{ statement: Uint8Array; previous: Uint8Array }>;
 }
 
 /** The services sharing builds on. */
@@ -557,6 +557,7 @@ export class Sharing {
       .select({
         userId: accountRotation.userId,
         statement: accountRotation.statement,
+        previous: accountRotation.previous,
       })
       .from(accountRotation)
       .where(inArray(accountRotation.userId, userIds))
@@ -586,7 +587,7 @@ export class Sharing {
                 generation: person.generation ?? 0,
                 rotations: rotations
                   .filter((r) => r.userId === person.id)
-                  .map((r) => r.statement),
+                  .map((r) => ({ statement: r.statement, previous: r.previous })),
               }
             : null,
         devices: devices

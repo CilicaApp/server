@@ -10,6 +10,7 @@ CREATE TABLE "account_rotation" (
 	"user_id" text NOT NULL,
 	"generation" integer NOT NULL,
 	"statement" "bytea" NOT NULL,
+	"previous" "bytea" NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "account_rotation_user_id_generation_pk" PRIMARY KEY("user_id","generation")
 );
