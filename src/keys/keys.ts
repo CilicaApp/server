@@ -215,6 +215,7 @@ export class Keys {
     assertKey(input.signPk, "device signing key");
     assertKey(input.encPk, "device encryption key");
     assertName(input.name);
+    await this.assertNewDevice(input.id);
 
     // One open request per session, replacing any earlier one
     const expiresAt = new Date(Date.now() + APPROVAL_TTL_MS);
@@ -283,6 +284,7 @@ export class Keys {
   ): Promise<void> {
     assertWrapped(input.sealedAccountKeys);
     const request = await this.openApproval(userId, approvalId);
+    await this.assertNewDevice(request.deviceId);
 
     // The certificate must cover exactly the keys the new device asked with
     const [keys] = await this.db.primary
@@ -343,7 +345,25 @@ export class Keys {
       .where(eq(deviceApproval.id, approvalId));
   }
 
-  /** The new device polls its request. Once approved it gets the sealed account keys, once. */
+  /** The device that asked withdraws its request (it chose the recovery key, or cancelled). */
+  async cancel(
+    userId: string,
+    sessionId: string,
+    approvalId: string,
+  ): Promise<void> {
+    await this.db.primary
+      .delete(deviceApproval)
+      .where(
+        and(
+          eq(deviceApproval.id, approvalId),
+          eq(deviceApproval.userId, userId),
+          eq(deviceApproval.sessionId, sessionId),
+          eq(deviceApproval.status, "pending"),
+        ),
+      );
+  }
+
+  /** The new device polls its request. Once approved it gets the sealed account keys. */
   async approvalResult(userId: string, sessionId: string, approvalId: string) {
     const [request] = await this.db.primary
       .select()
@@ -363,10 +383,8 @@ export class Keys {
       return { status: "expired" as const };
     if (request.status !== "approved") return { status: request.status };
 
-    // Hand over the sealed keys and forget the request
-    await this.db.primary
-      .delete(deviceApproval)
-      .where(eq(deviceApproval.id, approvalId));
+    // Hand over the sealed keys. They stay until the request is swept, so a device whose first
+    // answer got lost can ask again; only that device can open them
     return {
       status: "approved" as const,
       sealedAccountKeys: request.sealedAccountKeys!,
@@ -434,9 +452,12 @@ export class Keys {
     assertWrapped(wrapped);
     await this.db.primary.transaction(async (tx) => {
       await tx
-        .update(recoveryWrap)
-        .set({ wrapped, updatedAt: new Date() })
-        .where(eq(recoveryWrap.userId, userId));
+        .insert(recoveryWrap)
+        .values({ userId, wrapped })
+        .onConflictDoUpdate({
+          target: recoveryWrap.userId,
+          set: { wrapped, updatedAt: new Date() },
+        });
       await this.audit.record(
         { type: "user", id: userId },
         {
@@ -797,6 +818,20 @@ export class Keys {
         and(eq(spaceGrant.spaceId, spaceId), eq(spaceGrant.userId, userId)),
       );
     if (!row || row.role < role) throw HttpError.notFound();
+  }
+
+  /** Throws 409 when a device with this id is already registered. */
+  private async assertNewDevice(deviceId: string): Promise<void> {
+    const [existing] = await this.db.primary
+      .select({ id: device.id })
+      .from(device)
+      .where(eq(device.id, deviceId));
+    if (existing) {
+      throw HttpError.conflict(
+        "This device is already on the account. Sign in again on it instead.",
+        "device_exists",
+      );
+    }
   }
 
   /** Loads a pending, unexpired approval for this account. */

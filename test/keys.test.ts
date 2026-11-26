@@ -195,9 +195,11 @@ describe("adding a device", () => {
     );
     expect(result.status).toBe("approved");
     expect(result.sealedAccountKeys).toBe(b64(sealed));
+    // A lost answer can be fetched again
     expect(
-      (await api(`/devices/approvals/${asked.id}/result`, tokenB)).status,
-    ).toBe(404);
+      (await body(await api(`/devices/approvals/${asked.id}/result`, tokenB)))
+        .status,
+    ).toBe("approved");
     expect((await api("/spaces", tokenB, { device: id })).status).toBe(200);
 
     // Removing it ends its session
@@ -326,5 +328,48 @@ describe("signing in again on a device", () => {
       (await api("/spaces", tokenA, { device: deviceA.json.id })).status,
     ).toBe(403);
     tokenA = tokenD;
+  });
+});
+
+describe("approval requests", () => {
+  test("the asking device can cancel, and registered devices can't ask again", async () => {
+    const token = await signIn();
+    const fresh = await certifiedDevice(userId, accountKey, "Spare");
+    const { id, name, platform, signPk, encPk } = fresh.json;
+    const asked = await body(
+      await api("/devices/approvals", token, {
+        method: "POST",
+        json: { id, name, platform, signPk, encPk },
+      }),
+    );
+    expect(
+      (await api(`/devices/approvals/${asked.id}`, token, { method: "DELETE" }))
+        .status,
+    ).toBe(204);
+    expect(
+      (await api(`/devices/approvals/${asked.id}/result`, token)).status,
+    ).toBe(404);
+
+    const again = await api("/devices/approvals", token, {
+      method: "POST",
+      json: { id: deviceA.json.id, name, platform, signPk, encPk },
+    });
+    expect(again.status).toBe(409);
+  });
+
+  test("a new recovery key is stored even when none existed", async () => {
+    await services.db.primary.execute(
+      `DELETE FROM recovery_wrap WHERE user_id = '${userId}'`,
+    );
+    expect(
+      (
+        await api("/keys/recovery", tokenA, {
+          method: "PUT",
+          device: deviceA.json.id,
+          json: { wrapped: b64(random(120)) },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await api("/keys/recovery", tokenA)).status).toBe(200);
   });
 });

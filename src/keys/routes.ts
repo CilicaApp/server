@@ -163,6 +163,10 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     );
     return c.json(request, 201);
   });
+  routes.delete("/devices/approvals/:id", async (c) => {
+    await keys.cancel(c.get("user").id, c.get("sessionId"), c.req.param("id"));
+    return c.body(null, 204);
+  });
   routes.get("/devices/approvals/:id/result", async (c) => {
     const result = await keys.approvalResult(
       c.get("user").id,
