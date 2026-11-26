@@ -10,6 +10,12 @@ import type { WebEditorFiles } from "./files.ts";
  */
 export type WebEditorState = "ready" | "off" | "not_installed" | "no_plan";
 
+/**
+ * How much of the web editor someone gets once it's `ready`: everything (their plan includes it),
+ * or only what's shared with them (guests don't pay, plan §9).
+ */
+export type WebEditorScope = "full" | "shared";
+
 /** How long a person's answer is kept, so every request from a browser doesn't recompute it. */
 const CACHE_MS = 30_000;
 /** Answers kept before stale ones are dropped. */
@@ -31,13 +37,23 @@ const MESSAGES: Record<Exclude<WebEditorState, "ready">, string> = {
  * stops browsers that are already open, within `CACHE_MS`.
  */
 export class WebEditorAccess {
-  private readonly people = new Map<string, { state: WebEditorState; at: number }>();
+  private readonly people = new Map<
+    string,
+    { state: WebEditorState; scope: WebEditorScope; at: number }
+  >();
+  /** Whether someone without the plan has notes shared with them; set by sharing. */
+  private guest: (userId: string) => Promise<boolean> = async () => false;
 
   constructor(
     private readonly settings: Settings,
     private readonly entitlements: Entitlements,
     readonly files: WebEditorFiles,
   ) {}
+
+  /** Lets people without the plan in for what's shared with them. */
+  allowGuests(check: (userId: string) => Promise<boolean>): void {
+    this.guest = check;
+  }
 
   /** Whether this server offers the web editor at all. */
   async serverState(): Promise<"ready" | "off" | "not_installed"> {
@@ -47,14 +63,26 @@ export class WebEditorAccess {
 
   /** Whether this person can use it now. */
   async forUser(userId: string): Promise<WebEditorState> {
+    return (await this.access(userId)).state;
+  }
+
+  /** Whether this person can use it now, and for everything or only what's shared with them. */
+  async access(
+    userId: string,
+  ): Promise<{ state: WebEditorState; scope: WebEditorScope }> {
     const server = await this.serverState();
-    if (server !== "ready") return server;
+    if (server !== "ready") return { state: server, scope: "full" };
     const cached = this.people.get(userId);
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.state;
+    if (cached && Date.now() - cached.at < CACHE_MS) return cached;
     const { features } = await this.entitlements.forUser(userId);
-    const state: WebEditorState = features.webEditor ? "ready" : "no_plan";
-    this.remember(userId, state);
-    return state;
+    const answer: { state: WebEditorState; scope: WebEditorScope } =
+      features.webEditor
+        ? { state: "ready", scope: "full" }
+        : (await this.guest(userId))
+          ? { state: "ready", scope: "shared" }
+          : { state: "no_plan", scope: "full" };
+    this.remember(userId, answer);
+    return answer;
   }
 
   /** Throws a 403 saying why, unless this person can use the web editor now. */
@@ -66,14 +94,17 @@ export class WebEditorAccess {
   }
 
   /** Keeps an answer, dropping stale ones once there are many. */
-  private remember(userId: string, state: WebEditorState): void {
+  private remember(
+    userId: string,
+    answer: { state: WebEditorState; scope: WebEditorScope },
+  ): void {
     const now = Date.now();
     if (this.people.size >= CACHE_LIMIT) {
       for (const [id, entry] of this.people) {
         if (now - entry.at >= CACHE_MS) this.people.delete(id);
       }
     }
-    this.people.set(userId, { state, at: now });
+    this.people.set(userId, { ...answer, at: now });
   }
 
   /** Forgets a person's cached answer (their entitlements changed). */

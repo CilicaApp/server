@@ -123,6 +123,8 @@ export type FeatureKey =
   | "backup"
   | "webEditor"
   | "sharing"
+  | "linkSharing"
+  | "collaboration"
   | "transcription"
   | "ai"
   | "remoteTasks";
@@ -374,4 +376,71 @@ export interface RemoteRun {
   errorCode: string | null;
   attempts: number;
   delivered: boolean;
+}
+
+// ---------- Sharing and reports ---------- //
+
+/** A shared link's role: 1 is "Can view", 2 is "Can edit". */
+export type LinkRole = 1 | 2;
+
+/** Why someone reported a link. */
+export type ReportReason =
+  "spam" | "harassment" | "illegal" | "malware" | "other";
+
+/** Where a report stands. */
+export type ReportStatus = "open" | "dismissed" | "revoked";
+
+export interface SharingOverview {
+  sharedSpaces: number;
+  members: number;
+  linksOn: number;
+  guests: number;
+  openReports: number;
+}
+
+export interface SharedSpaceRow {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  epoch: number;
+  createdAt: string;
+  members: number;
+  /** Stored size. Postgres `bigint`, so it can arrive as a string. */
+  bytes: number | string;
+  linkId: string | null;
+  linkRole: LinkRole | null;
+  openReports: number;
+}
+
+export interface SharedLinkRow {
+  id: string;
+  spaceId: string;
+  role: LinkRole;
+  createdAt: string;
+  disabledAt: string | null;
+  disabledReason: "owner" | "moderation" | null;
+  ownerId: string;
+  ownerEmail: string;
+  guests: number;
+  reports: number;
+}
+
+export interface ReportRow {
+  id: string;
+  linkId: string;
+  spaceId: string;
+  reason: ReportReason;
+  details: string | null;
+  /** Whether the reporter sent the link's key, so the note can be opened. */
+  withKey: boolean;
+  reporterId: string | null;
+  status: ReportStatus;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  linkRole: LinkRole;
+  linkOn: boolean;
+  ownerId: string | null;
+  ownerEmail: string | null;
+  ownerSuspended: boolean;
 }

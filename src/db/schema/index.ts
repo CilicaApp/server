@@ -6,3 +6,4 @@ export * from "./plans.ts";
 export * from "./sync.ts";
 export * from "./system.ts";
 export * from "./tasks.ts";
+export * from "./sharing.ts";

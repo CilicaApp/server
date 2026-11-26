@@ -722,7 +722,7 @@ function accountActions({
 type Actions = ReturnType<typeof accountActions>;
 
 /** Asks for the reason a suspension is recorded with. */
-function SuspendDialog({
+export function SuspendDialog({
   title,
   count,
   onClose,

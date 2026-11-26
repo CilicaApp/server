@@ -127,7 +127,7 @@ export function runnerRoutes(services: Services): Hono<AppEnv> {
     const docId = id(c.req.param("doc"), "note");
     const job = c.get("job");
     if (
-      (await services.sync.readableDocSpace(job.userId, docId)) !==
+      (await services.sync.readableDocSpace(actor(job), docId)).spaceId !==
       c.get("spaceId")
     )
       throw HttpError.notFound();

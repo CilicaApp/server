@@ -1,10 +1,12 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   customType,
   index,
   integer,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -31,8 +33,46 @@ export const accountKey = pgTable("account_key", {
     .references(() => user.id, { onDelete: "cascade" }),
   signPk: bytes().notNull(),
   encPk: bytes().notNull(),
+  /** Counts the rotations so far (crypto.md §15); 0 for the keys published at set-up. */
+  generation: integer().notNull().default(0),
   createdAt: createdAt(),
 });
+
+/**
+ * The signed statements that moved an account to new keys (crypto.md §15), one per generation
+ * after the first. Devices and contacts that pinned older keys follow them forward.
+ */
+export const accountRotation = pgTable(
+  "account_rotation",
+  {
+    userId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    generation: integer().notNull(),
+    statement: bytes().notNull(),
+    /** The keys it moved from, `sign_pk || enc_pk`, so older certificates can still be checked. */
+    previous: bytes().notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.generation] })],
+);
+
+/**
+ * New account keys sealed to one of the account's devices after a rotation (crypto.md §2 v2),
+ * until that device collects them. Only the device can open them.
+ */
+export const accountKeyHandoff = pgTable(
+  "account_key_handoff",
+  {
+    deviceId: uuid()
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    generation: integer().notNull(),
+    sealed: bytes().notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [primaryKey({ columns: [table.deviceId, table.generation] })],
+);
 
 /**
  * The account keys wrapped by the person's recovery secret (crypto.md §3). The server can't open
@@ -43,6 +83,8 @@ export const recoveryWrap = pgTable("recovery_wrap", {
     .primaryKey()
     .references(() => user.id, { onDelete: "cascade" }),
   wrapped: bytes().notNull(),
+  /** 1: the account keys under the recovery secret (§3); 2: the bundle sealed to its key (§3 v2). */
+  version: smallint().notNull().default(1),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -69,6 +111,8 @@ export const device = pgTable(
     certificate: bytes().notNull(),
     /** The creation time signed into the certificate, in milliseconds. */
     certifiedAtMs: bigint({ mode: "number" }).notNull(),
+    /** The account key generation whose signing key signed the certificate. */
+    generation: integer().notNull().default(0),
     sessionId: text(),
     createdAt: createdAt(),
     lastSeenAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -126,6 +170,12 @@ export const space = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     epoch: integer().notNull().default(0),
+    /**
+     * A shared space whose key someone may still hold who shouldn't get new content: a member
+     * left or was removed, a link was turned off, or a member's account keys rotated. The owner's
+     * next device online moves it to a new epoch.
+     */
+    rotationNeeded: boolean().notNull().default(false),
     createdAt: createdAt(),
   },
   (table) => [

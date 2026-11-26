@@ -12,6 +12,8 @@ export const featuresSchema = z
     backup: z.boolean(),
     webEditor: z.boolean(),
     sharing: z.boolean(),
+    linkSharing: z.boolean(),
+    collaboration: z.boolean(),
     transcription: z.boolean(),
     ai: z.boolean(),
     remoteTasks: z.boolean(),

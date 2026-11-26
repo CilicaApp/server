@@ -214,6 +214,10 @@ message Error {
 // The account's plan or features changed; fetch /api/v1/me again.
 message EntitlementsChanged {}
 
+// What's shared with the account changed: a note was shared with it or its access changed, someone
+// is waiting for a key from it, or one of its shared notes needs a new key. Fetch /api/v1/shares.
+message SharesChanged {}
+
 // The server is about to close this connection (deploy, overload). Reconnect after `retry_after_ms`.
 message GoingAway {
   uint32 retry_after_ms = 1;
@@ -229,5 +233,6 @@ message ServerFrame {
     EntitlementsChanged entitlements_changed = 6;
     GoingAway going_away = 7;
     Ping pong = 8;
+    SharesChanged shares_changed = 9;
   }
 }

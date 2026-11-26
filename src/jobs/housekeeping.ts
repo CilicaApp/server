@@ -9,7 +9,7 @@ export class Housekeeping {
 
   /** Registers the handlers and their schedules. Call on nodes with the `worker` role. */
   async register(): Promise<void> {
-    const { queue, sync, keys, metering, logger } = this.services;
+    const { queue, sync, keys, metering, sharing, logger } = this.services;
 
     // Uploads that were started but never finished
     queue.register("housekeeping.blobs", async () => {
@@ -29,6 +29,17 @@ export class Housekeeping {
       "housekeeping.approvals",
       "23 * * * *",
       "housekeeping.approvals",
+    );
+
+    // Invites to shared notes that passed their date
+    queue.register("housekeeping.invites", async () => {
+      const closed = await sharing.sweepInvites();
+      if (closed > 0) logger.info("closed expired invites", { count: closed });
+    });
+    await queue.schedule(
+      "housekeeping.invites",
+      "29 * * * *",
+      "housekeeping.invites",
     );
 
     // Usage ledger partitions for the coming months, created well before they're needed

@@ -17,6 +17,7 @@ import { transcriptionRoutes } from "../transcription/routes.ts";
 import { WebEditor } from "../web-editor/routes.ts";
 import { WebPages } from "../web/pages.ts";
 import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
+import { linkRoutes, shareRoutes } from "../sharing/routes.ts";
 import { sameOriginWrites } from "./origin.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
@@ -157,18 +158,23 @@ export class HttpApp {
     });
 
     // Versioned client API; the AI gateway first, since it also accepts sign-in as `x-api-key`,
-    // then the task runner's routes, which sign in with a job token
+    // then the task runner's routes, which sign in with a job token. A sub-app's middleware
+    // reaches every later route under its prefix, so the order matters
     app.route("/api/v1", aiRoutes(services));
     app.route("/api/v1/runner", runnerRoutes(services));
+
+    // Routes that also take a shared link's session, ahead of the ones that need an account
+    app.route("/api/v1/links", linkRoutes(services));
+    app.route("/api/v1/sync", syncRoutes(services));
+    app.route("/api/v1/realtime", realtimeRoutes(services));
+    app.route("/api/v1/shares", shareRoutes(services));
+
     app.route("/api/v1", taskRoutes(services));
     app.route("/api/v1", accountRoutes(services));
-
     app.route("/api/v1", keyRoutes(services));
     if (services.blobStore instanceof DiskBlobStore) {
       app.route("/blob-data", diskBlobRoutes(services.blobStore));
     }
-    app.route("/api/v1/sync", syncRoutes(services));
-    app.route("/api/v1/realtime", realtimeRoutes(services));
     app.route("/api/v1/transcribe", transcriptionRoutes(services));
 
     // First-run setup of the owner account

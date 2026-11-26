@@ -21,6 +21,11 @@ export const EVENTS = [
   "entitlement.expiring",
   "usage.threshold_reached",
   "usage.period_closed",
+  "share.created",
+  "share.deleted",
+  "link.created",
+  "link.disabled",
+  "link.revoked",
   "link.reported",
   "remote_task.run_failed",
 ] as const;

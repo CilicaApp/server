@@ -81,6 +81,25 @@ export class EmailTemplates {
     );
   }
 
+  /**
+   * Tells someone a note was shared with them. It carries no key: they sign up or sign in, and
+   * the sharer's device shares the key once they have one of their own.
+   */
+  async shareInvite(to: string, url: string, sharer: string): Promise<Email> {
+    const name = await this.serverName();
+    const who = sharer.trim() || "Someone";
+    return actionEmail(
+      to,
+      `${who} shared a note with you`,
+      [
+        `${who} shared a note with you on ${name}.`,
+        `Sign in or create an account with this email address to open it, in your browser or in the Cilica app. Notes on ${name} are end-to-end encrypted, so it opens once ${who}'s computer has shared the key with your account.`,
+      ],
+      { label: "Open Cilica", url },
+      "If you weren't expecting this, you can ignore this email.",
+    );
+  }
+
   /** Invites someone to create an account on this server. */
   async invite(to: string, url: string, inviter?: string): Promise<Email> {
     const name = await this.serverName();

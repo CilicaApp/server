@@ -18,6 +18,8 @@ export type PlanFeatures = Partial<
     | "backup"
     | "webEditor"
     | "sharing"
+    | "linkSharing"
+    | "collaboration"
     | "transcription"
     | "ai"
     | "remoteTasks",

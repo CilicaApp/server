@@ -9,10 +9,9 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
-import { requireDevice, type DeviceEnv } from "../keys/routes.ts";
+import { type ActorEnv, requireActor } from "../sharing/actor.ts";
 import { HttpError } from "../http/errors.ts";
 import type { AppEnv } from "../http/app.ts";
-import { requireSession } from "../http/session.ts";
 import {
   BlobTicketSchema,
   BlobUploadSchema,
@@ -128,7 +127,7 @@ export function docLogMessage(
  */
 export function syncRoutes(services: Services): Hono<AppEnv> {
   const sync = services.sync;
-  const routes = new Hono<DeviceEnv>();
+  const routes = new Hono<ActorEnv>();
 
   routes.use(
     "*",
@@ -143,12 +142,8 @@ export function syncRoutes(services: Services): Hono<AppEnv> {
       },
     }),
   );
-  routes.use("*", requireSession(services.auth));
-  routes.use("*", requireDevice(services));
-  const actor = (c: Context<DeviceEnv>) => ({
-    userId: c.get("user").id,
-    deviceId: c.get("deviceId"),
-  });
+  routes.use("*", requireActor(services));
+  const actor = (c: Context<ActorEnv>) => c.get("actor");
 
   // Push records and document updates
   routes.post("/push", async (c) => {

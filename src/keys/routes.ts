@@ -9,14 +9,15 @@ import type { Keys } from "./keys.ts";
 // ---------- Encoding ---------- //
 
 /** Bytes travel as unpadded base64url strings in JSON. */
-const b64 = z
+export const b64 = z
   .string()
   .max(8192)
   .regex(/^[A-Za-z0-9_-]*$/, "must be base64url")
   .transform((value) => new Uint8Array(Buffer.from(value, "base64url")));
 
 /** Encodes bytes for a JSON response. */
-const enc = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+export const enc = (value: Uint8Array) =>
+  Buffer.from(value).toString("base64url");
 
 const uuid = z.uuid();
 
@@ -50,7 +51,7 @@ async function allowPlatform(
 }
 
 /** Parses a JSON body or throws a 400 that says which field is wrong. */
-async function parse<T extends z.ZodType>(
+export async function parse<T extends z.ZodType>(
   schema: T,
   request: Request,
 ): Promise<z.output<T>> {
@@ -123,6 +124,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
         signPk: b64,
         encPk: b64,
         recoveryWrap: b64,
+        recoveryVersion: z.number().int().optional(),
         device: certifiedDeviceSchema,
         personalSpace: z.object({
           id: uuid,
@@ -141,13 +143,67 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     c.json({ wrapped: enc(await keys.recovery(c.get("user").id)) }),
   );
   routes.put("/keys/recovery", device, async (c) => {
-    const body = await parse(z.object({ wrapped: b64 }), c.req.raw);
+    const body = await parse(
+      z.object({ wrapped: b64, version: z.number().int().optional() }),
+      c.req.raw,
+    );
     await keys.replaceRecovery(
       c.get("user").id,
       c.get("deviceId"),
       body.wrapped,
+      body.version,
     );
     return c.json({ ok: true });
+  });
+
+  // Moving the account to new keys after a device was removed, and collecting them elsewhere
+  routes.post("/keys/rotate", device, async (c) => {
+    const body = await parse(
+      z.object({
+        statement: b64,
+        devices: z
+          .array(
+            z.object({
+              id: uuid,
+              certificate: b64,
+              certifiedAtMs: z.number().int().positive(),
+            }),
+          )
+          .min(1)
+          .max(200),
+        handoffs: z.array(z.object({ deviceId: uuid, sealed: b64 })).max(200),
+        recoveryWrap: b64.nullable(),
+        personalSpace: z.object({
+          epoch: z.number().int().min(1),
+          grant: z.object({ wrapped: b64, signature: b64 }),
+          wrappedPrevious: b64,
+        }),
+      }),
+      c.req.raw,
+    );
+    const userId = c.get("user").id;
+    const result = await keys.rotateAccount(userId, c.get("deviceId"), body);
+    await services.sharing.afterAccountRotation(userId);
+    return c.json(result);
+  });
+  routes.get("/keys/handoff", device, async (c) => {
+    const handoff = await keys.handoff(c.get("user").id, c.get("deviceId"));
+    return c.json({
+      handoff: handoff
+        ? { generation: handoff.generation, sealed: enc(handoff.sealed) }
+        : null,
+    });
+  });
+  routes.delete("/keys/handoff/:generation", device, async (c) => {
+    const generation = Number(c.req.param("generation"));
+    if (!Number.isSafeInteger(generation) || generation < 0)
+      throw HttpError.badRequest("That generation isn't valid.");
+    await keys.collectedHandoff(
+      c.get("user").id,
+      c.get("deviceId"),
+      generation,
+    );
+    return c.body(null, 204);
   });
   routes.post("/devices/recovered", async (c) => {
     const device = await parse(certifiedDeviceSchema, c.req.raw);
@@ -299,9 +355,15 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
       ? {
           signPk: enc(status.account.signPk),
           encPk: enc(status.account.encPk),
+          generation: status.account.generation,
+          rotations: status.account.rotations.map((row) => ({
+            statement: enc(row.statement),
+            previous: enc(row.previous),
+          })),
         }
       : null,
     hasRecovery: status.hasRecovery,
+    recoveryVersion: status.recoveryVersion,
     devices: status.devices.map(deviceJson),
     removedDevices: status.removedDevices.map((row) => ({
       ...row,
@@ -321,6 +383,7 @@ function deviceJson(row: {
   encPk: Uint8Array;
   certificate: Uint8Array;
   certifiedAtMs: number;
+  generation: number;
   createdAt: Date;
   lastSeenAt: Date;
 }) {
