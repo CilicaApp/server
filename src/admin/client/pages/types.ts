@@ -344,7 +344,7 @@ export interface RemoteTasksOverview {
   offered: boolean;
   concurrency: number;
   maxRunMinutes: number;
-  tasks: { total: number; waitingForOwner: number };
+  tasks: { total: number; waitingForOwner: number; pausedByPlan: number };
   last24h: {
     queued: number;
     running: number;

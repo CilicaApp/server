@@ -19,6 +19,7 @@ import {
 } from "../sync/routes.ts";
 import { type JobClaims, JobTokens } from "./job-tokens.ts";
 import { registerSchema, rescheduleSchema } from "./remote-tasks.ts";
+import { RUN_ATTEMPTS, RUN_QUEUE } from "./task-runner-worker.ts";
 
 /** Parses a JSON body or throws a 400 that says which field is wrong. */
 async function parse<T extends z.ZodType>(
@@ -171,6 +172,7 @@ function runnerJson(
  * - `PUT /tasks/remote/:id`: hands over a task key with its schedule.
  * - `PATCH /tasks/remote/:id`: a new schedule.
  * - `DELETE /tasks/remote/:id`: destroys the task key.
+ * - `POST /tasks/remote/:id/run`: Run now, on the server, like a scheduled run.
  * - `POST /tasks/remote/runs/:id/ack`: an outcome was collected.
  */
 export function taskRoutes(services: Services): Hono<AppEnv> {
@@ -209,6 +211,17 @@ export function taskRoutes(services: Services): Hono<AppEnv> {
     await remote.remove(c.get("user").id, taskId(c.req.param("id")));
     return c.json({ ok: true });
   });
+  routes.post("/tasks/remote/:id/run", async (c) =>
+    c.json(
+      await remote.runNow(
+        c.get("user").id,
+        taskId(c.req.param("id")),
+        RUN_QUEUE,
+        RUN_ATTEMPTS,
+      ),
+      202,
+    ),
+  );
   routes.post("/tasks/remote/runs/:id/ack", async (c) => {
     await remote.acknowledge(c.get("user").id, id(c.req.param("id"), "run"));
     return c.json({ ok: true });

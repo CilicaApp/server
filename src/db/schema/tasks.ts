@@ -39,9 +39,13 @@ export type RemoteSchedule =
   | { type: "weekly"; weekday: number; hour: number; minute: number }
   | { type: "every_n_days"; days: number; hour: number; minute: number };
 
-/** Why a task's key can't be used any more. */
+/**
+ * Why a task doesn't run: its key can't be used any more (`space_key_rotated`,
+ * `runner_key_changed`, `refused`), or its owner's plan stopped including server runs
+ * (`plan_lapsed`), which keeps the key and clears itself when the plan comes back.
+ */
 export type RemoteTaskReason =
-  "space_key_rotated" | "runner_key_changed" | "refused";
+  "space_key_rotated" | "runner_key_changed" | "refused" | "plan_lapsed";
 
 // ---------- Remote tasks ---------- //
 

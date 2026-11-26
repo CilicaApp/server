@@ -16,6 +16,7 @@ import type { Settings } from "../settings/settings.ts";
 import type { Webhooks } from "../webhooks/webhooks.ts";
 import type { JobTokens } from "./job-tokens.ts";
 import {
+  includesServerRuns,
   RESULT_TTL_MS,
   RUN_HISTORY_MS,
   type RemoteTasks,
@@ -145,13 +146,27 @@ export class TaskRunnerWorker {
    * owner's devices see why. Returns how many runs were started.
    */
   async dispatch(now = new Date()): Promise<number> {
-    const { remoteTasks } = this.parts;
+    const { remoteTasks, entitlements } = this.parts;
     let started = 0;
+    // Each owner's plan, once per dispatch
+    const features = new Map<
+      string,
+      Promise<Record<string, boolean | undefined>>
+    >();
+    const plans = (userId: string) => {
+      if (!features.has(userId))
+        features.set(
+          userId,
+          entitlements.forUser(userId).then((e) => e.features),
+        );
+      return features.get(userId)!;
+    };
     await this.parts.db.sql.begin(async (tx) => {
       // Due tasks, locked so no other node starts them too
       const due = await tx`
         SELECT t.id, t.user_id, t.schedule, t.time_zone, t.next_run_at, t.last_scheduled_at, t.key_epoch, t.reason,
-               s.epoch AS space_epoch, k.retired_at
+               s.epoch AS space_epoch, k.retired_at,
+               EXISTS (SELECT 1 FROM remote_task_run r WHERE r.task_id = t.id AND r.status IN ('queued', 'running')) AS busy
         FROM remote_task t
         LEFT JOIN space s ON s.owner_id = t.user_id AND s.kind = 'personal'
         LEFT JOIN runner_key k ON k.id = t.runner_key_id
@@ -171,8 +186,13 @@ export class TaskRunnerWorker {
         const lastScheduled = task.last_scheduled_at
           ? new Date(task.last_scheduled_at)
           : null;
+        // A plan without server runs pauses the task, keeping its key; one that has them again
+        // clears the pause by itself
+        const entitled = includesServerRuns(await plans(task.user_id));
+        const stored =
+          task.reason === "plan_lapsed" && entitled ? null : task.reason;
         const reason =
-          task.reason ??
+          (!entitled ? "plan_lapsed" : stored) ??
           (task.retired_at
             ? "runner_key_changed"
             : task.key_epoch < (task.space_epoch ?? 0)
@@ -187,6 +207,12 @@ export class TaskRunnerWorker {
           continue;
         }
 
+        // A run still in progress (Run now, or a slow one) takes this turn too
+        if (task.busy) {
+          await tx`UPDATE remote_task SET next_run_at = ${next}, reason = NULL WHERE id = ${task.id}`;
+          continue;
+        }
+
         // One run per scheduled time, even if two dispatchers raced
         const runId = Bun.randomUUIDv7();
         await tx`
@@ -196,7 +222,7 @@ export class TaskRunnerWorker {
           INSERT INTO job (id, queue, payload, run_at, dedupe_key, fairness_key, max_attempts)
           VALUES (${Bun.randomUUIDv7()}, ${RUN_QUEUE}, ${{ runId }}, ${now}, ${`${task.id}:${scheduledFor.toISOString()}`}, ${task.user_id}, ${RUN_ATTEMPTS})
           ON CONFLICT (queue, dedupe_key) DO NOTHING`;
-        await tx`UPDATE remote_task SET next_run_at = ${next}, last_scheduled_at = ${scheduledFor} WHERE id = ${task.id}`;
+        await tx`UPDATE remote_task SET next_run_at = ${next}, last_scheduled_at = ${scheduledFor}, reason = NULL WHERE id = ${task.id}`;
         started++;
       }
     });
@@ -229,8 +255,17 @@ export class TaskRunnerWorker {
     const task = await remoteTasks.row(run.taskId);
     if (!task) return this.finish(run, "failed", "task_gone");
     const { features } = await entitlements.forUser(run.userId);
-    if (!features.remoteTasks || !features.ai)
-      return this.finish(run, "failed", "not_included");
+    if (!includesServerRuns(features)) {
+      // The plan lapsed after the run was queued: pause, keep the key, and drop the run quietly
+      await db.primary
+        .update(remoteTask)
+        .set({ reason: "plan_lapsed" })
+        .where(eq(remoteTask.id, task.id));
+      await db.primary
+        .delete(remoteTaskRun)
+        .where(eq(remoteTaskRun.id, run.id));
+      return;
+    }
     const runner = await runnerKeys.active();
     if (!runner || runner.id !== task.runnerKeyId) {
       await db.primary

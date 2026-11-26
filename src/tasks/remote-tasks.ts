@@ -94,11 +94,23 @@ export type RescheduleInput = z.output<typeof rescheduleSchema>;
 /** A remote task as its owner's devices and the dashboard see it. Never the key. */
 export interface RemoteTaskView {
   taskId: string;
-  status: "active" | "needs_key";
+  /**
+   * `active`; `needs_key` when its key can't be used; `paused` while the owner's plan doesn't
+   * include server runs (the key is kept, and it resumes by itself).
+   */
+  status: "active" | "needs_key" | "paused";
   reason: string | null;
+  /** A run started and not finished yet (a scheduled one, or Run now). */
+  activeRun: ActiveRun | null;
   keyEpoch: number;
   nextRunAt: string | null;
   lastRunAt: string | null;
+}
+
+/** A run that hasn't finished. */
+export interface ActiveRun {
+  runId: string;
+  status: "queued" | "running";
 }
 
 /** How long a node's runner heartbeat counts as healthy. */
@@ -160,7 +172,7 @@ export class RemoteTasks {
   async runnerFor(userId: string): Promise<PublicRunner | null> {
     if (!(await this.offered())) return null;
     const { features } = await this.entitlements.forUser(userId);
-    if (!features.remoteTasks || !features.ai) return null;
+    if (!includesServerRuns(features)) return null;
     return this.runnerKeys.active();
   }
 
@@ -178,7 +190,7 @@ export class RemoteTasks {
   ): Promise<RemoteTaskView> {
     // The plan and the runner
     const { features, quotas } = await this.entitlements.forUser(userId);
-    if (!features.remoteTasks || !features.ai)
+    if (!includesServerRuns(features))
       throw new HttpError(
         402,
         "not_included",
@@ -299,6 +311,88 @@ export class RemoteTasks {
     if (deleted.length === 0) throw HttpError.notFound();
   }
 
+  // ---------- Run now ---------- //
+
+  /**
+   * Starts a run straight away, as if it were due: it is queued for the task runner, metered
+   * and collected like a scheduled run. Refused while another run of the task is queued or
+   * running (the task's row is locked, so a scheduled start can't slip in between), while the
+   * plan doesn't include server runs, and while the key can't be used.
+   */
+  async runNow(
+    userId: string,
+    taskId: string,
+    queue: string,
+    attempts: number,
+  ): Promise<ActiveRun> {
+    // The plan and the key first
+    const row = await this.row(taskId);
+    if (!row || row.userId !== userId) throw HttpError.notFound();
+    const { features } = await this.entitlements.forUser(userId);
+    if (!includesServerRuns(features))
+      throw new HttpError(
+        402,
+        "plan_paused",
+        "Your plan doesn't include server runs any more, so this task is paused. Run it on this computer, or upgrade your plan.",
+      );
+    const personal = await this.personalSpace(userId);
+    const view = toView(
+      row,
+      personal?.epoch ?? 0,
+      (await this.runnerKeys.active())?.id,
+    );
+    if (view.status !== "active")
+      throw new HttpError(
+        409,
+        "needs_key",
+        "The server can't run this task until it has a new key. Turn on server runs again in the task's settings.",
+      );
+
+    // One run at a time, with the task locked against the dispatcher
+    const runId = Bun.randomUUIDv7();
+    await this.db.sql.begin(async (tx) => {
+      await tx`SELECT id FROM remote_task WHERE id = ${taskId} FOR UPDATE`;
+      const [busy] = await tx`
+        SELECT id FROM remote_task_run WHERE task_id = ${taskId} AND status IN ('queued', 'running') LIMIT 1`;
+      if (busy)
+        throw new HttpError(
+          409,
+          "run_in_progress",
+          "This task is already running on the server. Its report arrives when it finishes.",
+        );
+      await tx`
+        INSERT INTO remote_task_run (id, task_id, user_id, status, scheduled_for)
+        VALUES (${runId}, ${taskId}, ${userId}, 'queued', now())`;
+      await tx`
+        INSERT INTO job (id, queue, payload, dedupe_key, fairness_key, max_attempts)
+        VALUES (${Bun.randomUUIDv7()}, ${queue}, ${{ runId }}, ${`${taskId}:now:${runId}`}, ${userId}, ${attempts})`;
+    });
+    return { runId, status: "queued" };
+  }
+
+  /** The account's runs that haven't finished, by task. */
+  private async activeRuns(userId: string): Promise<Map<string, ActiveRun>> {
+    const rows = await this.db.primary
+      .select({
+        runId: remoteTaskRun.id,
+        taskId: remoteTaskRun.taskId,
+        status: remoteTaskRun.status,
+      })
+      .from(remoteTaskRun)
+      .where(
+        and(
+          eq(remoteTaskRun.userId, userId),
+          inArray(remoteTaskRun.status, ["queued", "running"]),
+        ),
+      );
+    return new Map(
+      rows.map((row) => [
+        row.taskId,
+        { runId: row.runId, status: row.status as ActiveRun["status"] },
+      ]),
+    );
+  }
+
   // ---------- The owner's devices ---------- //
 
   /** The account's server-run tasks, and every run outcome not collected yet. */
@@ -307,6 +401,7 @@ export class RemoteTasks {
       .select()
       .from(remoteTask)
       .where(eq(remoteTask.userId, userId));
+    const active = await this.activeRuns(userId);
     const personal = await this.personalSpace(userId);
     const runner = await this.runnerKeys.active();
     const runs = await this.db.primary
@@ -330,7 +425,9 @@ export class RemoteTasks {
       .orderBy(remoteTaskRun.finishedAt)
       .limit(100);
     return {
-      tasks: rows.map((row) => toView(row, personal?.epoch ?? 0, runner?.id)),
+      tasks: rows.map((row) =>
+        toView(row, personal?.epoch ?? 0, runner?.id, active.get(row.id)),
+      ),
       runs: runs.map((run) => ({
         ...run,
         envelope: run.envelope
@@ -386,7 +483,11 @@ export class RemoteTasks {
       .select({
         total: count(),
         waiting:
-          sql<number>`count(*) FILTER (WHERE ${remoteTask.reason} IS NOT NULL)`.mapWith(
+          sql<number>`count(*) FILTER (WHERE ${remoteTask.reason} IS NOT NULL AND ${remoteTask.reason} != 'plan_lapsed')`.mapWith(
+            Number,
+          ),
+        paused:
+          sql<number>`count(*) FILTER (WHERE ${remoteTask.reason} = 'plan_lapsed')`.mapWith(
             Number,
           ),
       })
@@ -409,7 +510,11 @@ export class RemoteTasks {
       offered: await this.offered(),
       concurrency: await this.settings.get("remoteTasks.concurrency"),
       maxRunMinutes: await this.settings.get("remoteTasks.maxRunMinutes"),
-      tasks: { total: tasks?.total ?? 0, waitingForOwner: tasks?.waiting ?? 0 },
+      tasks: {
+        total: tasks?.total ?? 0,
+        waitingForOwner: tasks?.waiting ?? 0,
+        pausedByPlan: tasks?.paused ?? 0,
+      },
       last24h: {
         queued: byStatus.queued ?? 0,
         running: byStatus.running ?? 0,
@@ -477,8 +582,9 @@ export class RemoteTasks {
       .where(eq(remoteTask.userId, userId));
     const personal = await this.personalSpace(userId);
     const runner = await this.runnerKeys.active();
+    const active = await this.activeRuns(userId);
     return rows.map((row) => ({
-      ...toView(row, personal?.epoch ?? 0, runner?.id),
+      ...toView(row, personal?.epoch ?? 0, runner?.id, active.get(row.id)),
       scheduleType: row.schedule.type,
       createdAt: row.createdAt.toISOString(),
     }));
@@ -551,11 +657,12 @@ function keyContext(taskId: string): string {
   return `remote-task-key:${taskId}`;
 }
 
-/** A task row as its owner sees it: why its key can't be used, worked out now. */
+/** A task row as its owner sees it: why it doesn't run, worked out now, and any run in progress. */
 function toView(
   row: typeof remoteTask.$inferSelect,
   epoch: number,
   activeRunner: string | undefined,
+  activeRun: ActiveRun | null = null,
 ): RemoteTaskView {
   const reason =
     row.reason ??
@@ -566,10 +673,20 @@ function toView(
         : null);
   return {
     taskId: row.id,
-    status: reason ? "needs_key" : "active",
+    status:
+      reason === "plan_lapsed" ? "paused" : reason ? "needs_key" : "active",
     reason,
+    activeRun,
     keyEpoch: row.keyEpoch,
     nextRunAt: reason ? null : row.nextRunAt.toISOString(),
     lastRunAt: row.lastScheduledAt?.toISOString() ?? null,
   };
+}
+
+/** Whether a plan's features let its account run tasks on the server. */
+export function includesServerRuns(features: {
+  remoteTasks?: boolean;
+  ai?: boolean;
+}): boolean {
+  return features.remoteTasks === true && features.ai === true;
 }

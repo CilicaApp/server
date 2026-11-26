@@ -34,6 +34,7 @@ const CODES: Record<string, string> = {
   task_failed: "The task ran into a problem (its owner sees why)",
   timed_out: "Took longer than the limit",
   not_included: "Plan doesn't include remote tasks",
+  plan_paused: "Paused: plan doesn't include server runs",
   runner_unavailable: "Runner didn't start or crashed",
   server_unreachable: "Runner couldn't reach the API",
   key_outdated: "Owner's key changed; waiting for a computer",
@@ -235,6 +236,11 @@ export function RemoteTasksSection() {
             label: "Waiting for their owner",
             value: number(data?.tasks.waitingForOwner ?? 0),
             note: "Need a new key from a computer",
+          },
+          {
+            label: "Paused by plan",
+            value: number(data?.tasks.pausedByPlan ?? 0),
+            note: "Resume when the plan includes server runs again",
           },
           {
             label: "Finished today",

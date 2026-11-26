@@ -787,3 +787,164 @@ describe("administration", () => {
     }
   });
 });
+
+describe("a plan without server runs", () => {
+  test("pauses the task without failing runs, keeps its key, and resumes on its own", async () => {
+    const me = await readyAccount(server);
+    const { taskId } = await handOver(me);
+    const [before] = await db
+      .select()
+      .from(remoteTask)
+      .where(eq(remoteTask.id, taskId));
+
+    // The plan lapses: dispatch after dispatch, no run and no failure, just paused
+    const [lapse] = await db
+      .insert(entitlement)
+      .values({
+        subjectType: "user",
+        subjectId: me.userId,
+        planId: "rt-none",
+        source: "test",
+      })
+      .returning();
+    for (let i = 0; i < 3; i++) {
+      await due(taskId);
+      await worker.dispatch();
+    }
+    expect(
+      await db
+        .select()
+        .from(remoteTaskRun)
+        .where(eq(remoteTaskRun.taskId, taskId)),
+    ).toHaveLength(0);
+    const paused = await body(await me.api("/tasks/remote"));
+    expect(paused.tasks[0]).toMatchObject({
+      taskId,
+      status: "paused",
+      reason: "plan_lapsed",
+      nextRunAt: null,
+    });
+    expect(paused.runs).toHaveLength(0);
+    const [kept] = await db
+      .select()
+      .from(remoteTask)
+      .where(eq(remoteTask.id, taskId));
+    expect(kept!.sealedKey).toBe(before!.sealedKey);
+    const overview = await services.remoteTasks.overview();
+    expect(overview.tasks.pausedByPlan).toBeGreaterThan(0);
+    const run = await me.api(`/tasks/remote/${taskId}/run`, {
+      method: "POST",
+      json: {},
+    });
+    expect((await body(run)).error.code).toBe("plan_paused");
+
+    // The plan comes back: the next due time runs with the same key
+    await db.delete(entitlement).where(eq(entitlement.id, lapse!.id));
+    await due(taskId);
+    expect(await worker.dispatch()).toBe(1);
+    expect((await body(await me.api("/tasks/remote"))).tasks[0]).toMatchObject({
+      status: "active",
+      reason: null,
+    });
+    expect(await runOf(taskId)).toMatchObject({ status: "queued" });
+  });
+
+  test("a run queued just before the plan lapsed is dropped quietly", async () => {
+    const me = await readyAccount(server);
+    const { taskId } = await handOver(me);
+    await due(taskId);
+    await worker.dispatch();
+    const run = await runOf(taskId);
+    await db.insert(entitlement).values({
+      subjectType: "user",
+      subjectId: me.userId,
+      planId: "rt-none",
+      source: "test",
+    });
+    await work(run.id);
+    expect(
+      await db
+        .select()
+        .from(remoteTaskRun)
+        .where(eq(remoteTaskRun.taskId, taskId)),
+    ).toHaveLength(0);
+    expect((await body(await me.api("/tasks/remote"))).tasks[0].status).toBe(
+      "paused",
+    );
+  });
+});
+
+describe("run now", () => {
+  test("queues a run straight away, once at a time, collected like a scheduled one", async () => {
+    const me = await readyAccount(server);
+    const { taskId } = await handOver(me);
+    const started = await me.api(`/tasks/remote/${taskId}/run`, {
+      method: "POST",
+      json: {},
+    });
+    expect(started.status).toBe(202);
+    const { runId, status } = await body(started);
+    expect(status).toBe("queued");
+    const jobs = await db.select().from(job).where(eq(job.queue, RUN_QUEUE));
+    expect(
+      jobs.filter((row) => row.dedupeKey === `${taskId}:now:${runId}`),
+    ).toHaveLength(1);
+
+    // The owner's devices see it in progress; a second Run now, or the schedule, doesn't add one
+    expect(
+      (await body(await me.api("/tasks/remote"))).tasks[0].activeRun,
+    ).toEqual({ runId, status: "queued" });
+    const again = await me.api(`/tasks/remote/${taskId}/run`, {
+      method: "POST",
+      json: {},
+    });
+    expect(again.status).toBe(409);
+    expect((await body(again)).error.code).toBe("run_in_progress");
+    await due(taskId);
+    await worker.dispatch();
+    expect(
+      await db
+        .select()
+        .from(remoteTaskRun)
+        .where(eq(remoteTaskRun.taskId, taskId)),
+    ).toHaveLength(1);
+
+    // It runs and its result waits like any run
+    answer({ outcome: "succeeded", envelope: "bm93", epoch: 0 });
+    await work(runId);
+    const listed = await body(await me.api("/tasks/remote"));
+    expect(listed.tasks[0].activeRun).toBeNull();
+    expect(listed.runs).toEqual([
+      expect.objectContaining({ runId, status: "succeeded", envelope: "bm93" }),
+    ]);
+    expect(
+      (
+        await me.api(`/tasks/remote/${taskId}/run`, {
+          method: "POST",
+          json: {},
+        })
+      ).status,
+    ).toBe(202);
+  });
+
+  test("is refused for someone else's task or one whose key can't be used", async () => {
+    const me = await readyAccount(server);
+    const other = await readyAccount(server);
+    const { taskId } = await handOver(other);
+    expect(
+      (
+        await me.api(`/tasks/remote/${taskId}/run`, {
+          method: "POST",
+          json: {},
+        })
+      ).status,
+    ).toBe(404);
+    const mine = await handOver(me);
+    await db.update(space).set({ epoch: 1 }).where(eq(space.id, me.spaceId));
+    const refused = await me.api(`/tasks/remote/${mine.taskId}/run`, {
+      method: "POST",
+      json: {},
+    });
+    expect((await body(refused)).error.code).toBe("needs_key");
+  });
+});
