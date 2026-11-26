@@ -76,6 +76,7 @@ export interface AccountDetail {
   devices: number;
   sessions: number;
   passkeys: number;
+  passkeyUnlocks: number;
   hasPassword: boolean;
   organizations: Array<{ id: string; name: string; role: string }>;
   entitlements: Effective;
