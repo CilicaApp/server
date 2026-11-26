@@ -21,6 +21,7 @@ import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import type { Settings } from "../settings/settings.ts";
 import { ADMIN_ROLES } from "./roles.ts";
+import { SignupPolicy } from "./signup-policy.ts";
 
 /** The OAuth client id the desktop app uses for device authorization. */
 export const DESKTOP_CLIENT_ID = "cilica-desktop";
@@ -281,32 +282,6 @@ async function assertSignupAllowed(
   settings: Settings,
   email: string,
 ): Promise<void> {
-  const policy = await settings.get("signup.policy");
-
-  switch (policy) {
-    // Anyone can sign up
-    case "open":
-      return;
-
-    // Only allowed email domains
-    case "domains": {
-      const domain = email.split("@").pop()?.toLowerCase() ?? "";
-      const allowed = await settings.get("signup.allowedDomains");
-      if (allowed.includes(domain)) return;
-      throw new APIError("FORBIDDEN", {
-        message:
-          "This server only lets people with certain email addresses sign up. Ask its admin for an invite.",
-      });
-    }
-
-    // Invite only, or closed
-    case "invite":
-      throw new APIError("FORBIDDEN", {
-        message: "This server is invite only. Ask its admin for an invite.",
-      });
-    case "closed":
-      throw new APIError("FORBIDDEN", {
-        message: "This server isn't taking new accounts.",
-      });
-  }
+  const refusal = await new SignupPolicy(settings).refusal(email);
+  if (refusal) throw new APIError("FORBIDDEN", { message: refusal });
 }

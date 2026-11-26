@@ -523,6 +523,10 @@ describe("shared spaces", () => {
 // ---------- Invites ---------- //
 
 describe("invites", () => {
+  // Invites to people without an account need a server that lets them sign up
+  beforeAll(() => services.settings.set("signup.policy", "open", SYSTEM));
+  afterAll(() => services.settings.set("signup.policy", "invite", SYSTEM));
+
   test("an invite carries no key; the owner's device wraps it once the invitee has keys", async () => {
     const owner = await readyAccount(server);
     const spaceId = await share(owner);
@@ -530,7 +534,7 @@ describe("invites", () => {
     sent.length = 0;
     const invited = await owner.api(`/shares/${spaceId}/people`, {
       method: "POST",
-      json: { email, role: ROLE.editor },
+      json: { email, role: ROLE.editor, invite: true },
     });
     expect(invited.status).toBe(201);
     const invite = (await body(invited)).invite;
@@ -594,7 +598,11 @@ describe("invites", () => {
       await body(
         await owner.api(`/shares/${spaceId}/people`, {
           method: "POST",
-          json: { email: uniqueEmail("cancelled"), role: ROLE.viewer },
+          json: {
+            email: uniqueEmail("cancelled"),
+            role: ROLE.viewer,
+            invite: true,
+          },
         }),
       )
     ).invite;
@@ -613,13 +621,83 @@ describe("invites", () => {
     const email = uniqueEmail("late");
     await owner.api(`/shares/${spaceId}/people`, {
       method: "POST",
-      json: { email, role: ROLE.viewer },
+      json: { email, role: ROLE.viewer, invite: true },
     });
     await services.db
       .sql`update space_invite set expires_at = now() - interval '1 minute' where email = ${email}`;
     expect(await services.sharing.sweepInvites()).toBeGreaterThan(0);
     const late = await readyAccount(server, { email });
     expect((await body(await late.api("/shares"))).shared).toEqual([]);
+  });
+
+  test("nobody with that email: nothing is created, and the answer says whether they could sign up", async () => {
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const add = (email: string, invite?: boolean) =>
+      owner.api(`/shares/${spaceId}/people`, {
+        method: "POST",
+        json: { email, role: ROLE.viewer, invite },
+      });
+    sent.length = 0;
+
+    // Open sign-up: no invite until the owner asks for one
+    const open = uniqueEmail("nobody");
+    const asked = await add(open);
+    expect(asked.status).toBe(200);
+    expect(await body(asked)).toEqual({
+      noAccount: { email: open, canSignUp: true },
+    });
+    expect(sent).toHaveLength(0);
+    expect((await body(await owner.api(`/shares/${spaceId}`))).invites).toEqual(
+      [],
+    );
+
+    // Invite only: the link is the only way in, and an invite is refused outright
+    await services.settings.set("signup.policy", "invite", SYSTEM);
+    const closed = uniqueEmail("closed");
+    expect(await body(await add(closed))).toEqual({
+      noAccount: { email: closed, canSignUp: false },
+    });
+    const refused = await add(closed, true);
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error.code).toBe("signup_closed");
+
+    // Allowed domains: only addresses the server would take
+    await services.settings.set("signup.policy", "domains", SYSTEM);
+    await services.settings.set("signup.allowedDomains", ["team.test"], SYSTEM);
+    expect(
+      (await body(await add(`new-${Bun.randomUUIDv7().slice(-8)}@team.test`)))
+        .noAccount.canSignUp,
+    ).toBe(true);
+    expect(
+      (await body(await add(uniqueEmail("outside")))).noAccount.canSignUp,
+    ).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect((await body(await owner.api(`/shares/${spaceId}`))).invites).toEqual(
+      [],
+    );
+    await services.settings.set("signup.allowedDomains", [], SYSTEM);
+    await services.settings.set("signup.policy", "open", SYSTEM);
+  });
+
+  test("an account that hasn't set up encryption is invited, whatever the sign-up policy", async () => {
+    await services.settings.set("signup.policy", "closed", SYSTEM);
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const email = uniqueEmail("no-keys");
+    await services.accounts.provision(
+      { email, name: "No keys yet", password: "correct horse battery" },
+      SYSTEM,
+    );
+    sent.length = 0;
+    const invited = await owner.api(`/shares/${spaceId}/people`, {
+      method: "POST",
+      json: { email, role: ROLE.editor },
+    });
+    expect(invited.status).toBe(201);
+    expect((await body(invited)).invite.email).toBe(email);
+    expect(sent).toHaveLength(1);
+    await services.settings.set("signup.policy", "open", SYSTEM);
   });
 
   test("adding people is rate-limited", async () => {
@@ -691,6 +769,118 @@ describe("invites", () => {
 });
 
 // ---------- Links ---------- //
+
+describe("finding people in your organisations", () => {
+  /** Gives an account a name to search for. */
+  async function rename(account: ReadyAccount, name: string): Promise<void> {
+    await services.db
+      .sql`update "user" set name = ${name} where id = ${account.userId}`;
+  }
+
+  /** Puts accounts in a new organisation, the first as its owner. */
+  async function organisation(...accounts: ReadyAccount[]): Promise<string> {
+    const [first, ...rest] = accounts;
+    const slug = `team-${Bun.randomUUIDv7().slice(-12)}`;
+    const { id } = await services.organizations.create(
+      { name: slug, slug, ownerId: first!.userId },
+      SYSTEM,
+    );
+    for (const account of rest)
+      await services.organizations.addMember(
+        id,
+        { userId: account.userId, role: "member" },
+        SYSTEM,
+      );
+    return id;
+  }
+
+  /** Searches as `who`, returning the user ids found. */
+  async function search(who: ReadyAccount, q: string): Promise<string[]> {
+    const response = await who.api(`/shares/people?q=${encodeURIComponent(q)}`);
+    expect(response.status).toBe(200);
+    return (await body(response)).people.map(
+      (person: { userId: string }) => person.userId,
+    );
+  }
+
+  test("only people who share an organisation with you and have keys, never anyone else", async () => {
+    const tag = Bun.randomUUIDv7().slice(-8);
+    const me = await readyAccount(server);
+    const colleague = await readyAccount(server);
+    const otherTeam = await readyAccount(server);
+    const nobody = await readyAccount(server);
+    await rename(me, `Marta ${tag}`);
+    await rename(colleague, `Mara ${tag}`);
+    await rename(otherTeam, `Mara ${tag} elsewhere`);
+    await rename(nobody, `Mara ${tag} alone`);
+    await organisation(me, colleague);
+    await organisation(otherTeam);
+
+    // A colleague in the organisation without keys yet isn't offered: nobody could take the key
+    const setting = uniqueEmail("setting-up");
+    const { id: settingId } = await services.accounts.provision(
+      {
+        email: setting,
+        name: `Mara ${tag} setting up`,
+        password: "correct horse battery",
+      },
+      SYSTEM,
+    );
+    const [org] = await services.db
+      .sql`select organization_id from member where user_id = ${me.userId}`;
+    await services.organizations.addMember(
+      org.organization_id,
+      { userId: settingId, role: "member" },
+      SYSTEM,
+    );
+
+    // By name and by email, the colleague only; never me
+    expect(await search(me, `mar ${tag}`)).toEqual([]);
+    expect(await search(me, `ra ${tag}`)).toEqual([colleague.userId]);
+    expect(
+      await search(me, colleague.email.slice(0, 10).toUpperCase()),
+    ).toEqual([colleague.userId]);
+    expect(await search(me, tag)).toEqual([colleague.userId]);
+
+    // The answer has their name and email and nothing else
+    const response = await me.api(`/shares/people?q=${tag}`);
+    expect((await body(response)).people).toEqual([
+      { userId: colleague.userId, name: `Mara ${tag}`, email: colleague.email },
+    ]);
+
+    // Someone in no organisation finds nobody, not even by an exact email
+    expect(await search(nobody, tag)).toEqual([]);
+    expect(await search(nobody, colleague.email)).toEqual([]);
+    expect(await search(otherTeam, tag)).toEqual([]);
+
+    // Too short to search
+    expect((await me.api(`/shares/people?q=m`)).status).toBe(400);
+    expect((await me.api(`/shares/people`)).status).toBe(400);
+  });
+
+  test("at most ten at a time, with a rate of its own that leaves adding by email alone", async () => {
+    const tag = Bun.randomUUIDv7().slice(-8);
+    const me = await readyAccount(server);
+    const team: ReadyAccount[] = [];
+    for (let i = 0; i < 12; i++) {
+      const person = await readyAccount(server);
+      await rename(person, `Lee ${tag} ${String(i).padStart(2, "0")}`);
+      team.push(person);
+    }
+    await organisation(me, ...team);
+    expect(await search(me, tag)).toHaveLength(10);
+
+    // Searching as fast as anyone types runs out after a minute's worth
+    let status = 0;
+    for (let i = 0; i < 61 && status !== 429; i++)
+      status = (await me.api(`/shares/people?q=${tag}`)).status;
+    expect(status).toBe(429);
+
+    // Adding people by email still works
+    const spaceId = await share(me);
+    await addMember(me, spaceId, team[0]!, ROLE.viewer);
+  });
+});
 
 describe("links", () => {
   let owner: ReadyAccount;
@@ -1129,7 +1319,17 @@ describe("removing a device rotates the account keys", () => {
     const after = await body(await me.api("/keys"));
     expect(after.account.generation).toBe(1);
     expect(after.account.signPk).toBe(b64(next.publicKey));
-    expect(after.account.rotations).toEqual([{ statement: b64(statement), previous: b64(Buffer.concat([me.accountKey.publicKey, Buffer.from(directory.account.encPk, "base64url")])) }]);
+    expect(after.account.rotations).toEqual([
+      {
+        statement: b64(statement),
+        previous: b64(
+          Buffer.concat([
+            me.accountKey.publicKey,
+            Buffer.from(directory.account.encPk, "base64url"),
+          ]),
+        ),
+      },
+    ]);
     expect(after.recoveryVersion).toBe(2);
     expect(
       after.devices.every((d: { generation: number }) => d.generation === 1),
@@ -1298,14 +1498,29 @@ describe("moving a note between the owner's spaces", () => {
   test("a note's body moves into its shared space and back when sharing stops, and nobody else can take it", async () => {
     const owner = await readyAccount(server);
     const noteId = Bun.randomUUIDv7();
-    expect((await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status).toBe(200);
+    expect(
+      (await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status,
+    ).toBe(200);
 
     // Sharing it: the personal copy goes, and the body starts again in the new space
     const spaceId = await share(owner);
-    expect((await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status).toBe(409);
-    expect((await owner.api(`/sync/docs/${noteId}`, { method: "DELETE" })).status).toBe(204);
-    expect((await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status).toBe(200);
-    const head = fromBinary(ChangesSchema, new Uint8Array(await (await owner.api(`/sync/spaces/${spaceId}/changes?since=0`)).arrayBuffer())).docs[0]!;
+    expect(
+      (await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status,
+    ).toBe(409);
+    expect(
+      (await owner.api(`/sync/docs/${noteId}`, { method: "DELETE" })).status,
+    ).toBe(204);
+    expect(
+      (await pushDoc(owner.api, spaceId, noteId, owner.deviceId)).status,
+    ).toBe(200);
+    const head = fromBinary(
+      ChangesSchema,
+      new Uint8Array(
+        await (
+          await owner.api(`/sync/spaces/${spaceId}/changes?since=0`)
+        ).arrayBuffer(),
+      ),
+    ).docs[0]!;
     expect(head).toMatchObject({ docId: noteId, deleted: false });
 
     // Someone else can't move a deleted body of the owner's into their own space
@@ -1313,10 +1528,16 @@ describe("moving a note between the owner's spaces", () => {
     const stolen = Bun.randomUUIDv7();
     await pushDoc(owner.api, owner.spaceId, stolen, owner.deviceId);
     await owner.api(`/sync/docs/${stolen}`, { method: "DELETE" });
-    expect((await pushDoc(other.api, other.spaceId, stolen, other.deviceId)).status).toBe(409);
+    expect(
+      (await pushDoc(other.api, other.spaceId, stolen, other.deviceId)).status,
+    ).toBe(409);
 
     // Stopping sharing lets the owner put it back in their own space
-    expect((await owner.api(`/shares/${spaceId}`, { method: "DELETE" })).status).toBe(204);
-    expect((await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status).toBe(200);
+    expect(
+      (await owner.api(`/shares/${spaceId}`, { method: "DELETE" })).status,
+    ).toBe(204);
+    expect(
+      (await pushDoc(owner.api, owner.spaceId, noteId, owner.deviceId)).status,
+    ).toBe(200);
   });
 });
