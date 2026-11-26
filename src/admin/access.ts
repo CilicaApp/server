@@ -73,7 +73,7 @@ export const PAGES: readonly PageDefinition[] = [
     path: "/admin/sharing",
     title: "Sharing and reports",
     group: "Product",
-    scopes: ["sharing:moderate"],
+    scopes: ["sharing:read"],
   },
   {
     id: "jobs",

@@ -15,8 +15,9 @@ import {
   ClientFrameSchema,
   ServerFrameSchema,
 } from "../proto/cilica/sync/v1/sync_pb.ts";
-import type { Sync } from "../sync/sync.ts";
-import type { Hub } from "./hub.ts";
+import type { LinkAccess } from "../sharing/links.ts";
+import type { SpaceAccess, Sync, SyncActor } from "../sync/sync.ts";
+import type { Hub, Revocation } from "./hub.ts";
 
 // ---------- Limits ---------- //
 
@@ -40,9 +41,17 @@ const uuid = z.uuid();
 export interface Connection {
   /** Tells realtime sockets apart from the other kinds served by the same listener. */
   kind: "realtime";
-  userId: string;
+  /** The account, or `null` for someone using a link. */
+  userId: string | null;
+  /** The device, or for a link session the guest (or anonymous viewer) id. */
   deviceId: string;
+  /** The link a link session came through. */
+  linkId: string | null;
+  /** A link session with a guest key, which may write and share presence. */
+  guest: boolean;
   topics: Set<string>;
+  /** The space each followed note belongs to, so revoked access can be applied. */
+  docSpaces: Map<string, string>;
   /** Token bucket for frame rate limiting. */
   allowance: number;
   lastFrameAt: number;
@@ -50,6 +59,12 @@ export interface Connection {
 
 /** One server message, in the shape `create` accepts. */
 type ServerMessage = MessageInitShape<typeof ServerFrameSchema>["message"];
+
+/** Prefix of the ticket holder for a link session, which has no account. */
+const LINK_HOLDER = "link:";
+
+/** Close code for a connection whose access ended. */
+const ACCESS_ENDED = 4403;
 
 /** Topic names. */
 const topic = {
@@ -71,13 +86,19 @@ const topic = {
  */
 export class Realtime {
   private readonly connections = new Set<ServerWebSocket<Connection>>();
+  /** Whether presence may be relayed in a space; set by sharing (the owner's plan and the server). */
+  private presenceAllowed: (access: SpaceAccess) => Promise<boolean> =
+    async () => true;
 
   private constructor(
     private readonly sync: Sync,
     private readonly hub: Hub,
     private readonly logger: Logger,
     private readonly tickets: Tickets,
+    private readonly links: LinkAccess,
   ) {
+    // Revoked access, from this node or another, ends here too
+    hub.onControl((message) => this.applyRevocation(message));
     // Every committed push reaches subscribers, wherever it was made
     sync.onPush((event) => {
       void this.hub.publish(
@@ -106,13 +127,62 @@ export class Realtime {
     hub: Hub,
     logger: Logger,
     masterKey: Uint8Array<ArrayBuffer>,
+    links: LinkAccess,
   ): Promise<Realtime> {
     return new Realtime(
       sync,
       hub,
       logger,
       await Tickets.create(masterKey, "realtime-tickets"),
+      links,
     );
+  }
+
+  /** Sets who may share presence where (sharing decides from the server and the owner's plan). */
+  setPresencePolicy(policy: (access: SpaceAccess) => Promise<boolean>): void {
+    this.presenceAllowed = policy;
+  }
+
+  /** Tells a person's devices that what's shared with them changed. */
+  async sharesChanged(userId: string): Promise<void> {
+    await this.hub.publish(
+      topic.user(userId),
+      frame({ case: "sharesChanged", value: {} }),
+    );
+  }
+
+  /**
+   * Ends live access that was taken away, on every node: a member's (or everyone's) in a space,
+   * or every session through a link. The server's own checks already refuse them; this stops what
+   * is still subscribed.
+   */
+  async revoke(message: Revocation): Promise<void> {
+    await this.hub.control(message);
+  }
+
+  /** Applies a revocation to this node's sockets. */
+  private applyRevocation(message: Revocation): void {
+    for (const ws of this.connections) {
+      // A link turned off closes every session through it
+      if ("linkId" in message) {
+        if (ws.data.linkId === message.linkId)
+          ws.close(ACCESS_ENDED, "This link was turned off");
+        continue;
+      }
+
+      // Leaving a space drops its topics, for one member or for everyone
+      if (message.userId !== undefined && ws.data.userId !== message.userId)
+        continue;
+      if (ws.data.linkId && message.userId !== undefined) continue;
+      const names = [topic.space(message.spaceId)];
+      for (const [name, spaceId] of ws.data.docSpaces)
+        if (spaceId === message.spaceId) names.push(name);
+      if (ws.data.linkId) {
+        ws.close(ACCESS_ENDED, "This note is no longer shared");
+        continue;
+      }
+      for (const name of names) this.leave(ws, name);
+    }
   }
 
   /** Attaches the node's server so the hub can deliver to local sockets. */
@@ -130,9 +200,12 @@ export class Realtime {
 
   // ---------- Tickets ---------- //
 
-  /** A ticket that lets this device open one connection within the next minute. */
-  ticket(userId: string, deviceId: string): string {
-    return this.tickets.issue({ userId, deviceId });
+  /** A ticket that lets this device, or link session, open one connection within the next minute. */
+  ticket(actor: SyncActor): string {
+    const userId = actor.link
+      ? `${LINK_HOLDER}${actor.link.id}:${actor.link.guest ? 1 : 0}`
+      : actor.userId!;
+    return this.tickets.issue({ userId, deviceId: actor.deviceId });
   }
 
   /**
@@ -148,11 +221,18 @@ export class Realtime {
         "This connection link has expired. Ask for a new one.",
         { status: 401 },
       );
+    const link = who.userId.startsWith(LINK_HOLDER)
+      ? who.userId.slice(LINK_HOLDER.length).split(":")
+      : null;
     const upgraded = server.upgrade(request, {
       data: {
         kind: "realtime",
-        ...who,
+        userId: link ? null : who.userId,
+        deviceId: who.deviceId,
+        linkId: link?.[0] ?? null,
+        guest: link?.[1] === "1",
         topics: new Set<string>(),
+        docSpaces: new Map<string, string>(),
         allowance: FRAMES_PER_SECOND,
         lastFrameAt: Date.now(),
       },
@@ -174,7 +254,7 @@ export class Realtime {
       sendPings: true,
       open: (ws: ServerWebSocket<Connection>) => {
         this.connections.add(ws);
-        void this.join(ws, topic.user(ws.data.userId));
+        if (ws.data.userId) void this.join(ws, topic.user(ws.data.userId));
       },
       message: (ws: ServerWebSocket<Connection>, message: string | Buffer) => {
         void this.receive(ws, message);
@@ -183,6 +263,7 @@ export class Realtime {
         this.connections.delete(ws);
         for (const name of ws.data.topics) void this.hub.release(name);
         ws.data.topics.clear();
+        ws.data.docSpaces.clear();
       },
     };
   }
@@ -225,6 +306,8 @@ export class Realtime {
 
     const ref = incoming.ref;
     try {
+      const actor = await this.actor(ws);
+      if (!actor) return;
       switch (incoming.message.case) {
         // Follow spaces and notes, after checking access to each
         case "subscribe": {
@@ -236,13 +319,19 @@ export class Realtime {
             throw HttpError.badRequest("Following too many notes at once.");
           // Check every item first, so a refused frame never leaves a partial subscription
           for (const spaceId of spaceIds)
-            await this.sync.assertReadable(ws.data.userId, checkId(spaceId));
+            await this.sync.assertReadable(actor, checkId(spaceId));
+          const docs = new Map<string, string>();
           for (const docId of docIds)
-            await this.sync.readableDocSpace(ws.data.userId, checkId(docId));
+            docs.set(
+              checkId(docId),
+              (await this.sync.readableDocSpace(actor, checkId(docId))).spaceId,
+            );
           for (const spaceId of spaceIds)
             await this.join(ws, topic.space(spaceId.toLowerCase()));
-          for (const docId of docIds)
-            await this.join(ws, topic.doc(docId.toLowerCase()));
+          for (const [docId, spaceId] of docs) {
+            ws.data.docSpaces.set(topic.doc(docId), spaceId);
+            await this.join(ws, topic.doc(docId));
+          }
           return this.send(ws, { case: "ack", value: { ref } });
         }
 
@@ -252,8 +341,10 @@ export class Realtime {
           for (const name of [
             ...spaceIds.map((id) => topic.space(id)),
             ...docIds.map((id) => topic.doc(id)),
-          ])
+          ]) {
             this.leave(ws, name.toLowerCase());
+            ws.data.docSpaces.delete(name.toLowerCase());
+          }
           return this.send(ws, { case: "ack", value: { ref } });
         }
 
@@ -264,7 +355,7 @@ export class Realtime {
           if (!header)
             throw HttpError.badRequest("An update couldn't be read.");
           const result = await this.sync.push(
-            { userId: ws.data.userId, deviceId: ws.data.deviceId },
+            actor,
             header.spaceId,
             [],
             [{ docId: checkId(docId), envelopes }],
@@ -300,6 +391,23 @@ export class Realtime {
           ) {
             throw HttpError.badRequest("That presence message isn't valid.");
           }
+          // Only people with an identity others can check, where the server and plan allow it
+          if (ws.data.linkId && !ws.data.guest)
+            throw HttpError.forbidden(
+              "Viewing through a link doesn't show you to others.",
+            );
+          const access = await this.sync.readableDocSpace(
+            actor,
+            checkId(docId),
+          );
+          if (header.spaceId !== access.spaceId)
+            throw HttpError.badRequest("That presence message isn't valid.");
+          if (!(await this.presenceAllowed(access)))
+            throw new HttpError(
+              403,
+              "collaboration_unavailable",
+              "Seeing each other in shared notes is turned off here. Edits still sync.",
+            );
           void this.hub.publish(
             name,
             frame({ case: "presence", value: { docId, envelope } }),
@@ -328,6 +436,32 @@ export class Realtime {
   }
 
   // ---------- Helpers ---------- //
+
+  /**
+   * Who a socket acts as: its device, or its link session while the link is still on (a link
+   * turned off closes the socket).
+   */
+  private async actor(
+    ws: ServerWebSocket<Connection>,
+  ): Promise<SyncActor | null> {
+    if (!ws.data.linkId)
+      return { userId: ws.data.userId, deviceId: ws.data.deviceId };
+    const link = await this.links.active(ws.data.linkId);
+    if (!link) {
+      ws.close(ACCESS_ENDED, "This link was turned off");
+      return null;
+    }
+    return {
+      userId: null,
+      deviceId: ws.data.deviceId,
+      link: {
+        id: link.id,
+        spaceId: link.spaceId,
+        role: link.role,
+        guest: ws.data.guest,
+      },
+    };
+  }
 
   /** Subscribes a socket to a topic locally and through the hub. */
   private async join(

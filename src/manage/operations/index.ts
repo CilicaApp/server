@@ -6,6 +6,7 @@ import { organizationOperations } from "./organizations.ts";
 import { planOperations } from "./plans.ts";
 import { providerOperations } from "./providers.ts";
 import { systemOperations } from "./system.ts";
+import { sharingOperations } from "./sharing.ts";
 import { taskOperations } from "./tasks.ts";
 
 /** Every administrative operation, served by both the management API and the admin dashboard. */
@@ -18,4 +19,5 @@ export const OPERATIONS: AnyOperation[] = [
   ...systemOperations,
   ...insightOperations,
   ...taskOperations,
+  ...sharingOperations,
 ];

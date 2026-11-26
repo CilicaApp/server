@@ -109,6 +109,35 @@ export const SETTINGS = {
       "Let people whose plan includes it use Cilica in their browser at /app. Turning it off stops browsers that are already signed in, too.",
   }),
 
+  "sharing.enabled": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_SHARING",
+    description:
+      "Let people whose plan includes it share notes with other people. Turning it off stops new sharing; notes already shared stay readable to the people in them.",
+  }),
+  "sharing.links": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_SHARING_LINKS",
+    description:
+      "Let people share a note with anyone who has its link. Turning it off closes every link at once.",
+  }),
+  "sharing.collaboration": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_COLLABORATION",
+    description:
+      "Show who else is in a shared note, with their cursors, as they edit. Edits sync either way.",
+  }),
+  "sharing.inviteDays": setting({
+    schema: z.number().int().min(1).max(90),
+    default: 14,
+    env: "CILICA_INVITE_DAYS",
+    description:
+      "How many days an invite to a shared note stays open for someone without an account.",
+  }),
+
   "links.upgrade": setting({
     schema: optionalUrl,
     default: "",

@@ -28,6 +28,8 @@ const FEATURES: Array<{ key: FeatureKey; label: string }> = [
   { key: "backup", label: "Backup" },
   { key: "webEditor", label: "Web editor" },
   { key: "sharing", label: "Sharing" },
+  { key: "linkSharing", label: "Sharing by link" },
+  { key: "collaboration", label: "Live collaboration" },
   { key: "transcription", label: "Cloud transcription" },
   { key: "ai", label: "AI" },
   { key: "remoteTasks", label: "Remote tasks" },

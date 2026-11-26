@@ -328,6 +328,7 @@ describe("what each role sees", () => {
       "organizations",
       "plans",
       "usage",
+      "sharing",
       "jobs",
       "audit",
       "system",

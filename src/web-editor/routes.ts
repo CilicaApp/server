@@ -8,8 +8,11 @@ import type { WebPages } from "../web/pages.ts";
 import type { WebEditorAccess } from "./access.ts";
 import type { EditorFile } from "./files.ts";
 
-/** Where the web editor lives. `/shared/<id>` is kept for shared links (phase 8). */
+/** Where the web editor lives. */
 export const WEB_EDITOR_BASE = "/app";
+
+/** Where shared links open: `/shared/<link id>#<link secret>`, the same build in its shared-link mode. */
+export const SHARED_BASE = "/shared";
 
 /** Hashed build files are kept forever; the document and unhashed files are checked each time. */
 const IMMUTABLE = "public, max-age=31536000, immutable";
@@ -100,11 +103,15 @@ export class WebEditor {
         headers: c.req.raw.headers,
       });
       if (!session) throw HttpError.unauthorized();
-      const state = await this.access.forUser(session.user.id);
+      const { state, scope } = await this.access.access(session.user.id);
       const upgrade = await this.services.settings.get("links.upgrade");
       return c.json({
         state,
-        upgradeUrl: state === "no_plan" && upgrade ? upgrade : null,
+        scope,
+        upgradeUrl:
+          (state === "no_plan" || scope === "shared") && upgrade
+            ? upgrade
+            : null,
       });
     });
 
@@ -120,7 +127,25 @@ export class WebEditor {
     // The document at every client-side path
     app.get(WEB_EDITOR_BASE, (c) => this.document(c));
     app.get(`${WEB_EDITOR_BASE}/*`, (c) => this.document(c));
+
+    // Shared links open without an account, wherever the build is installed
+    app.get(`${SHARED_BASE}/:link`, (c) => this.shared());
     return app;
+  }
+
+  /**
+   * A shared link's page. It opens for anyone with the link, signed in or not, even while the
+   * full web editor is turned off: that setting is about using Cilica in a browser, and a link
+   * is the owner's choice to let people open one note. Without a build, or with links turned
+   * off, the account pages explain what's possible instead (opening it in the app).
+   */
+  private async shared(): Promise<Response> {
+    const offered =
+      (await this.services.settings.get("sharing.enabled")) &&
+      (await this.services.settings.get("sharing.links"));
+    if (!offered || !(await this.access.files.available()))
+      return this.unavailable();
+    return this.serve();
   }
 
   /** The editor's document, or why it can't open. */
@@ -144,7 +169,11 @@ export class WebEditor {
     }
     if ((await this.access.forUser(session.user.id)) !== "ready")
       return this.unavailable();
+    return this.serve();
+  }
 
+  /** The built document with a fresh style nonce and the editor's own headers. */
+  private async serve(): Promise<Response> {
     const file = await this.access.files.get("index.html");
     if (!file) return this.unavailable();
 

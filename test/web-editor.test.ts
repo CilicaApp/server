@@ -185,7 +185,7 @@ describe("when it can't open", () => {
     const status = await body(
       await request("/api/v1/web-editor", { headers: { cookie } }),
     );
-    expect(status).toEqual({ state: "off", upgradeUrl: null });
+    expect(status).toEqual({ state: "off", scope: "full", upgradeUrl: null });
   });
 
   test("without the plan: the operator's upgrade link, and no browser can register", async () => {
@@ -201,6 +201,7 @@ describe("when it can't open", () => {
     );
     expect(status).toEqual({
       state: "no_plan",
+      scope: "full",
       upgradeUrl: "https://billing.example.com/upgrade",
     });
     const page = await request("/app", { headers: { cookie } });
@@ -303,5 +304,50 @@ describe("cookie sessions", () => {
     const { safeNextPath } = await import("../src/web/paths.ts");
     expect(safeNextPath("/app")).toBe("/app");
     expect(safeNextPath("//evil.example/app")).toBeNull();
+  });
+});
+
+describe("shared notes in the browser", () => {
+  test("someone without the plan opens the web editor for what's shared with them", async () => {
+    const { userId, cookie } = await signIn();
+    await withoutWebEditor(userId);
+    expect(
+      await body(await request("/api/v1/web-editor", { headers: { cookie } })),
+    ).toMatchObject({ state: "no_plan" });
+
+    // Once a note is shared with them, the editor opens, for shared notes only
+    const owner = await readyAccount(server);
+    const spaceId = Bun.randomUUIDv7();
+    await services.db
+      .sql`insert into space (id, kind, owner_id) values (${spaceId}, 'shared', ${owner.userId})`;
+    await services.db
+      .sql`insert into space_member (space_id, user_id, role) values (${spaceId}, ${userId}, 2)`;
+    services.webEditor.forget(userId);
+    expect(
+      await body(await request("/api/v1/web-editor", { headers: { cookie } })),
+    ).toEqual({ state: "ready", scope: "shared", upgradeUrl: null });
+    const page = await request("/app", { headers: { cookie } });
+    expect(await page.text()).toContain("/app/assets/index-a1b2.js");
+  });
+
+  test("/shared/<link> opens for anyone, even with the web editor turned off", async () => {
+    const id = Bun.randomUUIDv7();
+    const open = await request(`/shared/${id}`);
+    expect(open.status).toBe(200);
+    expect(open.headers.get("content-security-policy")).toContain(
+      "require-trusted-types-for 'script'",
+    );
+    expect(await open.text()).toContain("/app/assets/index-a1b2.js");
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    expect(await (await request(`/shared/${id}`)).text()).toContain(
+      "/app/assets/index-a1b2.js",
+    );
+
+    // With links turned off, the account pages explain instead
+    await services.settings.set("sharing.links", false, SYSTEM);
+    expect(await (await request(`/shared/${id}`)).text()).not.toContain(
+      "/app/assets/index-a1b2.js",
+    );
+    await services.settings.set("sharing.links", true, SYSTEM);
   });
 });

@@ -14,6 +14,7 @@ export const SCOPES = [
   "entitlements:read",
   "entitlements:write",
   "usage:read",
+  "sharing:read",
   "sharing:moderate",
   "webhooks:manage",
   "service-accounts:manage",

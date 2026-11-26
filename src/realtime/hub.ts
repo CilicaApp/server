@@ -12,6 +12,10 @@ import type { Logger } from "../logger.ts";
 export interface Hub {
   /** Attaches the node's WebSocket server, which delivers to local subscribers. */
   attach(server: Server<unknown>): void;
+  /** Tells every node, this one included, to act on access that ended (see `Revocation`). */
+  control(message: Revocation): Promise<void>;
+  /** Sets what this node does with a control message. */
+  onControl(handler: (message: Revocation) => void): void;
   /** Sends a binary message to every subscriber of `topic` on every node. */
   publish(topic: string, message: Uint8Array): Promise<void>;
   /** Notes that a local socket subscribed to `topic`. */
@@ -23,12 +27,28 @@ export interface Hub {
 
 // ---------- Single node ---------- //
 
+/**
+ * Access that ended, for every node to apply to its own sockets: a member left a space (or the
+ * space went), or a link was turned off.
+ */
+export type Revocation =
+  { spaceId: string; userId?: string } | { linkId: string };
+
 /** In-process fan-out for a single node. */
 export class LocalHub implements Hub {
   private server: Server<unknown> | undefined;
+  private handler: ((message: Revocation) => void) | undefined;
 
   attach(server: Server<unknown>): void {
     this.server = server;
+  }
+
+  async control(message: Revocation): Promise<void> {
+    this.handler?.(message);
+  }
+
+  onControl(handler: (message: Revocation) => void): void {
+    this.handler = handler;
   }
 
   async publish(topic: string, message: Uint8Array): Promise<void> {
@@ -46,6 +66,9 @@ export class LocalHub implements Hub {
 
 /** Channel prefix in Valkey, so the server's channels never collide with anything else. */
 const PREFIX = "cilica:rt:";
+
+/** The channel control messages travel on. */
+const CONTROL = "cilica:rt-control";
 
 /** Cross-node fan-out through Valkey pub/sub. */
 export class ValkeyHub implements Hub {
@@ -65,6 +88,28 @@ export class ValkeyHub implements Hub {
 
   attach(server: Server<unknown>): void {
     this.server = server;
+  }
+
+  async control(message: Revocation): Promise<void> {
+    await this.publisher
+      .publish(CONTROL, JSON.stringify(message))
+      .catch((error) => {
+        this.logger.warn("realtime control failed", { error });
+      });
+  }
+
+  onControl(handler: (message: Revocation) => void): void {
+    void this.subscriber
+      .subscribe(CONTROL, (message) => {
+        try {
+          handler(JSON.parse(message) as Revocation);
+        } catch {
+          // A message this node can't read changes nothing
+        }
+      })
+      .catch((error) => {
+        this.logger.warn("realtime control subscription failed", { error });
+      });
   }
 
   async publish(topic: string, message: Uint8Array): Promise<void> {

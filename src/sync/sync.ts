@@ -5,6 +5,7 @@ import type { Database } from "../db/database.ts";
 import {
   space,
   spaceGrant,
+  spaceMember,
   spaceSync,
   syncBlob,
   syncDoc,
@@ -40,10 +41,23 @@ const DOC_PAGE = 1000;
 
 // ---------- Types ---------- //
 
-/** Who is asking: the account and the registered device the request came from. */
+/**
+ * Who is asking: an account and the registered device the request came from, or someone using a
+ * shared link (no account): `deviceId` is then their guest id, or a random id when they only view.
+ */
 export interface SyncActor {
-  userId: string;
+  userId: string | null;
   deviceId: string;
+  link?: LinkActor;
+}
+
+/** A link session's access, checked to be on when the request arrived. */
+export interface LinkActor {
+  id: string;
+  spaceId: string;
+  role: number;
+  /** Has a guest key the link vouched for, so it may write. */
+  guest: boolean;
 }
 
 /** One record write in a push. */
@@ -86,11 +100,12 @@ export type SyncListener = (event: {
 }) => void;
 
 /** A space as the sync layer needs it. */
-interface SpaceAccess {
+export interface SpaceAccess {
   spaceId: string;
   ownerId: string;
   epoch: number;
   role: number;
+  kind: "personal" | "shared";
 }
 
 // ---------- Sync ---------- //
@@ -136,7 +151,7 @@ export class Sync {
       throw HttpError.badRequest(
         `Push at most ${MAX_PUSH_ITEMS} items at a time.`,
       );
-    const access = await this.access(actor.userId, spaceId, ROLE.editor);
+    const access = await this.access(actor, spaceId, ROLE.editor);
     await this.assertCanWrite(access);
     for (const record of records) {
       if (record.envelope.byteLength > MAX_RECORD_BYTES)
@@ -319,7 +334,7 @@ export class Sync {
 
   /** Records and document heads that changed in a space after `since`, oldest first. */
   async changes(actor: SyncActor, spaceId: string, since: number, limit = 500) {
-    await this.access(actor.userId, spaceId, ROLE.viewer);
+    await this.access(actor, spaceId, ROLE.viewer);
     const page = Math.min(Math.max(limit, 1), 1000);
 
     // Take a page of each kind, then merge by change so the cursor never skips anything
@@ -370,7 +385,7 @@ export class Sync {
   /** A document's snapshot (if the device is behind it) and updates after `after`. */
   async docLog(actor: SyncActor, docId: string, after: number) {
     const doc = await this.doc(docId);
-    await this.access(actor.userId, doc.spaceId, ROLE.viewer);
+    await this.access(actor, doc.spaceId, ROLE.viewer);
 
     // Behind the snapshot: send it, then the updates that follow it
     let snapshot: { seq: number; envelope: Uint8Array } | undefined;
@@ -416,8 +431,10 @@ export class Sync {
     seq: number,
     envelope: Uint8Array,
   ): Promise<number> {
+    if (actor.link)
+      throw HttpError.forbidden("Only members' devices compact notes.");
     const doc = await this.doc(docId);
-    const access = await this.access(actor.userId, doc.spaceId, ROLE.editor);
+    const access = await this.access(actor, doc.spaceId, ROLE.editor);
     if (envelope.byteLength > MAX_SNAPSHOT_BYTES)
       throw HttpError.badRequest("This note is too large to store.");
     if (seq > doc.seq)
@@ -492,8 +509,10 @@ export class Sync {
    * devices see `deleted` in the space's changes and drop their copy.
    */
   async deleteDoc(actor: SyncActor, docId: string): Promise<void> {
+    if (actor.link)
+      throw HttpError.forbidden("Only members can delete a note.");
     const doc = await this.doc(docId);
-    await this.access(actor.userId, doc.spaceId, ROLE.editor);
+    await this.access(actor, doc.spaceId, ROLE.editor);
     if (doc.deleted) return;
 
     await this.db.primary.transaction(async (tx) => {
@@ -539,7 +558,9 @@ export class Sync {
     blobId: string,
     size: number,
   ): Promise<BlobTicket> {
-    const access = await this.access(actor.userId, spaceId, ROLE.editor);
+    if (actor.link)
+      throw HttpError.forbidden("Only members can add files to a note.");
+    const access = await this.access(actor, spaceId, ROLE.editor);
     await this.assertCanWrite(access);
     if (size <= 0 || size > MAX_BLOB_BYTES)
       throw HttpError.badRequest("That file is too large to sync.");
@@ -576,7 +597,7 @@ export class Sync {
       .from(syncBlob)
       .where(eq(syncBlob.id, blobId));
     if (!row) throw HttpError.notFound();
-    await this.access(actor.userId, row.spaceId, ROLE.editor);
+    await this.access(actor, row.spaceId, ROLE.editor);
     if (row.status === "stored") return;
 
     // The bytes must be there, and no larger than declared
@@ -617,7 +638,7 @@ export class Sync {
       .from(syncBlob)
       .where(and(eq(syncBlob.id, blobId), eq(syncBlob.status, "stored")));
     if (!row) throw HttpError.notFound();
-    await this.access(actor.userId, row.spaceId, ROLE.viewer);
+    await this.access(actor, row.spaceId, ROLE.viewer);
     return {
       ...(await this.blobs.downloadTicket(blobKey(row.spaceId, blobId))),
       size: row.size,
@@ -654,32 +675,65 @@ export class Sync {
 
   // ---------- Realtime support ---------- //
 
-  /** Throws 404 unless the person can read the space. Used when subscribing to live updates. */
-  async assertReadable(userId: string, spaceId: string): Promise<void> {
-    await this.access(userId, spaceId, ROLE.viewer);
+  /** Throws 404 unless the actor can read the space. Used when subscribing to live updates. */
+  async assertReadable(
+    actor: SyncActor,
+    spaceId: string,
+  ): Promise<SpaceAccess> {
+    return this.access(actor, spaceId, ROLE.viewer);
   }
 
-  /** The space a document belongs to, if the person can read it; otherwise 404. */
-  async readableDocSpace(userId: string, docId: string): Promise<string> {
+  /** The space a document belongs to, if the actor can read it; otherwise 404. */
+  async readableDocSpace(
+    actor: SyncActor,
+    docId: string,
+  ): Promise<SpaceAccess> {
     const doc = await this.doc(docId);
-    await this.access(userId, doc.spaceId, ROLE.viewer);
-    return doc.spaceId;
+    return this.access(actor, doc.spaceId, ROLE.viewer);
   }
 
   // ---------- Checks ---------- //
 
-  /** The caller's access to a space, or 404 when they aren't a member with at least `role`. */
+  /**
+   * The caller's access to a space, or 404 when they don't hold at least `role`. In a personal
+   * space that's the owner's grant; in a shared one the member's role, and only while they have a
+   * grant at the current epoch (someone removed loses access at once, before the key rotates); for
+   * a link session, the link's role in its own space, and writing needs a guest key.
+   */
   private async access(
-    userId: string,
+    actor: SyncActor,
     spaceId: string,
     role: number,
   ): Promise<SpaceAccess> {
+    // Someone using a link reaches only the link's space, with its role
+    if (actor.link) {
+      const link = actor.link;
+      if (link.spaceId !== spaceId || link.role < role)
+        throw HttpError.notFound();
+      if (role >= ROLE.editor && !link.guest) throw HttpError.notFound();
+      const [row] = await this.db.primary
+        .select({
+          spaceId: space.id,
+          ownerId: space.ownerId,
+          epoch: space.epoch,
+          kind: space.kind,
+        })
+        .from(space)
+        .where(eq(space.id, spaceId));
+      if (!row) throw HttpError.notFound();
+      return { ...row, role: link.role };
+    }
+
+    // A member with a key at the current epoch
+    if (!actor.userId) throw HttpError.notFound();
     const [row] = await this.db.primary
       .select({
         spaceId: space.id,
         ownerId: space.ownerId,
         epoch: space.epoch,
-        role: spaceGrant.role,
+        kind: space.kind,
+        grantRole: spaceGrant.role,
+        memberRole: spaceMember.role,
       })
       .from(space)
       .innerJoin(
@@ -689,9 +743,24 @@ export class Sync {
           eq(spaceGrant.epoch, space.epoch),
         ),
       )
-      .where(and(eq(space.id, spaceId), eq(spaceGrant.userId, userId)));
-    if (!row || row.role < role) throw HttpError.notFound();
-    return row;
+      .leftJoin(
+        spaceMember,
+        and(
+          eq(spaceMember.spaceId, space.id),
+          eq(spaceMember.userId, actor.userId),
+        ),
+      )
+      .where(and(eq(space.id, spaceId), eq(spaceGrant.userId, actor.userId)));
+    const held = row?.kind === "personal" ? row.grantRole : row?.memberRole;
+    if (!row || held === null || held === undefined || held < role)
+      throw HttpError.notFound();
+    return {
+      spaceId: row.spaceId,
+      ownerId: row.ownerId,
+      epoch: row.epoch,
+      kind: row.kind,
+      role: held,
+    };
   }
 
   /** Writing needs the space owner's plan to include sync. */
