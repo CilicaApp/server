@@ -83,11 +83,15 @@ export class LinkAccess {
     );
   }
 
-  /** What anyone with the link's address may know before opening it: whether it's on, its role and who shared it. */
+  /**
+   * What anyone with the link's address may know before opening it: whether it's on, its space
+   * (needed to derive the link's signing key), its role and who shared it.
+   */
   async info(linkId: string) {
     const [row] = await this.db.primary
       .select({
         id: shareLink.id,
+        spaceId: shareLink.spaceId,
         role: shareLink.role,
         disabledAt: shareLink.disabledAt,
         ownerName: user.name,
@@ -100,8 +104,10 @@ export class LinkAccess {
       throw HttpError.notFound(
         "This link was turned off, or never existed. Ask whoever shared it for a new one.",
       );
+    // The space id is the salt the link's signing key derives with (crypto.md §16)
     return {
       id: row.id,
+      spaceId: row.spaceId,
       role: row.role === ROLE.editor ? "editor" : "viewer",
       ownerName: row.ownerName,
     };
