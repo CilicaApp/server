@@ -112,7 +112,7 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
 
   const withPasskey = () =>
     void attempt("passkey", async () => {
-      await signInWithPasskey();
+      await signInWithPasskey(next);
       navigate(destination, { replace: true });
     });
 

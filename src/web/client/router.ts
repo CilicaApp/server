@@ -6,8 +6,16 @@ import { type MouseEvent, useEffect, useState } from "react";
 
 const CHANGE = "cilica:navigate";
 
+/** Paths the web build serves rather than these pages, so going there loads a new document. */
+const ELSEWHERE = ["/unlock"];
+
 /** Goes to a same-origin path. `replace` keeps it out of the back history. */
 export function navigate(path: string, { replace = false } = {}): void {
+  if (ELSEWHERE.includes(new URL(path, location.origin).pathname)) {
+    if (replace) location.replace(path);
+    else location.assign(path);
+    return;
+  }
   if (replace) history.replaceState(null, "", path);
   else history.pushState(null, "", path);
   window.dispatchEvent(new Event(CHANGE));
