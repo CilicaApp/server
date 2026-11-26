@@ -166,6 +166,8 @@ export async function createAuth(deps: AuthDependencies) {
         // The app polls for its token every few seconds while the person approves in the browser
         "/device/token": { window: 60, max: 120 },
         "/device/code": { window: 60, max: 10 },
+        // Claiming a code; overrides the plugin's 5 per 10 minutes, which stalls an office behind one address
+        "/device": { window: 60, max: 30 },
         "/device/*": { window: 60, max: 30 },
       },
     },
