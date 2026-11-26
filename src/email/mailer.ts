@@ -31,6 +31,8 @@ export class Mailer {
   constructor(
     private readonly settings: Settings,
     private readonly logger: Logger,
+    /** Print unsent emails to the console. Only ever true when NODE_ENV is development. */
+    private readonly printInDevelopment = false,
   ) {}
 
   /** Sends one email or throws an `EmailError` that says what to fix. */
@@ -43,6 +45,11 @@ export class Mailer {
     switch (transport) {
       // Nothing configured yet: note it without the content
       case "log":
+        // In development only, print the email so links can be followed without a mail server
+        if (this.printInDevelopment) {
+          console.log(`\n--- Email to ${email.to}: ${email.subject} ---\n${email.text}\n---\n`);
+          return;
+        }
         this.logger.warn(
           "email not sent because no email transport is set up",
           { to: email.to, subject: email.subject },
