@@ -1,5 +1,6 @@
 /**
- * Jobs: each background queue's depth, failed jobs with retry, and the recurring schedules.
+ * Jobs: each background queue's depth, failed jobs with retry, the recurring schedules, and
+ * remote scheduled tasks with the task runner's health.
  */
 import { api } from "../api.ts";
 import { ago, number, plural, timestamp } from "../format.ts";
@@ -10,6 +11,7 @@ import { PageHeader, Panel } from "../ui/layout.tsx";
 import { useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { lockHint } from "./common.tsx";
+import { RemoteTasksSection } from "./remote-tasks.tsx";
 import type { FailedJob, Queues } from "./types.ts";
 
 /** The jobs page. */
@@ -146,7 +148,7 @@ export function JobsPage() {
     <div className="page">
       <PageHeader
         title="Jobs"
-        sub="Background work: email, webhook deliveries, account deletion and housekeeping."
+        sub="Background work: email, webhook deliveries, account deletion, housekeeping and remote tasks."
         actions={
           <Button
             icon="retry"
@@ -297,6 +299,7 @@ export function JobsPage() {
             }
           />
         </Panel>
+        <RemoteTasksSection />
       </div>
     </div>
   );

@@ -336,3 +336,42 @@ export interface AdminRow {
   role: string | null;
   twoFactorEnabled: boolean | null;
 }
+
+// ---------- Remote tasks ---------- //
+
+export interface RemoteTasksOverview {
+  enabled: boolean;
+  offered: boolean;
+  concurrency: number;
+  maxRunMinutes: number;
+  tasks: { total: number; waitingForOwner: number };
+  last24h: {
+    queued: number;
+    running: number;
+    succeeded: number;
+    failed: number;
+  };
+  runner: { id: string; keyId: string; createdAt: string } | null;
+  nodes: Array<{
+    id: string;
+    version: string | null;
+    problem: string | null;
+    running: number;
+    seenAt: string;
+    healthy: boolean;
+  }>;
+}
+
+export interface RemoteRun {
+  id: string;
+  taskId: string;
+  userId: string;
+  email: string | null;
+  status: "queued" | "running" | "succeeded" | "failed";
+  scheduledFor: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  errorCode: string | null;
+  attempts: number;
+  delivered: boolean;
+}
