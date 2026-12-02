@@ -22,12 +22,12 @@ export class SignupPolicy {
         const domain = email.split("@").pop()?.toLowerCase() ?? "";
         const allowed = await this.settings.get("signup.allowedDomains");
         if (allowed.includes(domain)) return null;
-        return "This server only lets people with certain email addresses sign up. Ask its admin for an invite.";
+        return "This server only lets people with certain email addresses sign up. Ask its admin to create an account for you.";
       }
 
       // Invite only, or closed
       case "invite":
-        return "This server is invite only. Ask its admin for an invite.";
+        return "This server is invite only. Ask its admin to create an account for you.";
       case "closed":
         return "This server isn't taking new accounts.";
     }

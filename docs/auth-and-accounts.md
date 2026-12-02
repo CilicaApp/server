@@ -88,12 +88,12 @@ Sessions (`session`):
 
 ### Sign-up policy (`SignupPolicy`)
 
-| `signup.policy`    | Who can create an account                                                            | Refusal message                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `open`             | Anyone.                                                                              | none                                                                                              |
-| `domains`          | Emails whose domain (lower-cased, after the last `@`) is in `signup.allowedDomains`. | "This server only lets people with certain email addresses sign up. Ask its admin for an invite." |
-| `invite` (default) | Only people an admin or service provisions.                                          | "This server is invite only. Ask its admin for an invite."                                        |
-| `closed`           | Nobody through sign-up. Provisioning still works.                                    | "This server isn't taking new accounts."                                                          |
+| `signup.policy`    | Who can create an account                                                            | Refusal message                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `open`             | Anyone.                                                                              | none                                                                                                             |
+| `domains`          | Emails whose domain (lower-cased, after the last `@`) is in `signup.allowedDomains`. | "This server only lets people with certain email addresses sign up. Ask its admin to create an account for you." |
+| `invite` (default) | Only people an admin or service provisions.                                          | "This server is invite only. Ask its admin to create an account for you."                                        |
+| `closed`           | Nobody through sign-up. Provisioning still works.                                    | "This server isn't taking new accounts."                                                                         |
 
 Sharing also asks `SignupPolicy.allows` before offering someone without an account an invite to sign up (`src/sharing/sharing.ts`), so a share never gets round the policy. The messages are deliberately the same whether or not an account exists, so they reveal nothing about who is registered.
 

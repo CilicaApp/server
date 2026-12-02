@@ -21,7 +21,7 @@ import {
 /** What a server says when it isn't taking sign-ups from this page. */
 const CLOSED: Record<string, string> = {
   invite:
-    "This server is invite only. Ask its admin for an invite, then use the link in it.",
+    "This server is invite only. Ask its admin to create an account for you, then use the sign-in link in the email you get.",
   closed: "This server isn't taking new accounts.",
 };
 

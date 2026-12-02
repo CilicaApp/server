@@ -88,7 +88,7 @@ const FIELDS: Record<
         {
           value: "invite",
           label: "Invite only",
-          description: "People join from an invite.",
+          description: "You create each account.",
           icon: "user-plus",
         },
         {
