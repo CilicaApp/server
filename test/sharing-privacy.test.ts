@@ -28,9 +28,7 @@ afterAll(async () => {
   await services.close();
 });
 
-test("link secrets, report details, sealed keys and invitees' emails never reach a log line", async () => {
-  const marker = "MARKERLINKSECRET0123456789abcdefghijklmnopq";
-  expect(marker).toHaveLength(43);
+test("sealed keys, link session tokens and invitees' emails never reach a log line", async () => {
   const invitee = uniqueEmail("markerinvitee");
   const sealed = random(72);
 
@@ -81,7 +79,7 @@ test("link secrets, report details, sealed keys and invitees' emails never reach
     },
   });
 
-  // Open it, then report it with its key and a description
+  // Open it
   const { challenge } = await body(
     await request(`/api/v1/links/${linkId}/challenge`, { method: "POST" }),
   );
@@ -97,22 +95,12 @@ test("link secrets, report details, sealed keys and invitees' emails never reach
       json: { challenge, signature: b64(signature) },
     }),
   );
-  await request(`/api/v1/links/${linkId}/report`, {
-    method: "POST",
-    json: { reason: "other", details: "MARKERDETAILS-0001", secret: marker },
-  });
   // A request with a broken session token is refused and logged without the token
   await request("/api/v1/sync/spaces/" + spaceId + "/changes", {
     headers: { authorization: `Bearer ${session.token}x` },
   });
 
   const output = lines.join("\n");
-  for (const value of [
-    marker,
-    "MARKERDETAILS-0001",
-    invitee,
-    b64(sealed),
-    session.token,
-  ])
+  for (const value of [invitee, b64(sealed), session.token])
     expect(output).not.toContain(value);
 });

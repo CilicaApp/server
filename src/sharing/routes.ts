@@ -14,7 +14,6 @@ import {
 } from "../keys/routes.ts";
 import type { Services } from "../services.ts";
 import { type ActorEnv, requireActor } from "./actor.ts";
-import { REPORT_REASONS } from "./reports.ts";
 
 // ---------- Schemas ---------- //
 
@@ -208,8 +207,8 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
 
 /**
  * Opening a shared link without an account (`/api/v1/links`): what the link is, proving it with
- * a signed challenge to get a session, then the roster and key chain through that session, and
- * reporting it. Notes themselves sync through `/api/v1/sync` with the session token.
+ * a signed challenge to get a session, then the roster and key chain through that session. Notes
+ * themselves sync through `/api/v1/sync` with the session token.
  */
 export function linkRoutes(services: Services): Hono<AppEnv> {
   const links = services.links;
@@ -217,7 +216,7 @@ export function linkRoutes(services: Services): Hono<AppEnv> {
   const addresses = ClientAddress.fromConfig(services.config);
   const ip = (c: Context) => addresses.of(c) ?? "unknown";
 
-  // Public: what the link is, a challenge, a session, a report
+  // Public: what the link is, a challenge, a session
   routes.get("/:link", async (c) =>
     c.json(await links.info(pathId(c, "link"))),
   );
@@ -236,21 +235,6 @@ export function linkRoutes(services: Services): Hono<AppEnv> {
     const session = await links.open(pathId(c, "link"), body, ip(c));
     return c.json(bytesAsText(session), 201);
   });
-  routes.post("/:link/report", async (c) => {
-    const body = await parse(
-      z.object({
-        reason: z.enum(REPORT_REASONS),
-        details: z.string().max(4000).optional(),
-        secret: z.string().max(64).optional(),
-      }),
-      c.req.raw,
-    );
-    const report = await services.reports.report(pathId(c, "link"), body, {
-      ip: ip(c),
-    });
-    return c.json(report, 201);
-  });
-
   // With a session: who may write (to check signatures), and the key chain
   const withSession = requireActor(services);
   routes.get("/:link/roster", withSession, async (c) => {

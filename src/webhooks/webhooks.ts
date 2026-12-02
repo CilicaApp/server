@@ -27,7 +27,6 @@ export const EVENTS = [
   "link.created",
   "link.disabled",
   "link.revoked",
-  "link.reported",
   "remote_task.run_failed",
 ] as const;
 

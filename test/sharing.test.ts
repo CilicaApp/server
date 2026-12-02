@@ -20,6 +20,7 @@ import {
   grant,
   guestCertificate,
   linkCertificate,
+  linkKeys,
   random,
   rotationStatement,
   signingKey,
@@ -147,6 +148,9 @@ async function addMember(
   expect(granted.status).toBe(200);
 }
 
+/** The secret of every link `makeLink` made, by link id, as its URL fragment carries it. */
+const linkSecrets = new Map<string, string>();
+
 /** A link for the owner's space: its signing key and the create request. */
 async function makeLink(
   owner: ReadyAccount,
@@ -154,8 +158,9 @@ async function makeLink(
   role: number,
   epoch = 0,
 ) {
-  const linkKey = await signingKey();
+  const { secret, key: linkKey } = await linkKeys(spaceId);
   const linkId = Bun.randomUUIDv7();
+  linkSecrets.set(linkId, secret);
   const certificate = await linkCertificate(
     owner.deviceKey,
     owner.deviceId,
@@ -1142,50 +1147,16 @@ describe("links", () => {
     expect((await body(withoutLink)).error.code).toBe("link_key_missing");
   });
 
-  test("reports reach the queue, carry the key only when the reporter agrees, and moderators can revoke", async () => {
+  test("a link can't be reported, so its key never reaches the server", async () => {
     const roster = await body(await owner.api(`/shares/${spaceId}`));
     const linkId = roster.link.id;
-    const secret = Buffer.from(random(32)).toString("base64url");
-    const plain = await request(`/api/v1/links/${linkId}/report`, {
+    const report = await request(`/api/v1/links/${linkId}/report`, {
       method: "POST",
-      json: { reason: "spam" },
+      json: { reason: "spam", secret: linkSecrets.get(linkId) },
     });
-    expect(plain.status).toBe(201);
-    const withKey = await request(`/api/v1/links/${linkId}/report`, {
-      method: "POST",
-      json: { reason: "harassment", details: "Threatening messages", secret },
-    });
-    expect(withKey.status).toBe(201);
-    const reportId = (await body(withKey)).id;
-
-    const reports = await services.reports.list({ status: "open" });
-    const filed = reports.find((r) => r.id === reportId)!;
-    expect(filed).toMatchObject({
-      linkId,
-      spaceId,
-      reason: "harassment",
-      details: "Threatening messages",
-      withKey: true,
-      ownerId: owner.userId,
-    });
-    const plainId = (await body(plain)).id;
-    expect(reports.find((r) => r.id === plainId)?.withKey).toBe(false);
-    // The key is sealed at rest
-    const [row] = await services.db
-      .sql`select sealed_secret from link_report where id = ${reportId}`;
-    expect(row.sealed_secret).not.toContain(secret);
-
-    // An admin opens it, which is audited, then revokes the link
-    const admin = { type: "user" as const, id: "admin-test" };
-    const { url } = await services.reports.reveal(reportId, admin);
-    expect(url).toBe(`http://localhost:8080/shared/${linkId}#${secret}`);
-    await services.reports.resolve(reportId, "revoked", admin);
-    expect((await request(`/api/v1/links/${linkId}`)).status).toBe(404);
-    const audit = await services.db
-      .sql`select action from audit_event where target_id = ${reportId}`;
-    expect(audit.map((r: { action: string }) => r.action)).toEqual(
-      expect.arrayContaining(["report.reveal", "report.revoke"]),
-    );
+    // No such route: it falls through to the routes that need a link session
+    expect(report.ok).toBe(false);
+    expect([401, 404]).toContain(report.status);
   });
 });
 
@@ -1366,10 +1337,10 @@ describe("moderation through the management operations", () => {
     const owner = await readyAccount(server);
     const spaceId = await share(owner);
     await makeLink(owner, spaceId, ROLE.viewer);
-    const overview = await services.reports.overview();
+    const overview = await services.moderation.overview();
     expect(overview.sharedSpaces).toBeGreaterThan(0);
     expect(overview.linksOn).toBeGreaterThan(0);
-    const spaces = await services.reports.spaces({ ownerId: owner.userId });
+    const spaces = await services.moderation.spaces({ ownerId: owner.userId });
     expect(spaces[0]).toMatchObject({
       id: spaceId,
       ownerId: owner.userId,
@@ -1383,11 +1354,10 @@ describe("moderation through the management operations", () => {
       "linkId",
       "linkRole",
       "members",
-      "openReports",
       "ownerEmail",
       "ownerId",
     ]);
-    const links = await services.reports.links({ state: "on" });
+    const links = await services.moderation.links({ state: "on" });
     expect(links.some((link) => link.spaceId === spaceId)).toBe(true);
   });
 
@@ -1444,53 +1414,36 @@ describe("the management API's sharing operations", () => {
       return request(`/api/manage/v1${path}`, { ...init, headers });
     };
 
-    // A reported link
+    // A link that's on
     const owner = await readyAccount(server);
     const spaceId = await share(owner);
     const { linkId } = await makeLink(owner, spaceId, ROLE.viewer);
-    const reported = await body(
-      await request(`/api/v1/links/${linkId}/report`, {
-        method: "POST",
-        json: { reason: "malware" },
-      }),
-    );
 
     expect(
       (await body(await manage("/sharing", reader))).linksOn,
     ).toBeGreaterThan(0);
-    const reports = await body(
-      await manage("/sharing/reports?status=open", reader),
-    );
-    expect(
-      reports.reports.some((r: { id: string }) => r.id === reported.id),
-    ).toBe(true);
     expect(
       (
-        await manage(`/sharing/reports/${reported.id}/revoke`, reader, {
+        await manage(`/sharing/links/${linkId}/revoke`, reader, {
           method: "POST",
         })
       ).status,
     ).toBe(403);
 
     // Revoking needs an idempotency key, then the link is off
-    const revoked = await manage(
-      `/sharing/reports/${reported.id}/revoke`,
-      moderator,
-      { method: "POST", headers: { "idempotency-key": Bun.randomUUIDv7() } },
-    );
+    const revoked = await manage(`/sharing/links/${linkId}/revoke`, moderator, {
+      method: "POST",
+      headers: { "idempotency-key": Bun.randomUUIDv7() },
+    });
     expect(revoked.status).toBe(204);
     expect((await request(`/api/v1/links/${linkId}`)).status).toBe(404);
     const links = await body(await manage("/sharing/links?state=off", reader));
     expect(
       links.links.find((l: { id: string }) => l.id === linkId),
     ).toMatchObject({ disabledReason: "moderation" });
-    // A key without a key to reveal says so
-    const reveal = await manage(
-      `/sharing/reports/${reported.id}/reveal`,
-      moderator,
-      { method: "POST", headers: { "idempotency-key": Bun.randomUUIDv7() } },
-    );
-    expect((await body(reveal)).error.code).toBe("no_key");
+
+    // There's no report queue to read
+    expect((await manage("/sharing/reports", reader)).status).toBe(404);
   });
 });
 

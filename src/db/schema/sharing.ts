@@ -147,38 +147,3 @@ export const linkGuest = pgTable(
   },
   (table) => [index().on(table.spaceId)],
 );
-
-// ---------- Reports ---------- //
-
-/**
- * A report about a shared link (plan §16, Abuse). Content is encrypted, so moderators see only
- * metadata, unless the reporter chose to send the link's key: then it's sealed at rest and an
- * admin can open the link the way anyone with it could.
- */
-export const linkReport = pgTable(
-  "link_report",
-  {
-    id: uuid()
-      .primaryKey()
-      .$defaultFn(() => Bun.randomUUIDv7()),
-    linkId: uuid()
-      .notNull()
-      .references(() => shareLink.id, { onDelete: "cascade" }),
-    spaceId: uuid().notNull(),
-    reason: text({
-      enum: ["spam", "harassment", "illegal", "malware", "other"],
-    }).notNull(),
-    /** What the reporter wrote, sealed with the server's secret box. */
-    details: text(),
-    /** The link secret, sealed, when the reporter agreed to send it. */
-    sealedSecret: text(),
-    reporterId: text().references(() => user.id, { onDelete: "set null" }),
-    status: text({ enum: ["open", "dismissed", "revoked"] })
-      .notNull()
-      .default("open"),
-    resolvedBy: text(),
-    resolvedAt: timestamp({ withTimezone: true }),
-    createdAt: createdAt(),
-  },
-  (table) => [index().on(table.status, table.createdAt)],
-);

@@ -42,7 +42,7 @@ import { RemoteTasks } from "./tasks/remote-tasks.ts";
 import { RunnerBinary } from "./tasks/runner-binary.ts";
 import { RunnerKeys } from "./tasks/runner-keys.ts";
 import { LinkAccess } from "./sharing/links.ts";
-import { Reports } from "./sharing/reports.ts";
+import { Moderation } from "./sharing/moderation.ts";
 import { Sharing } from "./sharing/sharing.ts";
 
 /** Every service, by name. */
@@ -87,7 +87,7 @@ export interface ServiceParts {
   webEditor: WebEditorAccess;
   sharing: Sharing;
   links: LinkAccess;
-  reports: Reports;
+  moderation: Moderation;
 }
 
 /**
@@ -136,7 +136,7 @@ export class Services implements ServiceParts {
   declare readonly webEditor: WebEditorAccess;
   declare readonly sharing: Sharing;
   declare readonly links: LinkAccess;
-  declare readonly reports: Reports;
+  declare readonly moderation: Moderation;
 
   private constructor(parts: ServiceParts) {
     Object.assign(this, parts);
@@ -284,7 +284,7 @@ export class Services implements ServiceParts {
       await webhooks.emit("entitlement.changed", change);
     });
 
-    // Shared notes: members, invites, links and the report queue
+    // Shared notes: members, invites, links, and what admins see of them
     const sharing = new Sharing({
       db,
       keys,
@@ -299,15 +299,7 @@ export class Services implements ServiceParts {
       blobs: blobStore,
       publicUrl: config.publicUrl,
     });
-    const reports = new Reports(
-      db,
-      box,
-      audit,
-      limiter,
-      webhooks,
-      sharing,
-      config.publicUrl,
-    );
+    const moderation = new Moderation(db, sharing);
     realtime.setPresencePolicy((access) =>
       sharing.collaborationAllowed(access.ownerId, access.kind),
     );
@@ -416,7 +408,7 @@ export class Services implements ServiceParts {
       webEditor,
       sharing,
       links,
-      reports,
+      moderation,
     });
   }
 

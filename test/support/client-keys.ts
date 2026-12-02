@@ -33,6 +33,52 @@ export async function signingKey(): Promise<SigningKey> {
   };
 }
 
+/**
+ * A link's secret and the signing key it derives (crypto.md §16): Ed25519 from
+ * `HKDF-SHA256(ikm = secret, salt = space_id, info = "cilica/link-sign/v1")`, as the app makes it.
+ */
+export async function linkKeys(
+  spaceId: string,
+): Promise<{ secret: string; key: SigningKey }> {
+  const secret = random(32);
+  const ikm = await crypto.subtle.importKey("raw", secret, "HKDF", false, [
+    "deriveBits",
+  ]);
+  const seed = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: uuidBytes(spaceId),
+        info: new TextEncoder().encode("cilica/link-sign/v1"),
+      },
+      ikm,
+      256,
+    ),
+  );
+  const pkcs8 = new Uint8Array(48);
+  pkcs8.set(Buffer.from("302e020100300506032b657004220420", "hex"));
+  pkcs8.set(seed, 16);
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    { name: "Ed25519" },
+    true,
+    ["sign"],
+  );
+  const jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  return {
+    secret: Buffer.from(secret).toString("base64url"),
+    key: {
+      publicKey: new Uint8Array(Buffer.from(jwk.x!, "base64url")),
+      sign: async (message) =>
+        new Uint8Array(
+          await crypto.subtle.sign("Ed25519", privateKey, message),
+        ),
+    },
+  };
+}
+
 /** Random bytes standing in for a sealed value or an X25519 public key. */
 export function random(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(length));
