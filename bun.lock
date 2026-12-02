@@ -5,6 +5,7 @@
     "": {
       "name": "cilica-server",
       "dependencies": {
+        "@better-auth/core": "1.7.28",
         "@better-auth/passkey": "^1.7.28",
         "@bufbuild/protobuf": "^2.17.0",
         "@fontsource-variable/geist-mono": "^5.3.0",
