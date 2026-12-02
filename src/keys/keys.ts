@@ -29,6 +29,7 @@ import {
   accountRotation,
   device,
   deviceApproval,
+  keyStartOver,
   recoveryWrap,
   space,
   spaceEpochChain,
@@ -144,7 +145,8 @@ export class Keys {
 
   /**
    * The account's key state: public keys (if set up), whether a recovery wrap exists, how many
-   * passkeys unlock it and whether a rotation is owed, and devices.
+   * passkeys unlock it and whether a rotation is owed, when it last started over (so a device that
+   * pinned older keys can tell that from keys that changed), and devices.
    */
   async status(userId: string) {
     const [keys] = await this.db.primary
@@ -155,6 +157,10 @@ export class Keys {
       .select({ userId: recoveryWrap.userId, version: recoveryWrap.version })
       .from(recoveryWrap)
       .where(eq(recoveryWrap.userId, userId));
+    const [startOver] = await this.db.primary
+      .select({ at: keyStartOver.at })
+      .from(keyStartOver)
+      .where(eq(keyStartOver.userId, userId));
     return {
       account: keys
         ? {
@@ -168,6 +174,7 @@ export class Keys {
       recoveryVersion: recovery?.version ?? null,
       passkeys: await this.passkeys.count(userId),
       rotationPending: keys?.rotationPending ?? false,
+      startedOverAt: startOver?.at.toISOString() ?? null,
       devices: await this.devices(userId),
       removedDevices: await this.removedDevices(userId),
     };

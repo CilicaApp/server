@@ -413,6 +413,8 @@ describe("the passkey page at /unlock", () => {
     await withoutWebEditor(userId);
     const signedIn = await request("/unlock", { headers: { cookie } });
     expect(await signedIn.text()).toContain("/app/assets/index-a1b2.js");
+    const startOver = await request("/start-over", { headers: { cookie } });
+    expect(await startOver.text()).toContain("/app/assets/index-a1b2.js");
 
     // The capabilities offer it on their own, apart from the web editor
     const capabilities = await body(await request("/.well-known/cilica"));
@@ -423,5 +425,6 @@ describe("the passkey page at /unlock", () => {
   test("is a place sign-in may return to", async () => {
     const { safeNextPath } = await import("../src/web/paths.ts");
     expect(safeNextPath("/unlock")).toBe("/unlock");
+    expect(safeNextPath("/start-over")).toBe("/start-over");
   });
 });

@@ -25,6 +25,7 @@ const RETURN_PATHS: ReadonlySet<string> = new Set([
   "/desktop-sign-in",
   "/app",
   "/unlock",
+  "/start-over",
 ]);
 
 /** A placeholder origin to resolve relative paths against. Never contacted. */

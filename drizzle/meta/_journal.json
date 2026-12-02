@@ -71,6 +71,13 @@
       "when": 1795702545187,
       "tag": "0009_passkey_unlock",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796007534021,
+      "tag": "0010_key_start_over",
+      "breakpoints": true
     }
   ]
 }

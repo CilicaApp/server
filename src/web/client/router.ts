@@ -10,7 +10,7 @@ const CHANGE = "cilica:navigate";
  * Paths these pages don't render, so going there loads a new document: the web build's, and the
  * server's root, which redirects by who's signed in.
  */
-const ELSEWHERE = ["/", "/unlock"];
+const ELSEWHERE = ["/", "/unlock", "/start-over"];
 
 /** Goes to a same-origin path. `replace` keeps it out of the back history. */
 export function navigate(path: string, { replace = false } = {}): void {

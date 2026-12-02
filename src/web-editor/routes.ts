@@ -21,6 +21,12 @@ export const SHARED_BASE = "/shared";
  */
 export const UNLOCK_PATH = "/unlock";
 
+/**
+ * Where someone who lost every way to unlock starts their notes over: the same build in its
+ * start-over mode. The desktop app opens it in the browser too.
+ */
+export const START_OVER_PATH = "/start-over";
+
 /** Hashed build files are kept forever; the document and unhashed files are checked each time. */
 const IMMUTABLE = "public, max-age=31536000, immutable";
 
@@ -141,7 +147,10 @@ export class WebEditor {
     app.get(`${SHARED_BASE}/:link`, (c) => this.shared());
 
     // Passkey handoffs for the desktop app open for anyone, wherever the build is installed
-    app.get(UNLOCK_PATH, () => this.unlock());
+    app.get(UNLOCK_PATH, () => this.browserPage());
+
+    // Starting over opens for anyone signed in to this server, like the passkey page
+    app.get(START_OVER_PATH, () => this.browserPage());
     return app;
   }
 
@@ -161,12 +170,12 @@ export class WebEditor {
   }
 
   /**
-   * The page desktop users open to touch their passkey. It's served to anyone, signed in or not,
-   * even while the web editor is turned off or outside the person's plan: it only hands keys to
-   * the app on the same computer, and the page itself asks them to sign in. Without a build, the
-   * account pages explain instead.
+   * The pages desktop users open in the browser: touching a passkey, and starting over. They're
+   * served to anyone, signed in or not, even while the web editor is turned off or outside the
+   * person's plan: they only act on the person's own account, and the page itself asks them to
+   * sign in. Without a build, the account pages explain instead.
    */
-  private async unlock(): Promise<Response> {
+  private async browserPage(): Promise<Response> {
     if (!(await this.access.files.available())) return this.unavailable();
     return this.serve();
   }

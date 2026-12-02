@@ -156,6 +156,28 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.json({ ok: true });
   });
 
+  // Starting over, for someone who lost every way to unlock: where they stand, then the reset
+  routes.get("/keys/start-over", async (c) => {
+    const check = await services.keyReset.check(
+      c.get("user").id,
+      c.get("signedInAt"),
+    );
+    return c.json({ email: c.get("user").email, ...check });
+  });
+  routes.post("/keys/start-over", async (c) => {
+    const body = await parse(
+      z.object({ confirm: z.string().max(40) }),
+      c.req.raw,
+    );
+    await services.keyReset.startOver(
+      c.get("user").id,
+      c.get("sessionId"),
+      c.get("signedInAt"),
+      body.confirm,
+    );
+    return c.json({ ok: true });
+  });
+
   // Moving the account to new keys after a device was removed, and collecting them elsewhere
   routes.post("/keys/rotate", device, async (c) => {
     const body = await parse(
@@ -456,6 +478,7 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
     recoveryVersion: status.recoveryVersion,
     passkeys: status.passkeys,
     rotationPending: status.rotationPending,
+    startedOverAt: status.startedOverAt,
     devices: status.devices.map(deviceJson),
     removedDevices: status.removedDevices.map((row) => ({
       ...row,

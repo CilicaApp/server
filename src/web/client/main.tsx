@@ -12,7 +12,7 @@ import { SharedLinkPage } from "./pages/Shared.tsx";
 import { SignedInPage } from "./pages/SignedIn.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
 import { SignUpPage } from "./pages/SignUp.tsx";
-import { UnlockPage } from "./pages/Unlock.tsx";
+import { StartOverPage, UnlockPage } from "./pages/Unlock.tsx";
 import { WebEditorPage } from "./pages/WebEditor.tsx";
 import { useLocation } from "./router.ts";
 import { Button, Loading, Notice, ServerContext, Shell, Step } from "./ui.tsx";
@@ -29,6 +29,7 @@ const TITLES: Record<string, (server: string) => string> = {
   "/get-the-app": () => "Open Cilica",
   "/app": () => "Cilica",
   "/unlock": () => "Unlock Cilica",
+  "/start-over": () => "Start over",
   "/shared": () => "Shared note",
 };
 
@@ -54,6 +55,8 @@ function Page({ path, params }: { path: string; params: URLSearchParams }) {
       return <WebEditorPage />;
     case "/unlock":
       return <UnlockPage />;
+    case "/start-over":
+      return <StartOverPage />;
     default:
       return <SignInPage params={params} />;
   }

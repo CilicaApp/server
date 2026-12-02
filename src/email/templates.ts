@@ -100,6 +100,24 @@ export class EmailTemplates {
     );
   }
 
+  /**
+   * Tells someone their notes were cleared because they chose Start over. Sent every time, so
+   * someone who didn't do it finds out and can secure the account.
+   */
+  async notesCleared(to: string, resetUrl: string): Promise<Email> {
+    const name = await this.serverName();
+    return actionEmail(
+      to,
+      `Your ${name} notes were cleared`,
+      [
+        `Someone signed in to your ${name} account and chose Start over. Your notes, encryption keys and devices were deleted. Your account, password and plan are still yours.`,
+        "If this wasn't you, choose a new password now and turn on two-factor sign-in. The notes can't be brought back.",
+      ],
+      { label: "Choose a new password", url: resetUrl },
+      "You got this email because it's sent whenever an account's notes are cleared.",
+    );
+  }
+
   /** Invites someone to create an account on this server. */
   async invite(to: string, url: string, inviter?: string): Promise<Email> {
     const name = await this.serverName();

@@ -20,6 +20,7 @@ import { Logger } from "./logger.ts";
 import { Keys } from "./keys/keys.ts";
 import { PasskeyUnlock } from "./keys/passkeys.ts";
 import { KeyRelays } from "./keys/relays.ts";
+import { KeyReset } from "./keys/reset.ts";
 import { Entitlements } from "./plans/entitlements.ts";
 import { WebEditorAccess } from "./web-editor/access.ts";
 import { WebEditorFiles } from "./web-editor/files.ts";
@@ -64,6 +65,7 @@ export interface ServiceParts {
   keys: Keys;
   passkeys: PasskeyUnlock;
   relays: KeyRelays;
+  keyReset: KeyReset;
   blobStore: BlobStore;
   sync: Sync;
   hub: Hub;
@@ -113,6 +115,7 @@ export class Services implements ServiceParts {
   declare readonly keys: Keys;
   declare readonly passkeys: PasskeyUnlock;
   declare readonly relays: KeyRelays;
+  declare readonly keyReset: KeyReset;
   declare readonly blobStore: BlobStore;
   declare readonly sync: Sync;
   declare readonly hub: Hub;
@@ -231,6 +234,19 @@ export class Services implements ServiceParts {
     const blobStore = await createBlobStore(config);
     const sync = new Sync(db, entitlements, blobStore);
     const spaces = new SpaceEraser(db, blobStore);
+
+    // Starting over, for someone who lost every way to unlock
+    const keyReset = new KeyReset(
+      db,
+      auth,
+      keys,
+      passkeys,
+      spaces,
+      audit,
+      outbox,
+      templates,
+      config.publicUrl,
+    );
 
     // Links people open without an account
     const links = await LinkAccess.create(
@@ -401,6 +417,7 @@ export class Services implements ServiceParts {
       keys,
       passkeys,
       relays,
+      keyReset,
       blobStore,
       sync,
       hub,

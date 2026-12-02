@@ -22,3 +22,25 @@ export function UnlockPage() {
     </Step>
   );
 }
+
+/**
+ * `/start-over` on a server without the web build. Starting over runs in that build, so this
+ * says who can help instead.
+ */
+export function StartOverPage() {
+  const server = useServer();
+  return (
+    <Step
+      title="Starting over isn't available here"
+      lead={`${server.name} doesn't have the page for starting your notes over.`}
+      art="key"
+    >
+      <NextCard>
+        <p>
+          <strong>Ask whoever runs the server.</strong> They can install the
+          page, or delete your account so you can make a new one.
+        </p>
+      </NextCard>
+    </Step>
+  );
+}

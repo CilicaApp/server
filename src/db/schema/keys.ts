@@ -93,6 +93,18 @@ export const recoveryWrap = pgTable("recovery_wrap", {
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * When an account last started over (deleted its encrypted notes and keys, `KeyReset`). Kept
+ * after new keys are made, so a device that pinned the old keys can tell a start-over from keys
+ * that changed underneath it, however long it was away.
+ */
+export const keyStartOver = pgTable("key_start_over", {
+  userId: text()
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  at: timestamp({ withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------- Passkey unlock ---------- //
 
 /**

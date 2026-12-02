@@ -13,6 +13,8 @@ export interface SessionEnv extends AppEnv {
   Variables: AppEnv["Variables"] & {
     user: SessionUser;
     sessionId: string;
+    /** When this session signed in, for actions that need a recent sign-in. */
+    signedInAt: Date;
   };
 }
 
@@ -26,6 +28,7 @@ export function requireSession(auth: Auth) {
     if (!session) throw HttpError.unauthorized();
     c.set("user", session.user);
     c.set("sessionId", session.session.id);
+    c.set("signedInAt", new Date(session.session.createdAt));
     await next();
   });
 }
