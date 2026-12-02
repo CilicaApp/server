@@ -28,6 +28,11 @@ const SECRET_FIELDS = [
   "body",
   "content",
   "plaintext",
+  "wrap",
+  "seal",
+  // PKCE values from desktop sign-in (`code_verifier`, `code_challenge`)
+  "verifier",
+  "challenge",
 ];
 
 /** Field names holding email addresses, logged only as a short non-reversible fingerprint. */

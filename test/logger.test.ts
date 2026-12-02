@@ -17,6 +17,9 @@ test("secrets, content and plain emails never reach a log line", () => {
     email: "marker6@example.com",
     body: "MARKER-7",
     bytes: new Uint8Array([1, 2, 3]),
+    recoveryWrap: "MARKER-8",
+    wrapped: "MARKER-9",
+    sealedKeys: "MARKER-10",
   });
 
   const output = lines.join("\n");
@@ -28,6 +31,9 @@ test("secrets, content and plain emails never reach a log line", () => {
     "MARKER-5",
     "marker6@example.com",
     "MARKER-7",
+    "MARKER-8",
+    "MARKER-9",
+    "MARKER-10",
   ]) {
     expect(output).not.toContain(marker);
   }
