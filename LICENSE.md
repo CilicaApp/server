@@ -2,7 +2,7 @@
 
 <https://github.com/CilicaApp/client/blob/main/licenses/SERVER-LICENSE.md>
 
-Required Notice: Copyright (C) 2026 Neo Haggard (https://cilica.app)
+Required Notice: Copyright (C) 2026 Neo Haggard (https://cilica.si)
 
 ## Acceptance
 
@@ -68,7 +68,7 @@ These terms do not grant any rights in the licensor's trademarks, including the 
 
 ## Commercial Licenses
 
-If your use is not a permitted purpose, you may be able to get a commercial license from the licensor. See <https://github.com/CilicaApp/client/blob/main/licenses/COMMERCIAL-LICENSE.md> or contact the licensor through <https://cilica.app>.
+If your use is not a permitted purpose, you may be able to get a commercial license from the licensor. See <https://github.com/CilicaApp/client/blob/main/licenses/COMMERCIAL-LICENSE.md> or contact the licensor through <https://cilica.si>.
 
 ## Fair Use
 
