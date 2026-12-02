@@ -34,9 +34,6 @@ export interface AuditQuery {
   limit?: number;
 }
 
-/** Fixed, all-zero key: audit values are redacted by name, and emails there are meant to be visible. */
-const NO_FINGERPRINT = new Uint8Array(32);
-
 /**
  * The append-only audit log (plan §13). Every admin and management API action is recorded with
  * who, what, when, from where, and the before and after values.
@@ -89,13 +86,7 @@ export class AuditLog {
   }
 }
 
-/** Redacts secrets but keeps emails readable, since admins need to see whose account changed. */
+/** Redacts secrets but keeps emails readable at any depth, since admins need to see whose account changed. */
 function redactAudit(value: Record<string, unknown>): unknown {
-  const emails: Record<string, unknown> = {};
-  const rest: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    if (key.toLowerCase().includes("email")) emails[key] = inner;
-    else rest[key] = inner;
-  }
-  return { ...(redact(rest, NO_FINGERPRINT) as object), ...emails };
+  return redact(value, null);
 }

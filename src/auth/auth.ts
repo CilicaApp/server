@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { getCurrentDBAdapterAsyncLocalStorage } from "@better-auth/core/context";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { defaultAc, userAc } from "better-auth/plugins/admin/access";
@@ -15,7 +16,7 @@ import {
 import type { BetterAuthRateLimitStorage } from "@better-auth/core";
 import type { Config } from "../config.ts";
 import { deriveKey } from "../crypto/secret-box.ts";
-import type { Database } from "../db/database.ts";
+import type { Database, Db } from "../db/database.ts";
 import * as schema from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
@@ -311,6 +312,52 @@ interface SessionLookup {
 
 /** The configured Better Auth instance. */
 export type Auth = Awaited<ReturnType<typeof createAuth>>;
+
+// ---------- Transactions ---------- //
+
+/**
+ * Runs `fn` in one database transaction that Better Auth's own writes join, so a change made
+ * through Better Auth (creating an account, ending sessions) and its audit entry commit together
+ * or not at all. Better Auth finds its database through async context; this points it at an
+ * adapter bound to the transaction for the length of `fn`. Its after-commit hooks run once the
+ * transaction has committed.
+ */
+export async function inAuthTransaction<T>(
+  auth: Auth,
+  db: Database,
+  fn: (tx: Db) => Promise<T>,
+): Promise<T> {
+  const ctx = await auth.$context;
+  const storage = await getCurrentDBAdapterAsyncLocalStorage();
+  const pendingHooks: Array<{ run: () => Promise<void>; handled: boolean }> =
+    [];
+
+  // Better Auth's writes go through the transaction while `fn` runs
+  const result = await db.primary.transaction((tx) =>
+    storage.run(
+      {
+        adapter: drizzleAdapter(tx, { provider: "pg", schema })(ctx.options),
+        pendingHooks,
+        isTransactionActive: true,
+      },
+      () => fn(tx),
+    ),
+  );
+
+  // Then what Better Auth queued for after the commit, as it would: a failure skips the later
+  // hooks that don't handle their own errors, and is thrown once the rest have run
+  let failure: unknown;
+  for (const hook of pendingHooks) {
+    if (failure !== undefined && !hook.handled) continue;
+    try {
+      await hook.run();
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure !== undefined) throw failure;
+  return result;
+}
 
 /** Throws a Better Auth error when the server's sign-up policy doesn't let this email sign up. */
 async function assertSignupAllowed(

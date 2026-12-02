@@ -110,10 +110,13 @@ export class Logger {
 
 // ---------- Redaction ---------- //
 
-/** Returns a copy of `value` with secret fields removed and emails fingerprinted with `key`. */
+/**
+ * Returns a copy of `value` with secret fields removed and emails fingerprinted with `key`, or
+ * left readable when `key` is `null` (the audit log, where admins need to see whose account changed).
+ */
 export function redact(
   value: unknown,
-  key: Uint8Array<ArrayBuffer>,
+  key: Uint8Array<ArrayBuffer> | null,
   depth = 0,
 ): unknown {
   // Errors keep their name and message, never their attached properties
@@ -132,6 +135,7 @@ export function redact(
     if (SECRET_FIELDS.some((secret) => name.includes(secret))) {
       out[field] = "[redacted]";
     } else if (
+      key &&
       EMAIL_FIELDS.some((email) => name.includes(email)) &&
       typeof inner === "string"
     ) {

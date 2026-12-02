@@ -1,6 +1,11 @@
 import { and, count, desc, eq, ilike, isNull, lt, or } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
-import { type AdminRole, asProvisioning, type Auth } from "../auth/auth.ts";
+import {
+  type AdminRole,
+  asProvisioning,
+  type Auth,
+  inAuthTransaction,
+} from "../auth/auth.ts";
 import type { Database } from "../db/database.ts";
 import {
   account,
@@ -53,38 +58,48 @@ export class Accounts {
       );
     }
 
-    // Create the person, with a password only when one is given (first-run setup)
-    const created = await asProvisioning(async () => {
-      const person = await ctx.internalAdapter.createUser(
-        {
-          email,
-          name: input.name.trim(),
-          emailVerified: input.password !== undefined,
-          role: input.role ?? "user",
-        },
-        { method: "admin" },
-      );
-      if (input.password) {
-        await ctx.internalAdapter.linkAccount({
-          userId: person.id,
-          providerId: "credential",
-          accountId: person.id,
-          password: await ctx.password.hash(input.password),
-        });
-      }
-      return person;
-    });
+    // Create the person (with a password only when one is given, for first-run setup) and record
+    // it, together
+    const password = input.password
+      ? await ctx.password.hash(input.password)
+      : undefined;
+    const created = await inAuthTransaction(this.auth, this.db, (tx) =>
+      asProvisioning(async () => {
+        const person = await ctx.internalAdapter.createUser(
+          {
+            email,
+            name: input.name.trim(),
+            emailVerified: input.password !== undefined,
+            role: input.role ?? "user",
+          },
+          { method: "admin" },
+        );
+        if (password) {
+          await ctx.internalAdapter.linkAccount({
+            userId: person.id,
+            providerId: "credential",
+            accountId: person.id,
+            password,
+          });
+        }
+        await this.audit.record(
+          actor,
+          {
+            action: "account.create",
+            targetType: "user",
+            targetId: person.id,
+            after: { email, role: input.role ?? "user" },
+          },
+          tx,
+        );
+        return person;
+      }),
+    );
 
-    // Record it, then email the sign-in link
-    await this.audit.record(actor, {
-      action: "account.create",
-      targetType: "user",
-      targetId: created.id,
-      after: { email, role: input.role ?? "user" },
-    });
+    // Then email the sign-in link
     if (input.sendSignInLink !== false && !input.password) {
       await this.auth.api.signInMagicLink({
-        body: { email, callbackURL: "/welcome" },
+        body: { email, callbackURL: "/signed-in" },
         headers: new Headers(),
       });
     }
@@ -136,11 +151,17 @@ export class Accounts {
 
   /** Signs an account out of every device by ending all its sessions. */
   async signOutEverywhere(userId: string, actor: Actor): Promise<void> {
-    await this.endSessions(userId);
-    await this.audit.record(actor, {
-      action: "account.sign_out_everywhere",
-      targetType: "user",
-      targetId: userId,
+    await inAuthTransaction(this.auth, this.db, async (tx) => {
+      await this.endSessions(userId);
+      await this.audit.record(
+        actor,
+        {
+          action: "account.sign_out_everywhere",
+          targetType: "user",
+          targetId: userId,
+        },
+        tx,
+      );
     });
   }
 
@@ -328,14 +349,23 @@ export class Accounts {
         "This email address is already confirmed, so there's nothing to resend.",
         "already_verified",
       );
-    await this.auth.api.sendVerificationEmail({
-      body: { email: person.email, callbackURL: "/welcome" },
-      headers: new Headers(),
-    });
-    await this.audit.record(actor, {
-      action: "account.resend_verification",
-      targetType: "user",
-      targetId: userId,
+    // Recorded first and sent inside the same transaction, so a failed record sends nothing. The
+    // email is queued on its own connection, so only a failed commit after it could leave it
+    // unrecorded
+    await this.db.primary.transaction(async (tx) => {
+      await this.audit.record(
+        actor,
+        {
+          action: "account.resend_verification",
+          targetType: "user",
+          targetId: userId,
+        },
+        tx,
+      );
+      await this.auth.api.sendVerificationEmail({
+        body: { email: person.email, callbackURL: "/signed-in" },
+        headers: new Headers(),
+      });
     });
   }
 

@@ -1,7 +1,7 @@
 import { and, count, desc, eq, lt } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import type { Database } from "../db/database.ts";
-import { member, organization, user } from "../db/schema/index.ts";
+import { entitlement, member, organization, user } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { Entitlements } from "../plans/entitlements.ts";
 
@@ -201,23 +201,43 @@ export class Organizations {
     });
   }
 
-  /** Deletes an organisation. Its members keep their accounts and their own plans. */
+  /**
+   * Deletes an organisation and the plans granted to it. Its members keep their accounts and their
+   * own plans. Returns the members, whose entitlements changed.
+   */
   async remove(id: string, actor: Actor): Promise<string[]> {
-    const members = await this.db.primary
-      .select({ userId: member.userId })
-      .from(member)
-      .where(eq(member.organizationId, id));
-    const [row] = await this.db.primary
-      .delete(organization)
-      .where(eq(organization.id, id))
-      .returning({ id: organization.id });
-    if (!row) throw HttpError.notFound("There's no organisation with that id.");
-    await this.audit.record(actor, {
-      action: "organization.delete",
-      targetType: "organization",
-      targetId: id,
+    return this.db.primary.transaction(async (tx) => {
+      const members = await tx
+        .select({ userId: member.userId })
+        .from(member)
+        .where(eq(member.organizationId, id));
+      const [row] = await tx
+        .delete(organization)
+        .where(eq(organization.id, id))
+        .returning({ id: organization.id });
+      if (!row)
+        throw HttpError.notFound("There's no organisation with that id.");
+
+      // Its entitlements have no foreign key, so clear them with it
+      await tx
+        .delete(entitlement)
+        .where(
+          and(
+            eq(entitlement.subjectType, "organization"),
+            eq(entitlement.subjectId, id),
+          ),
+        );
+      await this.audit.record(
+        actor,
+        {
+          action: "organization.delete",
+          targetType: "organization",
+          targetId: id,
+        },
+        tx,
+      );
+      return members.map((row) => row.userId);
     });
-    return members.map((row) => row.userId);
   }
 
   /** Seats from the best plan granted to the organisation, or undefined for unlimited. */

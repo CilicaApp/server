@@ -103,23 +103,29 @@ export class PlanAdmin {
 
   /** Creates a plan. */
   async create(input: z.output<typeof planInputSchema>, actor: Actor) {
-    const [row] = await this.db.primary
-      .insert(plan)
-      .values(input)
-      .onConflictDoNothing()
-      .returning();
-    if (!row)
-      throw HttpError.conflict(
-        "A plan with that id already exists.",
-        "plan_exists",
+    return this.db.primary.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(plan)
+        .values(input)
+        .onConflictDoNothing()
+        .returning();
+      if (!row)
+        throw HttpError.conflict(
+          "A plan with that id already exists.",
+          "plan_exists",
+        );
+      await this.audit.record(
+        actor,
+        {
+          action: "plan.create",
+          targetType: "plan",
+          targetId: input.id,
+          after: input,
+        },
+        tx,
       );
-    await this.audit.record(actor, {
-      action: "plan.create",
-      targetType: "plan",
-      targetId: input.id,
-      after: input,
+      return row;
     });
-    return row;
   }
 
   /** Edits a plan's name, description, features or quotas. Existing entitlements follow it. */
@@ -128,29 +134,38 @@ export class PlanAdmin {
     input: Partial<Omit<z.output<typeof planInputSchema>, "id" | "addon">>,
     actor: Actor,
   ) {
-    const [before] = await this.db.primary
-      .select()
-      .from(plan)
-      .where(eq(plan.id, id));
-    if (!before) throw HttpError.notFound("There's no plan with that id.");
-    const [row] = await this.db.primary
-      .update(plan)
-      .set({ ...input, updatedAt: new Date() })
-      .where(eq(plan.id, id))
-      .returning();
-    await this.audit.record(actor, {
-      action: "plan.update",
-      targetType: "plan",
-      targetId: id,
-      before: {
-        name: before.name,
-        features: before.features,
-        quotas: before.quotas,
-      },
-      after: input,
+    const row = await this.db.primary.transaction(async (tx) => {
+      // Lock the plan so the recorded "before" is what this change replaced
+      const [before] = await tx
+        .select()
+        .from(plan)
+        .where(eq(plan.id, id))
+        .for("update");
+      if (!before) throw HttpError.notFound("There's no plan with that id.");
+      const [updated] = await tx
+        .update(plan)
+        .set({ ...input, updatedAt: new Date() })
+        .where(eq(plan.id, id))
+        .returning();
+      await this.audit.record(
+        actor,
+        {
+          action: "plan.update",
+          targetType: "plan",
+          targetId: id,
+          before: {
+            name: before.name,
+            features: before.features,
+            quotas: before.quotas,
+          },
+          after: input,
+        },
+        tx,
+      );
+      return updated!;
     });
     await this.notifyPlanHolders(id);
-    return row!;
+    return row;
   }
 
   /** Makes a plan the default for accounts without an entitlement. */
@@ -176,25 +191,27 @@ export class PlanAdmin {
 
   /** Archives a plan: no new grants, and existing ones stop counting. The default can't be archived. */
   async archive(id: string, actor: Actor): Promise<void> {
-    const [row] = await this.db.primary
-      .update(plan)
-      .set({ archivedAt: new Date() })
-      .where(
-        and(
-          eq(plan.id, id),
-          eq(plan.isDefault, false),
-          isNull(plan.archivedAt),
-        ),
-      )
-      .returning({ id: plan.id });
-    if (!row)
-      throw HttpError.badRequest(
-        "That plan doesn't exist, is already archived, or is the default. Choose another default first.",
+    await this.db.primary.transaction(async (tx) => {
+      const [row] = await tx
+        .update(plan)
+        .set({ archivedAt: new Date() })
+        .where(
+          and(
+            eq(plan.id, id),
+            eq(plan.isDefault, false),
+            isNull(plan.archivedAt),
+          ),
+        )
+        .returning({ id: plan.id });
+      if (!row)
+        throw HttpError.badRequest(
+          "That plan doesn't exist, is already archived, or is the default. Choose another default first.",
+        );
+      await this.audit.record(
+        actor,
+        { action: "plan.archive", targetType: "plan", targetId: id },
+        tx,
       );
-    await this.audit.record(actor, {
-      action: "plan.archive",
-      targetType: "plan",
-      targetId: id,
     });
     await this.notifyPlanHolders(id);
   }
@@ -235,27 +252,34 @@ export class PlanAdmin {
       source: `${actor.type}:${actor.id ?? "system"}`,
       updatedAt: new Date(),
     };
-    const [row] = await this.db.primary
-      .insert(entitlement)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [
-          entitlement.subjectType,
-          entitlement.subjectId,
-          entitlement.planId,
-        ],
-        set: values,
-      })
-      .returning();
-    await this.audit.record(actor, {
-      action: "entitlement.grant",
-      targetType: input.subjectType,
-      targetId: input.subjectId,
-      after: {
-        planId: input.planId,
-        validUntil: input.validUntil,
-        externalRef: input.externalRef,
-      },
+    const row = await this.db.primary.transaction(async (tx) => {
+      const [granted] = await tx
+        .insert(entitlement)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [
+            entitlement.subjectType,
+            entitlement.subjectId,
+            entitlement.planId,
+          ],
+          set: values,
+        })
+        .returning();
+      await this.audit.record(
+        actor,
+        {
+          action: "entitlement.grant",
+          targetType: input.subjectType,
+          targetId: input.subjectId,
+          after: {
+            planId: input.planId,
+            validUntil: input.validUntil,
+            externalRef: input.externalRef,
+          },
+        },
+        tx,
+      );
+      return granted!;
     });
     await this.listener(
       await this.peopleOf(input.subjectType, input.subjectId),
@@ -266,21 +290,29 @@ export class PlanAdmin {
         action: "granted",
       },
     );
-    return row!;
+    return row;
   }
 
   /** Removes a grant. The subject falls back to its other plans or the default. */
   async revoke(id: string, actor: Actor): Promise<void> {
-    const [row] = await this.db.primary
-      .delete(entitlement)
-      .where(eq(entitlement.id, id))
-      .returning();
-    if (!row) throw HttpError.notFound("There's no entitlement with that id.");
-    await this.audit.record(actor, {
-      action: "entitlement.revoke",
-      targetType: row.subjectType,
-      targetId: row.subjectId,
-      after: { planId: row.planId },
+    const row = await this.db.primary.transaction(async (tx) => {
+      const [removed] = await tx
+        .delete(entitlement)
+        .where(eq(entitlement.id, id))
+        .returning();
+      if (!removed)
+        throw HttpError.notFound("There's no entitlement with that id.");
+      await this.audit.record(
+        actor,
+        {
+          action: "entitlement.revoke",
+          targetType: removed.subjectType,
+          targetId: removed.subjectId,
+          after: { planId: removed.planId },
+        },
+        tx,
+      );
+      return removed;
     });
     await this.listener(await this.peopleOf(row.subjectType, row.subjectId), {
       subjectType: row.subjectType,
