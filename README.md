@@ -51,13 +51,13 @@ Without a build, `/app` says the web editor isn't installed. The editor's page g
 ## Self-host with Docker
 
 ```bash
-cp .env.example .env          # set CILICA_PUBLIC_URL and POSTGRES_PASSWORD
+cp .env.example .env          # set CILICA_PUBLIC_URL (https) and POSTGRES_PASSWORD
 docker compose run --rm server keygen   # paste into CILICA_MASTER_KEY in .env
 docker compose up -d
 docker compose logs server    # the first start prints a setup link for creating the owner
 ```
 
-The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx) in front of it and set `CILICA_TRUSTED_PROXIES=true`.
+The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx) in front of it and set `CILICA_TRUSTED_PROXIES=true`. The image always runs in production mode, whatever `.env` says, so `CILICA_PUBLIC_URL` must be the `https://` address the proxy serves. Files people upload go to the `blobs` volume, which the server's non-root user owns.
 
 **Client addresses.** Rate limits, API key address allowlists and the audit log use each request's client address. With no trusted proxies it's the connection's own address. `CILICA_TRUSTED_PROXIES` says how many proxies in front of the server add to `X-Forwarded-For` (`true` is one, or give a number); the client's address is read that many entries from the end, so a client can't pick its own by sending the header. If your proxy sets a header to the client's address itself, replacing any value the client sent (Cloudflare's `CF-Connecting-IP`, say), name it in `CILICA_CLIENT_IP_HEADER` and it takes precedence.
 

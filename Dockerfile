@@ -26,12 +26,16 @@ RUN bun install --frozen-lockfile
 COPY . .
 COPY --from=web-editor / /src/web-editor/
 RUN bun run build
+# The data folder, created here so the runtime image can hand it to its non-root user. A new
+# volume mounted at /data takes this folder's owner, so the server can write files there.
+RUN mkdir -p /out-data/blobs
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
 COPY --from=build /src/dist/cilica-server /app/cilica-server
 COPY --from=runner /out/ /app/
-ENV CILICA_STORAGE_DIR=/data/blobs CILICA_PORT=8080
+COPY --from=build --chown=nonroot:nonroot /out-data /data
+ENV NODE_ENV=production CILICA_STORAGE_DIR=/data/blobs CILICA_PORT=8080
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s CMD ["/app/cilica-server", "healthcheck"]
