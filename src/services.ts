@@ -165,6 +165,16 @@ export class Services implements ServiceParts {
     const outbox = new EmailOutbox(queue, box);
     const templates = new EmailTemplates(() => settings.get("server.name"));
 
+    // Outgoing webhooks, before accounts so every new account reaches them
+    const webhooks = new Webhooks(
+      db,
+      box,
+      queue,
+      audit,
+      logger.child({ component: "webhooks" }),
+      config.env.CILICA_WEBHOOKS_ALLOW_PRIVATE,
+    );
+
     // Limits shared across nodes
     const limiter: Limiter = config.env.VALKEY_URL
       ? new ValkeyLimiter(config.env.VALKEY_URL)
@@ -181,6 +191,19 @@ export class Services implements ServiceParts {
       outbox,
       templates,
       passkeys,
+      // A webhook that can't be queued is logged, never a failed sign-up for an account that exists
+      onAccountCreated: (account) =>
+        webhooks
+          .emit("account.created", {
+            accountId: account.id,
+            email: account.email,
+          })
+          .catch((error) =>
+            logger.error("account.created webhook not queued", {
+              accountId: account.id,
+              error,
+            }),
+          ),
       rateLimitStore: config.isClustered
         ? new AuthRateLimitStore(limiter)
         : undefined,
@@ -232,18 +255,11 @@ export class Services implements ServiceParts {
       logger.child({ component: "realtime" }),
       config.masterKey,
       links,
+      limiter,
     );
 
-    // Administration: management API keys, webhooks, plans, organisations, account deletion
+    // Administration: management API keys, plans, organisations, account deletion
     const apiKeys = new ApiKeys(db, box, audit);
-    const webhooks = new Webhooks(
-      db,
-      box,
-      queue,
-      audit,
-      logger.child({ component: "webhooks" }),
-      config.env.CILICA_WEBHOOKS_ALLOW_PRIVATE,
-    );
     const planAdmin = new PlanAdmin(db, audit);
     const organizations = new Organizations(db, entitlements, audit);
     const purge = new AccountPurge(db, auth, blobStore, queue, audit);

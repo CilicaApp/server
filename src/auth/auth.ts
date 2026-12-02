@@ -74,6 +74,12 @@ export interface AuthDependencies {
    * count. Without it, a single node counts in memory.
    */
   rateLimitStore?: BetterAuthRateLimitStorage;
+  /**
+   * Runs once a new account is saved, however it was made: signing up, a first sign-in link,
+   * first-run setup, the dashboard or the management API. Inside a transaction it waits for the
+   * commit.
+   */
+  onAccountCreated(account: { id: string; email: string }): Promise<void>;
 }
 
 /**
@@ -291,6 +297,8 @@ export async function createAuth(deps: AuthDependencies) {
             await assertSignupAllowed(settings, user.email);
             return { data: { ...user, role: "user" } };
           },
+          after: (user) =>
+            deps.onAccountCreated({ id: user.id, email: user.email }),
         },
       },
     },

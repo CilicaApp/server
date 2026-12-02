@@ -35,4 +35,5 @@ export const auth = await createAuth({
   outbox,
   templates: new EmailTemplates(async () => "Cilica"),
   passkeys: new PasskeyUnlock(db, audit),
+  onAccountCreated: async () => {},
 });
