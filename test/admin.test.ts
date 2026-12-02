@@ -308,6 +308,17 @@ describe("dashboard operations", () => {
     expect(event?.action).toBe("account.reset_two_factor");
   });
 
+  test("reset-two-factor finds the account by email, ignoring case", async () => {
+    const person = await signIn("user");
+    expect(await services.accounts.idForEmail(person.email.toUpperCase())).toBe(
+      person.id,
+    );
+    expect(
+      await services.accounts.idForEmail(person.email.replace("@", "_@")),
+    ).toBeUndefined();
+    expect(await services.accounts.idForEmail("%")).toBeUndefined();
+  });
+
   test("the audit log names the people in it", async () => {
     const owner = await signIn("owner");
     const log = await body(

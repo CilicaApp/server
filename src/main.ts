@@ -6,6 +6,7 @@
  *   cilica-server keygen    Print a new random master key
  *   cilica-server healthcheck  Exit 0 if the local server answers (for container health checks)
  *   cilica-server setup-code  Print a new first-run setup code (only while the server has no owner)
+ *   cilica-server reset-two-factor <email>  Turn off two-factor for one account (for an admin locked out)
  */
 import { Setup } from "./account/setup.ts";
 import { Config, ConfigError } from "./config.ts";
@@ -215,9 +216,30 @@ try {
       await services.close();
       break;
     }
+    case "reset-two-factor": {
+      // For an admin who can't get past two-factor, for example after the master key was lost:
+      // anyone who can run this already controls the server, so it needs no sign-in
+      const email = process.argv[3];
+      if (!email) {
+        console.error("Give the account's email: cilica-server reset-two-factor <email>");
+        process.exit(2);
+      }
+      const services = await Services.create(Config.load());
+      const id = await services.accounts.idForEmail(email);
+      if (id) {
+        await services.accounts.resetTwoFactor(id, { type: "system" });
+        console.log(
+          `Turned off two-factor for ${email}. They can sign in with their password or a passkey and set it up again.`,
+        );
+      } else {
+        console.error(`There's no account with the email ${email}.`);
+      }
+      await services.close();
+      process.exit(id ? 0 : 1);
+    }
     default:
       console.error(
-        `Unknown command "${command}". Use serve, migrate, keygen, setup-code or healthcheck.`,
+        `Unknown command "${command}". Use serve, migrate, keygen, setup-code, reset-two-factor or healthcheck.`,
       );
       process.exit(2);
   }

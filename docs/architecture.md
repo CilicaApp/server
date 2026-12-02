@@ -36,6 +36,7 @@ Four facts shape everything:
 | `keygen`          | Prints 32 random bytes, base64: a new `CILICA_MASTER_KEY`.                                                               |
 | `healthcheck`     | Exits 0 if `http://127.0.0.1:$CILICA_PORT/healthz` answers within 3 s (for the distroless container, which has no curl). |
 | `setup-code`      | Prints a fresh first-run setup code while the server has no owner (`Setup.issueCode(true)` in `src/account/setup.ts`).   |
+| `reset-two-factor <email>` | Turns off two-factor for one account (`Accounts.resetTwoFactor`, audited as the system), for an admin locked out, for example after the master key was lost. |
 
 A `ConfigError` exits with code 78 and a readable list of problems; an unknown command exits 2.
 
@@ -380,7 +381,7 @@ Admin and management requests follow the same path into `ManagementRouter`, whic
 
 | Path             | Holds                                                                                                                                                                                                                                         |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `main.ts`        | The `cilica-server` command: `serve`, `migrate`, `keygen`, `healthcheck`, `setup-code`; roles; shutdown.                                                                                                                                      |
+| `main.ts`        | The `cilica-server` command: `serve`, `migrate`, `keygen`, `healthcheck`, `setup-code`, `reset-two-factor`; roles; shutdown.                                                                                                                                      |
 | `services.ts`    | `Services`: builds and wires every long-lived service.                                                                                                                                                                                        |
 | `config.ts`      | `Config`, `ConfigError`, `ROLES`, the environment schema.                                                                                                                                                                                     |
 | `logger.ts`      | `Logger` and `redact`.                                                                                                                                                                                                                        |

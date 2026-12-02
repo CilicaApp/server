@@ -221,6 +221,15 @@ export class Accounts {
     };
   }
 
+  /** The id of the account with this email address, ignoring case; undefined when there's none. */
+  async idForEmail(email: string): Promise<string | undefined> {
+    const [row] = await this.db.primary
+      .select({ id: user.id })
+      .from(user)
+      .where(ilike(user.email, email.trim().replace(/[\\%_]/g, "\\$&")));
+    return row?.id;
+  }
+
   /** An account's server role, or undefined when there's no such account. */
   async roleOf(userId: string): Promise<AdminRole | "user" | undefined> {
     const [row] = await this.db.reader
