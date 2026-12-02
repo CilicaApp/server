@@ -1,0 +1,10 @@
+# Generated files and approved design artifacts stay exactly as written, even when a directory
+# or the whole tree is formatted on purpose (`bun scripts/fmt.ts` is what `bun fmt` runs here).
+[fmt]
+ignorePatterns = [
+  "drizzle/",
+  "src/db/migrations.gen.ts",
+  "src/proto/",
+  "docs/admin-design-system/preview.html",
+  "docs/admin-design-system/tokens.json",
+]
