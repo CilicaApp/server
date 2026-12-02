@@ -221,6 +221,15 @@ export class Accounts {
     };
   }
 
+  /** An account's server role, or undefined when there's no such account. */
+  async roleOf(userId: string): Promise<AdminRole | "user" | undefined> {
+    const [row] = await this.db.reader
+      .select({ role: user.role })
+      .from(user)
+      .where(eq(user.id, userId));
+    return row ? ((row.role ?? "user") as AdminRole | "user") : undefined;
+  }
+
   /**
    * One account with its device and session counts, how it signs in and its organisations. Never
    * content: the server has none.

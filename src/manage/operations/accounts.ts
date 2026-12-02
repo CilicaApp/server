@@ -1,10 +1,45 @@
 import { z } from "zod";
 import { ADMIN_ROLES } from "../../auth/auth.ts";
+import { HttpError } from "../../http/errors.ts";
+import type { Services } from "../../services.ts";
 import { periodOf } from "../../usage/metering.ts";
 import { operation } from "../operation.ts";
+import type { Scope } from "../scopes.ts";
 
 const idParams = z.object({ id: z.string().min(1) });
 const roleSchema = z.enum(["user", ...ADMIN_ROLES]);
+
+// ---------- Admin accounts ---------- //
+
+/**
+ * Admin roles are handed out, and admin accounts changed, only by callers who manage admins.
+ * Without this, `accounts:write` alone could make an owner, or suspend, sign out or delete one.
+ */
+const ADMIN_GUARD = {
+  /** Throws unless the caller may give an account `role`. */
+  assertMayGrant(scopes: ReadonlySet<Scope>, role: string | undefined): void {
+    if (role && role !== "user" && !scopes.has("admins:manage"))
+      throw HttpError.forbidden(
+        "Giving an account an admin role needs the admins:manage permission.",
+      );
+  },
+
+  /** Throws unless the caller may change the account `id`, which needs more when it's an admin's. */
+  async assertMayChange(
+    services: Services,
+    scopes: ReadonlySet<Scope>,
+    id: string,
+  ): Promise<void> {
+    if (scopes.has("admins:manage")) return;
+    const role = await services.accounts.roleOf(id);
+    if (role && role !== "user")
+      throw HttpError.forbidden(
+        "This account has an admin role, so changing it needs the admins:manage permission.",
+      );
+  },
+};
+
+// ---------- Operations ---------- //
 
 /** Accounts: find, create, change, suspend, sign out and delete (plan §13, §14). */
 export const accountOperations = [
@@ -38,12 +73,10 @@ export const accountOperations = [
       role: roleSchema.optional(),
       sendSignInLink: z.boolean().default(true),
     }),
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      ADMIN_GUARD.assertMayGrant(scopes, input.body.role);
+      // Better Auth's after-create hook sends account.created, as for every new account
       const created = await services.accounts.provision(input.body, actor);
-      await services.webhooks.emit("account.created", {
-        accountId: created.id,
-        email: created.email,
-      });
       return { id: created.id, email: created.email, name: created.name };
     },
   }),
@@ -71,7 +104,8 @@ export const accountOperations = [
     scope: "accounts:write",
     params: idParams,
     body: z.object({ name: z.string().trim().min(1).max(120) }),
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.accounts.update(input.params.id, input.body, actor);
     },
   }),
@@ -84,7 +118,8 @@ export const accountOperations = [
     scope: "accounts:write",
     params: idParams,
     body: z.object({ reason: z.string().trim().min(1).max(500) }),
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.accounts.suspend(
         input.params.id,
         input.body.reason,
@@ -103,7 +138,8 @@ export const accountOperations = [
     summary: "Lift a suspension.",
     scope: "accounts:write",
     params: idParams,
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.accounts.restore(input.params.id, actor);
       await services.webhooks.emit("account.restored", {
         accountId: input.params.id,
@@ -118,7 +154,8 @@ export const accountOperations = [
     summary: "Sign an account out of every device.",
     scope: "accounts:write",
     params: idParams,
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.accounts.signOutEverywhere(input.params.id, actor);
     },
   }),
@@ -158,7 +195,8 @@ export const accountOperations = [
     scope: "accounts:write",
     destructive: true,
     params: idParams,
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.accounts.resetTwoFactor(input.params.id, actor);
     },
   }),
@@ -218,7 +256,8 @@ export const accountOperations = [
     destructive: true,
     status: 202,
     params: idParams,
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      await ADMIN_GUARD.assertMayChange(services, scopes, input.params.id);
       await services.purge.schedule(input.params.id, actor);
       return { scheduled: true };
     },

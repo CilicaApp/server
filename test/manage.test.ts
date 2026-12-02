@@ -300,6 +300,154 @@ describe("admin dashboard door", () => {
   });
 });
 
+describe("handing out power", () => {
+  /** A key with exactly `scopes`. */
+  async function keyWith(...scopes: Scope[]) {
+    return (
+      await services.apiKeys.createKey(serviceAccountId, { scopes }, SYSTEM)
+    ).key;
+  }
+
+  test("accounts:write alone can't give anyone an admin role", async () => {
+    const writer = await keyWith("accounts:write");
+    for (const role of ["owner", "admin", "support", "billing"]) {
+      const refused = await manage(
+        "/accounts",
+        {
+          method: "POST",
+          json: {
+            email: uniqueEmail(role),
+            name: role,
+            role,
+            sendSignInLink: false,
+          },
+        },
+        writer,
+      );
+      expect(refused.status).toBe(403);
+      expect((await body(refused)).error.message).toContain("admins:manage");
+    }
+    const email = uniqueEmail("plain");
+    const plain = await manage(
+      "/accounts",
+      {
+        method: "POST",
+        json: { email, name: "Plain", role: "user", sendSignInLink: false },
+      },
+      writer,
+    );
+    expect(plain.status).toBe(201);
+    expect(
+      (await services.accounts.list({ search: email })).accounts.every(
+        (row) => row.role === "user",
+      ),
+    ).toBe(true);
+  });
+
+  test("admins:manage can give an admin role", async () => {
+    const manager = await keyWith("accounts:write", "admins:manage");
+    const made = await manage(
+      "/accounts",
+      {
+        method: "POST",
+        json: {
+          email: uniqueEmail("support"),
+          name: "Support",
+          role: "support",
+          sendSignInLink: false,
+        },
+      },
+      manager,
+    );
+    expect(made.status).toBe(201);
+    expect(await services.accounts.roleOf((await body(made)).id)).toBe(
+      "support",
+    );
+  });
+
+  test("accounts:write alone can't change an admin's account", async () => {
+    const writer = await keyWith("accounts:write");
+    const owner = await services.accounts.provision(
+      {
+        email: uniqueEmail("owner"),
+        name: "Owner",
+        role: "owner",
+        sendSignInLink: false,
+      },
+      SYSTEM,
+    );
+    const attempts: Array<[string, RequestInit & { json?: unknown }]> = [
+      [`/accounts/${owner.id}`, { method: "PATCH", json: { name: "Mine" } }],
+      [
+        `/accounts/${owner.id}/suspend`,
+        { method: "POST", json: { reason: "x" } },
+      ],
+      [`/accounts/${owner.id}/restore`, { method: "POST" }],
+      [`/accounts/${owner.id}/sign-out`, { method: "POST" }],
+      [
+        `/accounts/${owner.id}/reset-two-factor`,
+        { method: "POST", headers: { "idempotency-key": `2fa-${owner.id}` } },
+      ],
+      [
+        `/accounts/${owner.id}`,
+        { method: "DELETE", headers: { "idempotency-key": `rm-${owner.id}` } },
+      ],
+    ];
+    for (const [path, init] of attempts) {
+      const refused = await manage(path, init, writer);
+      expect(refused.status).toBe(403);
+      expect((await body(refused)).error.message).toContain("admins:manage");
+    }
+    expect((await services.accounts.detail(owner.id)).suspended).toBeFalsy();
+
+    // Everyone else's accounts are still accounts:write's to change
+    const person = await services.accounts.provision(
+      { email: uniqueEmail(), name: "Person", sendSignInLink: false },
+      SYSTEM,
+    );
+    expect(
+      (
+        await manage(
+          `/accounts/${person.id}`,
+          { method: "PATCH", json: { name: "Renamed" } },
+          writer,
+        )
+      ).status,
+    ).toBe(204);
+  });
+
+  test("a key never gets scopes its maker doesn't hold", async () => {
+    const maker = await keyWith("service-accounts:manage", "accounts:read");
+    const create = (scopes: string[]) =>
+      manage(
+        `/service-accounts/${serviceAccountId}/keys`,
+        {
+          method: "POST",
+          headers: {
+            "idempotency-key": `key-${scopes.join("+")}-${Date.now()}`,
+          },
+          json: { scopes },
+        },
+        maker,
+      );
+
+    const refused = await create(["accounts:read", "admins:manage"]);
+    expect(refused.status).toBe(403);
+    const message = (await body(refused)).error.message;
+    expect(message).toContain("admins:manage");
+    expect(message).not.toContain("accounts:read");
+
+    expect((await create(["accounts:read"])).status).toBe(201);
+  });
+});
+
+/** A webhook secret's key, decoded the way Standard Webhooks libraries do. */
+function standardKey(secret: string): Uint8Array {
+  return Uint8Array.from(atob(secret.slice("whsec_".length)), (c) =>
+    c.charCodeAt(0),
+  );
+}
+
 describe("webhooks", () => {
   test("deliveries are signed in the Standard Webhooks format", async () => {
     // A local receiver standing in for a billing service
@@ -447,5 +595,110 @@ describe("first-run setup", () => {
       },
     });
     expect(again.status).toBe(409);
+  });
+});
+
+describe("deleting accounts", () => {
+  test("the server's only owner can't be deleted", async () => {
+    // Start from a server with exactly one owner
+    await services.db.primary.execute(
+      `UPDATE "user" SET role = 'user' WHERE role = 'owner'`,
+    );
+    const first = await services.accounts.provision(
+      { email: uniqueEmail("owner"), name: "First", sendSignInLink: false },
+      SYSTEM,
+    );
+    await services.accounts.update(first.id, { role: "owner" }, SYSTEM);
+    await expect(
+      services.purge.schedule(first.id, SYSTEM),
+    ).rejects.toMatchObject({
+      code: "last_owner",
+    });
+
+    // With a second owner the first can go, and then the second is the last
+    const second = await services.accounts.provision(
+      { email: uniqueEmail("owner"), name: "Second", sendSignInLink: false },
+      SYSTEM,
+    );
+    await services.accounts.update(second.id, { role: "owner" }, SYSTEM);
+    await services.purge.schedule(first.id, SYSTEM);
+    await expect(
+      services.purge.schedule(second.id, SYSTEM),
+    ).rejects.toMatchObject({
+      code: "last_owner",
+    });
+  });
+
+  test("an organisation's only owner can't be deleted", async () => {
+    const person = await services.accounts.provision(
+      { email: uniqueEmail(), name: "Org owner", sendSignInLink: false },
+      SYSTEM,
+    );
+    const org = await services.organizations.create(
+      {
+        name: "Solo",
+        slug: `solo-${Bun.randomUUIDv7().slice(-8)}`,
+        ownerId: person.id,
+      },
+      SYSTEM,
+    );
+    await expect(
+      services.purge.schedule(person.id, SYSTEM),
+    ).rejects.toMatchObject({
+      code: "last_owner",
+    });
+
+    // Removing the organisation takes its plans with it, then they can go
+    await services.planAdmin.grant(
+      entitlementInputSchema.parse({
+        subjectType: "organization",
+        subjectId: org.id,
+        planId: "standard",
+      }),
+      SYSTEM,
+    );
+    await services.organizations.remove(org.id, SYSTEM);
+    expect(
+      await services.planAdmin.entitlementsFor("organization", org.id),
+    ).toEqual([]);
+    await services.purge.schedule(person.id, SYSTEM);
+  });
+});
+
+describe("audit details", () => {
+  test("emails stay readable at any depth while secrets are redacted", async () => {
+    const targetId = Bun.randomUUIDv7();
+    await services.audit.record(SYSTEM, {
+      action: "test.audit",
+      targetType: "test",
+      targetId,
+      after: {
+        email: "top@example.com",
+        invite: { email: "nested@example.com", token: "MARKER-AUDIT" },
+      },
+    });
+    const [entry] = await services.audit.list({ targetId });
+    expect(entry!.after).toEqual({
+      email: "top@example.com",
+      invite: { email: "nested@example.com", token: "[redacted]" },
+    });
+  });
+});
+
+describe("webhook addresses", () => {
+  test("allowing private addresses doesn't allow plain http to public ones", async () => {
+    // This server allows private addresses, so local http is fine but public http isn't
+    await expect(
+      services.webhooks.create(
+        { url: "http://93.184.215.14/hook", events: ["account.created"] },
+        SYSTEM,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      services.webhooks.create(
+        { url: "ftp://127.0.0.1/hook", events: ["account.created"] },
+        SYSTEM,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
   });
 });

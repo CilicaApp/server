@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { EVENTS } from "../../webhooks/webhooks.ts";
 import { operation } from "../operation.ts";
+import { HttpError } from "../../http/errors.ts";
 import { SCOPES } from "../scopes.ts";
 
 const idParams = z.object({ id: z.string().min(1) });
@@ -63,8 +64,14 @@ export const integrationOperations = [
       requireSignature: z.boolean().default(false),
       expiresAt: z.iso.datetime().optional(),
     }),
-    handler: ({ services, input, actor }) =>
-      services.apiKeys.createKey(
+    handler: ({ services, input, actor, scopes }) => {
+      // A key never gets more than its maker holds, or an admin could mint admins:manage
+      const beyond = input.body.scopes.filter((scope) => !scopes.has(scope));
+      if (beyond.length > 0)
+        throw HttpError.forbidden(
+          `You can't give a key permissions you don't have: ${beyond.join(", ")}.`,
+        );
+      return services.apiKeys.createKey(
         input.params.id,
         {
           ...input.body,
@@ -73,7 +80,8 @@ export const integrationOperations = [
             : undefined,
         },
         actor,
-      ),
+      );
+    },
   }),
 
   operation({

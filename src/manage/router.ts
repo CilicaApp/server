@@ -254,6 +254,7 @@ export class ManagementRouter {
         const result = await op.handler({
           services: this.services,
           actor: caller.actor,
+          scopes: caller.scopes,
           input,
         });
         const status = result === undefined ? 204 : (op.status ?? 200);

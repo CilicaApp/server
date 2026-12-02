@@ -10,10 +10,12 @@ export interface OperationInput<P, Q, B> {
   body: B;
 }
 
-/** What a handler gets: the services, who's acting, and the validated input. */
+/** What a handler gets: the services, who's acting, what they may do, and the validated input. */
 export interface OperationContext<P, Q, B> {
   services: Services;
   actor: Actor;
+  /** The caller's scopes, for operations that must not hand out more than the caller holds. */
+  scopes: ReadonlySet<Scope>;
   input: OperationInput<P, Q, B>;
 }
 
