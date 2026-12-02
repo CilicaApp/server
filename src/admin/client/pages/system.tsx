@@ -540,7 +540,7 @@ function SystemDetails({ data }: { data: SystemInfo }) {
             ],
             [
               "Backups",
-              "Back up Postgres and the storage with your usual tools; the server keeps nothing anywhere else.",
+              "Back up Postgres and the storage with your usual tools, and keep a copy of the master key (CILICA_MASTER_KEY) somewhere safe: without it, restored email and provider settings and two-factor sign-ins can't be read.",
             ],
           ]}
         />
