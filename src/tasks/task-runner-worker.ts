@@ -94,7 +94,7 @@ export class TaskRunnerWorker {
     );
     queue.register<{ runId: string }>(
       RUN_QUEUE,
-      (job, signal) => this.run(job, signal),
+      (job, signal) => this.attempt(job, signal),
       {
         concurrency: () => settings.get("remoteTasks.concurrency"),
         leaseMs: 2 * 60_000,
@@ -231,6 +231,31 @@ export class TaskRunnerWorker {
 
   // ---------- Running ---------- //
 
+  /**
+   * One try at a run. On the last try, an error the run didn't expect finishes it `failed`
+   * (`server_error`), so it never stays queued and blocks its task.
+   */
+  async attempt(
+    job: Job<{ runId: string }>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.run(job, signal);
+    } catch (error) {
+      if (job.attempt < RUN_ATTEMPTS) throw error;
+      this.parts.logger.warn("task run failed on the server", {
+        runId: job.payload.runId,
+        error,
+      });
+      const [run] = await this.parts.db.primary
+        .select()
+        .from(remoteTaskRun)
+        .where(eq(remoteTaskRun.id, job.payload.runId));
+      if (run && ["queued", "running"].includes(run.status))
+        await this.finish(run, "failed", "server_error");
+    }
+  }
+
   /** Runs one task run in a runner process and records its outcome. Throws to retry. */
   async run(job: Job<{ runId: string }>, signal: AbortSignal): Promise<void> {
     const {
@@ -339,7 +364,7 @@ export class TaskRunnerWorker {
         return this.finish(
           run,
           output.outcome,
-          output.outcome === "failed" ? "task_failed" : null,
+          output.outcome === "failed" ? (output.code ?? "task_failed") : null,
           output.envelope,
         );
       case "refused": {

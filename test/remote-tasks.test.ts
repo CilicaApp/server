@@ -6,7 +6,9 @@ import {
   expect,
   test,
 } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fromBinary } from "@bufbuild/protobuf";
 import { and, eq } from "drizzle-orm";
 import { SYSTEM } from "../src/audit/audit-log.ts";
@@ -36,8 +38,7 @@ import { fakeAi } from "./support/upstreams.ts";
 // ---------- A fake runner binary ---------- //
 
 /** A stand-in for `cilica-task-runner`: answers as `mode.json` says, and keeps the last job. */
-const dir = `/tmp/claude-501/cilica-fake-runner-${process.pid}`;
-mkdirSync(dir, { recursive: true });
+const dir = mkdtempSync(join(tmpdir(), "cilica-fake-runner-"));
 writeFileSync(
   `${dir}/cilica-task-runner`,
   `#!${process.execPath}
@@ -528,6 +529,49 @@ describe("runs", () => {
     expect(await runOf(taskId)).toMatchObject({
       status: "failed",
       errorCode: "server_unreachable",
+    });
+  });
+
+  test("a failed run keeps the runner's error code", async () => {
+    const me = await readyAccount(server);
+    const { taskId } = await handOver(me);
+    await due(taskId);
+    await worker.dispatch();
+    answer({ outcome: "failed", code: "model_refused" });
+    await work((await runOf(taskId)).id);
+    expect(await runOf(taskId)).toMatchObject({
+      status: "failed",
+      errorCode: "model_refused",
+    });
+  });
+
+  test("an unexpected server error on the last try fails the run instead of leaving it queued", async () => {
+    const me = await readyAccount(server);
+    const { taskId } = await handOver(me);
+    await due(taskId);
+    await worker.dispatch();
+    const run = await runOf(taskId);
+
+    // Plan lookups break for a moment
+    const forUser = services.entitlements.forUser;
+    services.entitlements.forUser = () => Promise.reject(new Error("boom"));
+    try {
+      const job = (attempt: number) => ({
+        id: Bun.randomUUIDv7(),
+        queue: RUN_QUEUE,
+        payload: { runId: run.id },
+        attempt,
+      });
+      const signal = new AbortController().signal;
+      await expect(worker.attempt(job(1), signal)).rejects.toThrow("boom");
+      expect((await runOf(taskId)).status).toBe("queued");
+      await worker.attempt(job(RUN_ATTEMPTS), signal);
+    } finally {
+      services.entitlements.forUser = forUser;
+    }
+    expect(await runOf(taskId)).toMatchObject({
+      status: "failed",
+      errorCode: "server_error",
     });
   });
 
