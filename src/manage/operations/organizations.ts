@@ -67,6 +67,7 @@ export const organizationOperations = [
         input.body,
         actor,
       );
+      services.webEditor.forget(input.body.userId);
       await services.realtime.entitlementsChanged(input.body.userId);
       await services.webhooks.emit("organization.member_added", {
         organizationId: input.params.id,
@@ -88,6 +89,7 @@ export const organizationOperations = [
         input.params.userId,
         actor,
       );
+      services.webEditor.forget(input.params.userId);
       await services.realtime.entitlementsChanged(input.params.userId);
       await services.webhooks.emit("organization.member_removed", {
         organizationId: input.params.id,
@@ -110,8 +112,10 @@ export const organizationOperations = [
         input.params.id,
         actor,
       );
-      for (const userId of members)
+      for (const userId of members) {
+        services.webEditor.forget(userId);
         await services.realtime.entitlementsChanged(userId);
+      }
     },
   }),
 ];
