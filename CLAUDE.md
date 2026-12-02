@@ -4,22 +4,23 @@ The sync server for Cilica, a private, local-first notes app. It adds end-to-end
 
 Read before writing code:
 
+- `docs/README.md`: the guide to this server. Start with `docs/architecture.md`, then the doc for the area you're changing, and follow `docs/making-changes.md` and `docs/testing.md`. Keep these docs current: a change that alters behaviour, a route, a table, a setting or a rule updates the doc that describes it in the same change.
 - The plan: `../Cilica/docs/proposals/server-plan.md` (in the app repo). It decides the shape of every system here.
 - The encryption format: `../Cilica/docs/sync/crypto.md`. The server never decrypts content; clients do.
 - `docs/admin-design-system/` for anything in the admin dashboard (approved design system only).
 
 ## Commands
 
-| What                                                        | Command                                                                                                             |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Run in development (hot reload)                             | `bun run dev` (needs `.env`; copy `.env.example` and fill `CILICA_MASTER_KEY` from `bun src/main.ts keygen`)        |
-| Typecheck                                                   | `bun run typecheck`                                                                                                 |
-| Format                                                      | `bun fmt`                                                                                                           |
-| Test (needs a local Postgres with a `cilica_test` database) | `bun test`                                                                                                          |
-| Generate a migration after changing `src/db/schema/`        | `bun run db:generate --name <what_changed>`                                                                         |
-| Regenerate Better Auth's tables after changing plugins      | `bun run db:auth-schema`, then `db:generate`                                                                        |
-| Build the single binary, web editor embedded                | `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` (`scripts/build.ts`)                        |
-| Serve the web editor in development                         | Set `CILICA_WEB_EDITOR_DIR=../Cilica/apps/desktop/dist-web` in `.env`; build it in the app with `bun run build:web` |
+| What                                                             | Command                                                                                                                                                  |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run in development (hot reload; open pages reload by themselves) | `bun run dev` (needs `.env`; copy `.env.example` and fill `CILICA_MASTER_KEY` from `bun src/main.ts keygen`)                                             |
+| Typecheck                                                        | `bun run typecheck`                                                                                                                                      |
+| Format the files you changed                                     | `bun fmt <files>`                                                                                                                                        |
+| Test (needs a local Postgres with a `cilica_test` database)      | `bun test`                                                                                                                                               |
+| Generate a migration after changing `src/db/schema/`             | `bun --bun x drizzle-kit generate --name <what_changed> && bun scripts/embed-migrations.ts` (`bun run db:generate` does the same with a random name)     |
+| Regenerate Better Auth's tables after changing plugins           | `bun run db:auth-schema`, then `db:generate`                                                                                                             |
+| Build the single binary, web editor embedded                     | `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` (`scripts/build.ts`)                                                             |
+| Serve the web editor in development                              | Set `CILICA_WEB_EDITOR_DIR=../Cilica/apps/desktop/dist-web` in `.env`; in the app, `bun run watch:web` rebuilds it on every change and open pages reload |
 
 ## Rules
 
@@ -33,6 +34,7 @@ Read before writing code:
 - **IDs** are UUIDv7 (`Bun.randomUUIDv7()`).
 - **Migrations** are generated by drizzle-kit and must be safe to run online (expand, migrate, contract; no long locks).
 - **Tests** run against a real Postgres. Every feature gets tests, including a check that sensitive values never reach logs.
+- **Formatting:** `bun fmt` only the files you changed. A bare `bun fmt` or `--changed` would rewrite other sessions' work in progress in this shared checkout, so `scripts/fmt.ts` refuses them.
 - **Git:** never push. Never add attribution lines to commits.
 - **Web editor:** the app repository builds it (`apps/desktop/dist-web`); `src/web-editor/` only serves it at `/app` and decides who may open it (`WebEditorAccess`: the `webEditor.enabled` setting, a build, the `webEditor` entitlement). Its page keeps its own CSP (`webEditorCsp`); never loosen it for convenience. Browsers are devices with platform `web`, refused everywhere the web editor isn't open to them.
 - **Licence:** the Cilica Server License (`LICENSE.md`). It's source-available; never call it open source.
