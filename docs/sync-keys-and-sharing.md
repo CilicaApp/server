@@ -170,7 +170,7 @@ A passkey can unlock the account on a new computer or browser without another de
 
 ### Capability
 
-The capabilities document lists `passkeyUnlock` whenever the web build is installed (`webEditor.files.available()`, registered in `src/services.ts`), independent of whether the web editor itself is turned on: the `/unlock` page only hands keys to the app on the same computer.
+The capabilities document lists `passkeyUnlock` whenever the web build is installed (`webEditor.files.available()`, registered in `src/services.ts`), independent of whether the web editor itself is turned on now: the `/unlock` page only hands keys to the app on the same computer. The build is installed the first time an admin turns the web editor on (or served from `CILICA_WEB_EDITOR_DIR`), and stays when it's turned off ([web-pages.md](web-pages.md#where-the-build-comes-from)).
 
 ## Sync
 

@@ -382,7 +382,8 @@ Runtime configuration the dashboard and management API can change without a rest
 | `email.from`                | string, up to 200                        | `""`     | `CILICA_EMAIL_FROM`                       | no     |
 | `email.smtpUrl`             | `smtp://` or `smtps://` URL              | `""`     | `SMTP_URL`                                | yes    |
 | `email.apiKey`              | string                                   | `""`     | `CILICA_EMAIL_API_KEY`                    | yes    |
-| `webEditor.enabled`         | boolean                                  | `true`   | `CILICA_WEB_EDITOR`                       | no     |
+| `webEditor.enabled`         | boolean                                  | `false`  | `CILICA_WEB_EDITOR`                       | no     |
+| `webEditor.autoUpdate`      | boolean                                  | `true`   | `CILICA_WEB_EDITOR_AUTO_UPDATE`           | no     |
 | `sharing.enabled`           | boolean                                  | `true`   | `CILICA_SHARING`                          | no     |
 | `sharing.links`             | boolean                                  | `true`   | `CILICA_SHARING_LINKS`                    | no     |
 | `sharing.collaboration`     | boolean                                  | `true`   | `CILICA_COLLABORATION`                    | no     |
