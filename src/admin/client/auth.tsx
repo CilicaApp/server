@@ -74,7 +74,7 @@ export function AuthFrame({
 function FormError({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <p className="help help-error" role="alert">
+    <p className="help help-error form-error" role="alert">
       <Icon name="alert" />
       {message}
     </p>

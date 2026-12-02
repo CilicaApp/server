@@ -257,6 +257,26 @@ describe("when it can't open", () => {
     });
     try {
       expect(await bare.services.webEditor.serverState()).toBe("not_installed");
+
+      // The settings list says so, for the dashboard's warning; a server with a build says it's there
+      const installed = async (target: typeof server) => {
+        const account = await target.services.apiKeys.createServiceAccount(
+          { name: "Settings reader" },
+          SYSTEM,
+        );
+        const { key } = await target.services.apiKeys.createKey(
+          account.id,
+          { scopes: ["settings:read"] },
+          SYSTEM,
+        );
+        const response = await target.request("/api/manage/v1/settings", {
+          headers: { authorization: `Bearer ${key}` },
+        });
+        expect(response.status).toBe(200);
+        return (await body(response)).webEditorInstalled;
+      };
+      expect(await installed(bare)).toBe(false);
+      expect(await installed(server)).toBe(true);
       const capabilities = await body(
         await bare.request("/.well-known/cilica"),
       );

@@ -379,24 +379,16 @@ export interface RemoteRun {
   delivered: boolean;
 }
 
-// ---------- Sharing and reports ---------- //
+// ---------- Sharing ---------- //
 
 /** A shared link's role: 1 is "Can view", 2 is "Can edit". */
 export type LinkRole = 1 | 2;
-
-/** Why someone reported a link. */
-export type ReportReason =
-  "spam" | "harassment" | "illegal" | "malware" | "other";
-
-/** Where a report stands. */
-export type ReportStatus = "open" | "dismissed" | "revoked";
 
 export interface SharingOverview {
   sharedSpaces: number;
   members: number;
   linksOn: number;
   guests: number;
-  openReports: number;
 }
 
 export interface SharedSpaceRow {
@@ -410,7 +402,6 @@ export interface SharedSpaceRow {
   bytes: number | string;
   linkId: string | null;
   linkRole: LinkRole | null;
-  openReports: number;
 }
 
 export interface SharedLinkRow {
@@ -423,25 +414,4 @@ export interface SharedLinkRow {
   ownerId: string;
   ownerEmail: string;
   guests: number;
-  reports: number;
-}
-
-export interface ReportRow {
-  id: string;
-  linkId: string;
-  spaceId: string;
-  reason: ReportReason;
-  details: string | null;
-  /** Whether the reporter sent the link's key, so the note can be opened. */
-  withKey: boolean;
-  reporterId: string | null;
-  status: ReportStatus;
-  resolvedBy: string | null;
-  resolvedAt: string | null;
-  createdAt: string;
-  linkRole: LinkRole;
-  linkOn: boolean;
-  ownerId: string | null;
-  ownerEmail: string | null;
-  ownerSuspended: boolean;
 }

@@ -19,7 +19,7 @@ import {
   Switch,
 } from "../ui/controls.tsx";
 import { KeyValues, Panel, StatStrip } from "../ui/layout.tsx";
-import { useToast } from "../ui/overlays.tsx";
+import { Presence, useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { lockHint } from "./common.tsx";
 import type { RemoteRun, RemoteTasksOverview, SettingView } from "./types.ts";
@@ -36,6 +36,7 @@ const CODES: Record<string, string> = {
   not_included: "Plan doesn't include remote tasks",
   plan_paused: "Paused: plan doesn't include server runs",
   runner_unavailable: "Runner didn't start or crashed",
+  server_error: "The server hit an error running it",
   server_unreachable: "Runner couldn't reach the API",
   key_outdated: "Owner's key changed; waiting for a computer",
   runner_key_changed: "Sealed to an old runner key",
@@ -428,7 +429,7 @@ export function RemoteTasksSection() {
           }
         />
       </Panel>
-      {dialog}
+      <Presence>{dialog}</Presence>
     </>
   );
 }

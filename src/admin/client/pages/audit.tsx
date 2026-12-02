@@ -9,7 +9,7 @@ import { useLoad } from "../hooks.ts";
 import { followLink, navigate } from "../../../web/client/router.ts";
 import { Button, State, TextField } from "../ui/controls.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { PageHeader, Panel } from "../ui/layout.tsx";
+import { Panel } from "../ui/layout.tsx";
 import { TableFooter } from "../ui/table.tsx";
 import type { AuditEvent } from "./types.ts";
 
@@ -70,6 +70,24 @@ const VERBS: Record<string, string> = {
   "keys.initialize": "set up encryption for",
   "recovery.replace": "replaced the recovery key of",
   "space.rotate": "rotated the keys of a space of",
+  "keys.rotate": "rotated the account keys of",
+  "passkey.unlock_add": "added a passkey that unlocks notes:",
+  "passkey.remove": "removed the passkey",
+  "share.create": "shared the note",
+  "share.stop": "stopped sharing the note",
+  "share.invite": "invited someone to the note",
+  "share.person_add": "added someone to the note",
+  "share.person_remove": "removed someone from the note",
+  "share.leave": "left the note",
+  "share.role": "changed someone's role in the note",
+  "share.rotate": "rotated the keys of the note",
+  "share.transfer": "handed over the note",
+  "link.create": "turned on a link to",
+  "link.role": "changed what the link allows:",
+  "link.disable": "turned off the link",
+  "link.revoke": "revoked the link",
+  "remote_tasks.runner_key.rotate": "gave the task runner a new key:",
+  "remote_tasks.task.delete": "stopped the remote task",
 };
 
 /** Where a target opens, when it has a page. */
@@ -205,8 +223,8 @@ function Diff({
   );
 }
 
-/** The audit log page, filterable by actor and object, exportable as JSON Lines. */
-export function AuditPage({ params }: { params: URLSearchParams }) {
+/** The audit log tab of Activity, filterable by actor and object, exportable as JSON Lines. */
+export function AuditLog({ params }: { params: URLSearchParams }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const actorId = params.get("actor") ?? "";
   const targetId = params.get("object") ?? "";
@@ -224,7 +242,7 @@ export function AuditPage({ params }: { params: URLSearchParams }) {
   const apply = () => {
     setCursors([]);
     navigate(
-      withQuery("/admin/audit", {
+      withQuery("/admin/activity", {
         actor: actorField.trim(),
         object: objectField.trim(),
       }),
@@ -248,20 +266,16 @@ export function AuditPage({ params }: { params: URLSearchParams }) {
 
   const events = log.data?.events ?? [];
   return (
-    <div className="page">
-      <PageHeader
-        title="Audit log"
-        sub="Every admin and API action. Entries can't be edited or deleted. Times are UTC."
-        actions={
-          <Button
-            icon="download"
-            onClick={exportLines}
-            disabled={!events.length}
-          >
-            Export these entries
-          </Button>
-        }
-      />
+    <>
+      <div className="tab-head">
+        <p>
+          Every admin and API action. Entries can't be edited or deleted. Times
+          are UTC.
+        </p>
+        <Button icon="download" onClick={exportLines} disabled={!events.length}>
+          Export these entries
+        </Button>
+      </div>
       <Panel flush>
         <form
           className="toolbar"
@@ -296,7 +310,7 @@ export function AuditPage({ params }: { params: URLSearchParams }) {
                 setActorField("");
                 setObjectField("");
                 setCursors([]);
-                navigate("/admin/audit", { replace: true });
+                navigate("/admin/activity", { replace: true });
               }}
             >
               Clear filters
@@ -347,6 +361,6 @@ export function AuditPage({ params }: { params: URLSearchParams }) {
           }
         />
       </Panel>
-    </div>
+    </>
   );
 }

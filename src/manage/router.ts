@@ -2,6 +2,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import type { Actor } from "../audit/audit-log.ts";
+import { SERVER_VERSION } from "../capabilities/capabilities.ts";
 import { ADMIN_ROLES, type AdminRole } from "../auth/auth.ts";
 import { sha256Hex } from "../crypto/secret-box.ts";
 import { idempotencyRecord } from "../db/schema/index.ts";
@@ -130,6 +131,8 @@ export class ManagementRouter {
         freshUntil: new Date(at + STEP_UP_MS).toISOString(),
         signIn: admin.signIn,
         serverName: await this.services.settings.get("server.name"),
+        serverVersion: SERVER_VERSION,
+        publicUrl: this.services.config.publicUrl.origin,
       });
     });
 

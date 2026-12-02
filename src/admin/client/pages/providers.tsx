@@ -18,7 +18,7 @@ import {
   TextField,
 } from "../ui/controls.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { Menu, useToast } from "../ui/overlays.tsx";
+import { Menu, Presence, useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { FormDialog, SectionError } from "./common.tsx";
 import type { AiModel, AiProvider, TranscriptionProvider } from "./types.ts";
@@ -383,7 +383,7 @@ export function TranscriptionSection({ writable }: { writable: boolean }) {
           </span>
         </div>
       )}
-      {dialog}
+      <Presence>{dialog}</Presence>
     </div>
   );
 }
@@ -908,7 +908,7 @@ export function AiSection({ writable }: { writable: boolean }) {
           }
         />
       </div>
-      {dialog}
+      <Presence>{dialog}</Presence>
     </div>
   );
 }

@@ -2,7 +2,7 @@
  * Integrations (plan §14): service accounts and their API keys, shown once when made; webhooks
  * with their delivery log, replay and signing secret rotation.
  */
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { SCOPES, type Scope } from "../../../manage/scopes.ts";
 import { ApiError, api, withQuery } from "../api.ts";
 import { ago, date, plural, timestamp } from "../format.ts";
@@ -24,7 +24,13 @@ import {
 } from "../ui/controls.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { DrawerSection, KeyValues, PageHeader, Panel } from "../ui/layout.tsx";
-import { Drawer, Menu, useToast } from "../ui/overlays.tsx";
+import {
+  CardStack,
+  Drawer,
+  Menu,
+  Presence,
+  useToast,
+} from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { FormDialog, KeyShownOnce } from "./common.tsx";
 import type { ApiKey, Delivery, ServiceAccount, Webhook } from "./types.ts";
@@ -51,7 +57,7 @@ export function IntegrationsPage({ params }: { params: URLSearchParams }) {
   const tab = tabs.find((t) => t.value === asked)?.value ?? tabs[0]!.value;
   const webhookId = params.get("webhook");
   return (
-    <div className={`workspace ${webhookId ? "has-drawer" : ""}`.trim()}>
+    <div className="workspace">
       <div className="page page-wide">
         <PageHeader
           title="Integrations"
@@ -64,7 +70,7 @@ export function IntegrationsPage({ params }: { params: URLSearchParams }) {
               idBase="integrations"
               value={tab}
               onChange={(next) =>
-                navigate(`/admin/integrations?tab=${next}`, { replace: true })
+                navigate(`/admin/developers?tab=${next}`, { replace: true })
               }
               tabs={tabs}
             />
@@ -323,7 +329,7 @@ function ServiceAccounts() {
         To rotate a key without a gap, make a new key, switch the service to it,
         then revoke the old one.
       </p>
-      {dialog}
+      <Presence>{dialog}</Presence>
     </div>
   );
 }
@@ -392,6 +398,7 @@ function CreateKeyDialog({
   onClose(): void;
   onCreated(shown: ReactNode): void;
 }) {
+  const { access } = useAdmin();
   const [scopes, setScopes] = useState<Set<Scope>>(new Set());
   const [ips, setIps] = useState("");
   const [signed, setSigned] = useState(false);
@@ -441,7 +448,8 @@ function CreateKeyDialog({
       <div className="fgroup">
         <span className="lbl">Scopes</span>
         <div className="scope-grid">
-          {SCOPES.map((scope) => (
+          {/* A key never gets more than its maker holds; the API refuses the rest */}
+          {SCOPES.filter((scope) => access.can(scope)).map((scope) => (
             <label className="scope" key={scope}>
               <Check
                 checked={scopes.has(scope)}
@@ -508,6 +516,10 @@ function CreateKeyDialog({
 
 /** Webhook endpoints, and one endpoint's delivery log in the drawer. */
 function Webhooks({ openId }: { openId: string | null }) {
+  // A delivery opened from the webhook's card, stacked on top of it
+  const [delivery, setDelivery] = useState<Delivery | null>(null);
+  const [replays, setReplays] = useState(0);
+  useEffect(() => setDelivery(null), [openId]);
   const list = useLoad(
     () => api.get<{ webhooks: Webhook[]; events: string[] }>("/webhooks"),
     [],
@@ -515,9 +527,7 @@ function Webhooks({ openId }: { openId: string | null }) {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const close = () => setDialog(null);
   const open = (id: string | null) =>
-    navigate(
-      withQuery("/admin/integrations", { tab: "webhooks", webhook: id }),
-    );
+    navigate(withQuery("/admin/developers", { tab: "webhooks", webhook: id }));
   const add = () =>
     setDialog(
       <WebhookDialog
@@ -627,21 +637,55 @@ function Webhooks({ openId }: { openId: string | null }) {
           />
         )}
       </Panel>
-      {openId && current && (
-        <WebhookDrawer
-          key={openId}
-          webhook={current}
-          events={list.data?.events ?? []}
-          onClose={() => open(null)}
-          onChanged={list.reload}
-          setDialog={setDialog}
-          onRemoved={() => {
-            open(null);
-            list.reload();
-          }}
-        />
-      )}
-      {dialog}
+      <Presence>
+        {openId && current && (
+          <CardStack
+            onKeep={(count) => count < 2 && setDelivery(null)}
+            cards={[
+              {
+                key: openId,
+                title: new URL(current.url).host,
+                node: (
+                  <WebhookDrawer
+                    key={openId}
+                    webhook={current}
+                    events={list.data?.events ?? []}
+                    reloadKey={replays}
+                    onOpenDelivery={setDelivery}
+                    onClose={() => open(null)}
+                    onChanged={list.reload}
+                    setDialog={setDialog}
+                    onRemoved={() => {
+                      open(null);
+                      list.reload();
+                    }}
+                  />
+                ),
+              },
+              ...(delivery
+                ? [
+                    {
+                      key: `delivery-${delivery.id}`,
+                      title: delivery.eventType,
+                      node: (
+                        <DeliveryCard
+                          delivery={delivery}
+                          host={new URL(current.url).host}
+                          onClose={() => setDelivery(null)}
+                          onReplayed={() => {
+                            setDelivery(null);
+                            setReplays((n) => n + 1);
+                          }}
+                        />
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
+      </Presence>
+      <Presence>{dialog}</Presence>
     </>
   );
 }
@@ -762,6 +806,8 @@ function WebhookDialog({
 function WebhookDrawer({
   webhook,
   events,
+  reloadKey,
+  onOpenDelivery,
   onClose,
   onChanged,
   onRemoved,
@@ -769,6 +815,10 @@ function WebhookDrawer({
 }: {
   webhook: Webhook;
   events: string[];
+  /** Changes when a delivery was replayed elsewhere, so the log reloads. */
+  reloadKey: number;
+  /** Opens a delivery's card on top of this one. */
+  onOpenDelivery(delivery: Delivery): void;
   onClose(): void;
   onChanged(): void;
   onRemoved(): void;
@@ -782,7 +832,7 @@ function WebhookDrawer({
       api.get<{ deliveries: Delivery[] }>(
         `/webhooks/${webhook.id}/deliveries?limit=100`,
       ),
-    [webhook.id],
+    [webhook.id, reloadKey],
   );
   const close = () => setDialog(null);
   const failed = (deliveries.data?.deliveries ?? []).filter(
@@ -1013,6 +1063,7 @@ function WebhookDrawer({
           rows={deliveries.data?.deliveries ?? []}
           rowKey={(row) => row.id}
           rowLabel={(row) => `${row.eventType} delivery`}
+          onOpen={onOpenDelivery}
           loading={deliveries.loading}
           actions={(row) => (
             <button
@@ -1040,6 +1091,124 @@ function WebhookDrawer({
       </DrawerSection>
       <p className="quiet-note">
         Payloads carry IDs and metadata, never content.
+      </p>
+    </Drawer>
+  );
+}
+
+/** One delivery, stacked on its webhook's card: what was sent, what came back, and Replay. */
+function DeliveryCard({
+  delivery,
+  host,
+  onClose,
+  onReplayed,
+}: {
+  delivery: Delivery;
+  host: string;
+  onClose(): void;
+  onReplayed(): void;
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const replay = () => {
+    setBusy(true);
+    void api.post(`/webhook-deliveries/${delivery.id}/replay`).then(
+      () => {
+        toast({
+          title: `Replayed the ${delivery.eventType} delivery.`,
+          detail: "It goes out within a few seconds.",
+        });
+        onReplayed();
+      },
+      (error) => {
+        setBusy(false);
+        toast({
+          title: "Couldn't replay the delivery",
+          detail: error instanceof Error ? error.message : undefined,
+          tone: "danger",
+        });
+      },
+    );
+  };
+  const outcome =
+    delivery.status === "succeeded"
+      ? { tone: "success" as const, icon: "ok" as const, word: "Delivered" }
+      : delivery.status === "failed"
+        ? { tone: "danger" as const, icon: "alert" as const, word: "Failed" }
+        : {
+            tone: "warning" as const,
+            icon: "clock" as const,
+            word: "Retrying",
+          };
+  return (
+    <Drawer
+      label={`Delivery of ${delivery.eventType}`}
+      type="Delivery"
+      onClose={onClose}
+      head={
+        <>
+          <div className="drawer-id">
+            <span className="avatar avatar-lg avatar-svc" aria-hidden="true">
+              <Icon name="send" />
+            </span>
+            <h2 className="mono">{delivery.eventType}</h2>
+            <div className="sub">
+              <span className="mono">{delivery.id}</span>
+              <CopyButton quiet text={delivery.id} label="Copy delivery ID" />
+            </div>
+          </div>
+          <div className="drawer-badges">
+            <Badge tone={outcome.tone} icon={outcome.icon}>
+              {outcome.word}
+            </Badge>
+          </div>
+          <div className="drawer-actions">
+            <Button
+              size="sm"
+              icon="retry"
+              shortcut="r"
+              busy={busy}
+              busyLabel="Replaying"
+              onClick={replay}
+            >
+              Replay
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <DrawerSection title="Delivery">
+        <KeyValues
+          items={[
+            ["To", <span className="mono">{host}</span>],
+            ["Event ID", <span className="mono">{delivery.eventId}</span>],
+            ["Created", timestamp(delivery.createdAt)],
+            [
+              "Delivered",
+              delivery.deliveredAt
+                ? timestamp(delivery.deliveredAt)
+                : "Not yet",
+            ],
+            ["Attempts", <span className="mono">{delivery.attempts}</span>],
+            [
+              "Last answer",
+              delivery.lastStatus ? (
+                <span className="mono">HTTP {delivery.lastStatus}</span>
+              ) : (
+                "None yet"
+              ),
+            ],
+            ...(delivery.lastError
+              ? ([["Last error", delivery.lastError]] as Array<
+                  [string, ReactNode]
+                >)
+              : []),
+          ]}
+        />
+      </DrawerSection>
+      <p className="quiet-note">
+        The payload carried IDs and metadata, never content. Each attempt is
+        signed in the Standard Webhooks format.
       </p>
     </Drawer>
   );

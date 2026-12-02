@@ -17,7 +17,7 @@ import {
   TextField,
 } from "../ui/controls.tsx";
 import { PageHeader, Panel } from "../ui/layout.tsx";
-import { Menu, useToast } from "../ui/overlays.tsx";
+import { Menu, Presence, useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { FormDialog, useLockedItem } from "./common.tsx";
 import type { FeatureKey, Plan, QuotaKey } from "./types.ts";
@@ -270,7 +270,7 @@ export function PlansPage() {
           />
         )}
       </Panel>
-      {dialog}
+      <Presence>{dialog}</Presence>
     </div>
   );
 }

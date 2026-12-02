@@ -9,115 +9,129 @@ import { ROLE_SCOPES, type Scope } from "../manage/scopes.ts";
 
 /** Every page in the dashboard, by id. */
 export type PageId =
-  | "overview"
-  | "accounts"
+  | "home"
+  | "people"
   | "organizations"
+  | "moderation"
   | "plans"
-  | "usage"
-  | "sharing"
-  | "jobs"
-  | "integrations"
-  | "audit"
-  | "system"
+  | "services"
+  | "developers"
   | "settings"
-  | "admins";
+  | "insights"
+  | "activity"
+  | "system";
 
-/** One page: where it lives, what it's called and which scopes open it (any one is enough). */
+/**
+ * The sidebar groups, by what the person came to do. Configure is set up once, so it sits at the
+ * sidebar's foot beside the admin, without a heading.
+ */
+export type PageGroup = "Manage" | "Monitor" | "Configure";
+
+/**
+ * One page: where it lives, what it's called, its sidebar group (none for Home, which stands on
+ * its own above the groups) and which scopes open it (any one is enough).
+ */
 export interface PageDefinition {
   id: PageId;
   path: string;
   title: string;
-  group: "People" | "Product" | "Operations" | "Server" | null;
+  group?: PageGroup;
   scopes: readonly Scope[];
 }
 
 /** The pages in sidebar order (design system: Navigation). */
 export const PAGES: readonly PageDefinition[] = [
   {
-    id: "overview",
+    id: "home",
     path: "/admin",
-    title: "Overview",
-    group: null,
+    title: "Home",
     scopes: ["accounts:read"],
   },
   {
-    id: "accounts",
-    path: "/admin/accounts",
-    title: "Accounts",
-    group: "People",
+    id: "people",
+    path: "/admin/people",
+    title: "People",
+    group: "Manage",
     scopes: ["accounts:read"],
   },
   {
     id: "organizations",
     path: "/admin/organisations",
     title: "Organisations",
-    group: "People",
+    group: "Manage",
     scopes: ["organizations:read"],
+  },
+  {
+    id: "moderation",
+    path: "/admin/moderation",
+    title: "Moderation",
+    group: "Manage",
+    scopes: ["sharing:read"],
   },
   {
     id: "plans",
     path: "/admin/plans",
     title: "Plans",
-    group: "Product",
+    group: "Manage",
     scopes: ["plans:read"],
   },
   {
-    id: "usage",
-    path: "/admin/usage",
-    title: "Usage",
-    group: "Product",
+    id: "insights",
+    path: "/admin/insights",
+    title: "Insights",
+    group: "Monitor",
     scopes: ["usage:read"],
   },
   {
-    id: "sharing",
-    path: "/admin/sharing",
-    title: "Sharing and reports",
-    group: "Product",
-    scopes: ["sharing:read"],
-  },
-  {
-    id: "jobs",
-    path: "/admin/jobs",
-    title: "Jobs",
-    group: "Operations",
-    scopes: ["jobs:read"],
-  },
-  {
-    id: "integrations",
-    path: "/admin/integrations",
-    title: "Integrations",
-    group: "Operations",
-    scopes: ["service-accounts:manage", "webhooks:manage"],
-  },
-  {
-    id: "audit",
-    path: "/admin/audit",
-    title: "Audit log",
-    group: "Operations",
-    scopes: ["audit:read"],
+    id: "activity",
+    path: "/admin/activity",
+    title: "Activity",
+    group: "Monitor",
+    scopes: ["audit:read", "jobs:read"],
   },
   {
     id: "system",
     path: "/admin/system",
     title: "System",
-    group: "Operations",
+    group: "Monitor",
     scopes: ["settings:read"],
+  },
+  {
+    id: "services",
+    path: "/admin/services",
+    title: "Services",
+    group: "Configure",
+    scopes: ["settings:read"],
+  },
+  {
+    id: "developers",
+    path: "/admin/developers",
+    title: "Developers",
+    group: "Configure",
+    scopes: ["service-accounts:manage", "webhooks:manage"],
   },
   {
     id: "settings",
     path: "/admin/settings",
     title: "Settings",
-    group: "Server",
-    scopes: ["settings:read"],
-  },
-  {
-    id: "admins",
-    path: "/admin/admins",
-    title: "Admins and roles",
-    group: "Server",
-    scopes: ["admins:manage"],
+    group: "Configure",
+    scopes: ["settings:read", "admins:manage"],
   },
 ];
+
+/**
+ * Where pages used to live, so old bookmarks still land: each old path and the path that replaced
+ * it (an object id after it carries over).
+ */
+export const MOVED_PATHS: Readonly<Record<string, string>> = {
+  "/admin/accounts": "/admin/people",
+  "/admin/sharing": "/admin/moderation",
+  "/admin/integrations": "/admin/developers",
+  "/admin/usage": "/admin/insights",
+  "/admin/audit": "/admin/activity",
+  "/admin/jobs": "/admin/activity#jobs",
+  "/admin/admins": "/admin/settings#team",
+};
 
 /** What a role may do and see. */
 export class Access {

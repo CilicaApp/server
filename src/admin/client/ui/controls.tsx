@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 import { Icon, type IconName } from "./icons.tsx";
+import { Keycap, useShortcut } from "./shortcuts.tsx";
 
 // ---------- Buttons ---------- //
 
@@ -23,7 +24,10 @@ import { Icon, type IconName } from "./icons.tsx";
 export type ButtonKind =
   "primary" | "secondary" | "quiet" | "danger" | "danger-solid";
 
-/** A button. While `busy` it keeps its width, shows a spinner and the present-participle label. */
+/**
+ * A button. While `busy` it keeps its width, shows a spinner and the present-participle label. A
+ * `shortcut` key shows as a keycap and presses the button from anywhere on the page.
+ */
 export function Button({
   kind = "secondary",
   size,
@@ -31,6 +35,7 @@ export function Button({
   busy,
   busyLabel,
   block,
+  shortcut,
   className = "",
   children,
   disabled,
@@ -43,7 +48,14 @@ export function Button({
   busy?: boolean;
   busyLabel?: string;
   block?: boolean;
+  shortcut?: string;
 }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useShortcut(
+    disabled || busy ? undefined : shortcut,
+    () => ref.current?.click(),
+    ref,
+  );
   const classes = [
     "btn",
     `btn-${kind}`,
@@ -55,10 +67,12 @@ export function Button({
     .join(" ");
   return (
     <button
+      ref={ref}
       type={type}
       className={classes}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
+      aria-keyshortcuts={shortcut}
       {...rest}
     >
       {busy ? (
@@ -67,6 +81,104 @@ export function Button({
         icon && <Icon name={icon} />
       )}
       {busy && busyLabel ? busyLabel : children}
+      {shortcut && <Keycap>{shortcut.toUpperCase()}</Keycap>}
+    </button>
+  );
+}
+
+/**
+ * A destructive action confirmed by a second click (design system: Two-click confirm). The first
+ * click turns the button into its confirming state in place: both labels share one grid cell, so
+ * the button never changes size and its text never moves. It settles back after four seconds, on
+ * Escape, or when focus leaves it. Permanent deletes use `ConfirmDialog` instead.
+ */
+export function ConfirmButton({
+  icon,
+  size = "sm",
+  kind = "danger",
+  busy,
+  shortcut,
+  confirmLabel,
+  onConfirm,
+  children,
+  disabled,
+  title,
+}: {
+  icon?: IconName;
+  size?: "sm" | "md";
+  /** How it looks at rest; every kind turns solid danger while confirming. */
+  kind?: "danger" | "secondary" | "quiet";
+  busy?: boolean;
+  shortcut?: string;
+  confirmLabel: string;
+  onConfirm(): void;
+  children: string;
+  disabled?: boolean;
+  title?: string;
+}) {
+  const [armed, setArmed] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  useShortcut(
+    disabled || busy ? undefined : shortcut,
+    () => ref.current?.click(),
+    ref,
+  );
+  const press = () => {
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    onConfirm();
+  };
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={[
+        "btn",
+        "arm",
+        kind === "quiet" ? "btn-quiet arm-quiet" : `btn-${kind}`,
+        size === "sm" ? "btn-sm" : "",
+        armed ? "armed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      aria-keyshortcuts={shortcut}
+      title={title}
+      onClick={press}
+      onBlur={() => setArmed(false)}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && armed) {
+          event.stopPropagation();
+          setArmed(false);
+        }
+      }}
+    >
+      {busy ? (
+        <span className="spin" aria-hidden="true" />
+      ) : (
+        icon && <Icon name={icon} />
+      )}
+      <span className="arm-l">
+        <span className="arm-a" aria-hidden={armed}>
+          {children}
+        </span>
+        <span className="arm-b" aria-hidden={!armed}>
+          {confirmLabel}
+        </span>
+      </span>
+      <span className="sr" aria-live="polite">
+        {armed ? `Press again to confirm: ${confirmLabel}` : ""}
+      </span>
+      {shortcut && <Keycap>{shortcut.toUpperCase()}</Keycap>}
     </button>
   );
 }
@@ -420,17 +532,24 @@ function useIndicator(
   }, deps);
 }
 
-/** Switches a filter or period in place: one thumb that slides between options. */
+/**
+ * Switches a filter or period in place: one thumb that slides between options. `iconOnly` shows
+ * each option's icon and keeps its label for the tooltip and screen readers.
+ */
 export function Segmented<T extends string>({
   options,
   value,
   onChange,
   label,
+  disabled,
+  iconOnly,
 }: {
   options: ReadonlyArray<{ value: T; label: string; icon?: IconName }>;
   value: T;
   onChange(value: T): void;
   label: string;
+  disabled?: boolean;
+  iconOnly?: boolean;
 }) {
   const group = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLSpanElement>(null);
@@ -443,10 +562,13 @@ export function Segmented<T extends string>({
           key={option.value}
           type="button"
           aria-pressed={option.value === value}
+          aria-label={iconOnly ? option.label : undefined}
+          title={iconOnly ? option.label : undefined}
+          disabled={disabled}
           onClick={() => onChange(option.value)}
         >
           {option.icon && <Icon name={option.icon} />}
-          {option.label}
+          {!iconOnly && option.label}
         </button>
       ))}
     </div>

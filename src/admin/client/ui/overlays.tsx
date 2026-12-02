@@ -1,9 +1,10 @@
 /**
  * Things that sit above the page: dialogs (native `<dialog>`, so focus is trapped and the page
- * behind is inert), menus, toasts and the detail drawer.
+ * behind is inert), menus, toasts, and the cards that open over a table, alone or stacked.
  */
 import {
   createContext,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -15,6 +16,113 @@ import {
   useState,
 } from "react";
 import { Icon, type IconName } from "./icons.tsx";
+
+// ---------- Presence ---------- //
+
+/**
+ * Keeps what it last showed on screen while it plays its way out, so overlays leave the way they
+ * came (design system: Motion). While leaving, its wrapper takes the `leaving` class, which the
+ * styles use to start each overlay's `-out` animation, and goes inert so the page beside it stays
+ * live. It waits for those animations (none, with reduced motion, so it goes at once); new
+ * children arriving meanwhile cancel the exit.
+ */
+export function Presence({
+  children,
+  onGone,
+}: {
+  children: ReactNode;
+  /** Called once the exit has played. */
+  onGone?: () => void;
+}) {
+  const present =
+    children !== null && children !== undefined && children !== false;
+  const last = useRef<ReactNode>(children);
+  if (present) last.current = children;
+
+  // Leaving starts when the children go and ends when the exit has played
+  const [shown, setShown] = useState(present);
+  const [was, setWas] = useState(present);
+  if (was !== present) {
+    setWas(present);
+    if (present) setShown(true);
+  }
+  const leaving = shown && !present;
+
+  const host = useRef<HTMLDivElement>(null);
+  const gone = useRef(onGone);
+  gone.current = onGone;
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    let live = true;
+    const exits = (host.current?.getAnimations({ subtree: true }) ?? []).filter(
+      (animation) =>
+        animation instanceof CSSAnimation &&
+        animation.animationName.endsWith("-out"),
+    );
+    void Promise.allSettled(exits.map((animation) => animation.finished)).then(
+      () => {
+        if (!live) return;
+        setShown(false);
+        gone.current?.();
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [leaving]);
+
+  if (!shown) return null;
+  return (
+    <div
+      ref={host}
+      className={leaving ? "presence leaving" : "presence"}
+      inert={leaving}
+    >
+      {present ? children : last.current}
+    </div>
+  );
+}
+
+/**
+ * The items that are here plus the ones that just left, each in its place, so a list of overlays
+ * can give every item its own `Presence`. `forget` drops one once its exit has played.
+ */
+export function useDeparting<T>(
+  items: T[],
+  keyOf: (item: T) => string,
+): {
+  entries: Array<{ key: string; item: T; gone: boolean }>;
+  forget(key: string): void;
+} {
+  const here = new Map(items.map((item) => [keyOf(item), item]));
+  const signature = [...here.keys()].join("\n");
+  const [seen, setSeen] = useState({ signature, list: [...here] });
+
+  // Ones that left keep their places; new ones join at the end
+  let list = seen.list;
+  if (seen.signature !== signature) {
+    const known = new Set(list.map(([key]) => key));
+    list = [...list, ...[...here].filter(([key]) => !known.has(key))];
+    setSeen({ signature, list });
+  }
+
+  const forget = useCallback(
+    (key: string) =>
+      setSeen((current) => ({
+        ...current,
+        list: current.list.filter(([known]) => known !== key),
+      })),
+    [],
+  );
+  return {
+    entries: list.map(([key, old]) => ({
+      key,
+      item: here.get(key) ?? old,
+      gone: !here.has(key),
+    })),
+    forget,
+  };
+}
 
 // ---------- Dialog ---------- //
 
@@ -40,7 +148,8 @@ export function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
+  // Closes before React removes it, or the browser can't hand focus back to what opened it
+  useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();
     return () => dialog?.close();
@@ -77,20 +186,29 @@ export interface MenuItem {
   /** Tooltip, used for locked items and API equivalents. */
   hint?: string;
   separatorBefore?: boolean;
+  /**
+   * Confirm in place: the first choice turns the item into this label (same size, the menu stays
+   * open) and the second runs it (design system: Two-click confirm).
+   */
+  confirmLabel?: string;
 }
 
 /**
- * A glass menu that opens from its trigger. Arrow keys move, a letter jumps to the next item that
- * starts with it, Esc closes and returns focus to the trigger.
+ * A glass menu that opens from its trigger, below it when there's room and above it otherwise, and
+ * grows from the trigger's corner. Arrow keys move, a letter jumps to the next item that starts
+ * with it, Esc closes and returns focus to the trigger. `head` sits above the items (a title, a
+ * detail, a control of its own); arrow keys skip it.
  */
 export function Menu({
   label,
   items,
+  head,
   trigger,
   align = "end",
 }: {
   label: string;
   items: MenuItem[];
+  head?: ReactNode;
   trigger?: (props: {
     open: boolean;
     toggle(): void;
@@ -100,6 +218,7 @@ export function Menu({
   align?: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState<string | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -118,6 +237,7 @@ export function Menu({
       const left = align === "end" ? trigger.right - box.width : trigger.left;
       element.style.left = `${Math.max(8, Math.min(left, window.innerWidth - box.width - 8))}px`;
       element.style.top = `${below ? trigger.bottom + 4 : Math.max(8, trigger.top - 4 - box.height)}px`;
+      element.style.transformOrigin = `${below ? "top" : "bottom"} ${align === "end" ? "right" : "left"}`;
     };
     place();
     window.addEventListener("scroll", place, true);
@@ -145,9 +265,29 @@ export function Menu({
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
 
+  // An armed item settles back if it isn't chosen again soon, and when the menu closes
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(null), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  useEffect(() => {
+    if (!open) setArmed(null);
+  }, [open]);
+
   const close = () => {
     setOpen(false);
     button.current?.focus();
+  };
+  /** Chooses an item: runs it, or arms it first when it confirms in place. */
+  const choose = (item: MenuItem) => {
+    if (item.lockedFor) return;
+    if (item.confirmLabel && armed !== item.label) {
+      setArmed(item.label);
+      return;
+    }
+    setOpen(false);
+    item.onSelect();
   };
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     const entries = [
@@ -156,7 +296,9 @@ export function Menu({
     ];
     const index = entries.indexOf(document.activeElement as HTMLElement);
     if (event.key === "Escape") {
+      // Only the menu closes, not a card it sits in
       event.preventDefault();
+      event.stopPropagation();
       close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -202,56 +344,72 @@ export function Menu({
           <Icon name="more" />
         </button>
       )}
-      {open && (
-        <div
-          ref={menu}
-          id={menuId}
-          className={`menu menu-pop menu-${align}`}
-          role="menu"
-          aria-label={label}
-          onKeyDown={keys}
-        >
-          {items.map((item) => (
-            <div key={item.label}>
-              {item.separatorBefore && (
+      <Presence>
+        {open && (
+          <div
+            ref={menu}
+            id={menuId}
+            className="menu menu-pop"
+            role="menu"
+            aria-label={label}
+            onKeyDown={keys}
+          >
+            {head && (
+              <>
+                <div className="menu-head">{head}</div>
                 <div className="menu-sep" role="separator" />
-              )}
-              <div
-                role="menuitem"
-                tabIndex={-1}
-                className={`menu-item ${item.danger ? "danger" : ""}`.trim()}
-                aria-disabled={item.lockedFor ? true : undefined}
-                title={item.hint}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (item.lockedFor) return;
-                  setOpen(false);
-                  item.onSelect();
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    (event.key === "Enter" || event.key === " ") &&
-                    !item.lockedFor
-                  ) {
-                    event.preventDefault();
-                    setOpen(false);
-                    item.onSelect();
-                  }
-                }}
-              >
-                <Icon name={item.icon} />
-                {item.label}
-                {item.lockedFor && (
-                  <span className="lock">
-                    <Icon name="lock" className="ico-xs" />
-                    {item.lockedFor}
-                  </span>
+              </>
+            )}
+            {items.map((item) => (
+              <div key={item.label}>
+                {item.separatorBefore && (
+                  <div className="menu-sep" role="separator" />
                 )}
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={[
+                    "menu-item",
+                    item.danger ? "danger" : "",
+                    item.confirmLabel ? "arm" : "",
+                    armed === item.label ? "armed" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-disabled={item.lockedFor ? true : undefined}
+                  title={item.hint}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    choose(item);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      choose(item);
+                    }
+                  }}
+                >
+                  <Icon name={item.icon} />
+                  {item.confirmLabel ? (
+                    <span className="arm-l">
+                      <span className="arm-a">{item.label}</span>
+                      <span className="arm-b">{item.confirmLabel}</span>
+                    </span>
+                  ) : (
+                    item.label
+                  )}
+                  {item.lockedFor && (
+                    <span className="lock">
+                      <Icon name="lock" className="ico-xs" />
+                      {item.lockedFor}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        )}
+      </Presence>
     </span>
   );
 }
@@ -292,16 +450,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
   const dismiss = (id: number) =>
     setToasts((current) => current.filter((toast) => toast.id !== id));
+  const { entries, forget } = useDeparting(toasts, (toast) => `${toast.id}`);
   return (
     <ToastContext.Provider value={push}>
       {children}
       <div className="toasts" aria-live="polite">
-        {toasts.map((toast) => (
-          <Toast
-            key={toast.id}
-            toast={toast}
-            onDismiss={() => dismiss(toast.id)}
-          />
+        {entries.map(({ key, item, gone }) => (
+          <Presence key={key} onGone={() => forget(key)}>
+            {!gone && <Toast toast={item} onDismiss={() => dismiss(item.id)} />}
+          </Presence>
         ))}
       </div>
     </ToastContext.Provider>
@@ -367,12 +524,78 @@ function Toast({ toast, onDismiss }: { toast: ToastEntry; onDismiss(): void }) {
   );
 }
 
-// ---------- Drawer ---------- //
+// ---------- Cards and card stacks ---------- //
+
+/** Where a card sits in a stack: how far behind the front it is, and how to get back. */
+interface StackPlace {
+  depth: number;
+  /** The titles of the cards under this one, oldest first. */
+  trail: string[];
+  /** Brings this card back to the front, closing the ones above it. */
+  raise(): void;
+  /** Goes back to the card under this one. */
+  back?: () => void;
+}
+
+const StackContext = createContext<StackPlace | null>(null);
+
+/** One card in a stack: a key, the title its trail shows, and the card itself. */
+export interface StackCard {
+  key: string;
+  title: string;
+  node: ReactNode;
+}
 
 /**
- * The single way to inspect one object. Docks beside the table from 1440px (no scrim, the table
- * stays live); below that it covers the table with a scrim that closes it. Esc closes it and the
- * caller returns focus to the row.
+ * A stack of cards for drilling into nested things (design system: Card stack): an organisation,
+ * then one of its members. Opening a linked record puts its card on top; the cards under it step
+ * back and stay visible, and clicking one, or Back, returns to it. Three deep at most. A card
+ * taken off the top slides out while the one under it comes forward.
+ */
+export function CardStack({
+  cards,
+  onKeep,
+}: {
+  cards: StackCard[];
+  /** Keeps the cards up to `count`, closing the ones above. */
+  onKeep(count: number): void;
+}) {
+  const { entries, forget } = useDeparting(cards, (card) => card.key);
+  const shown = entries.slice(-3);
+  const offset = entries.length - shown.length;
+  return (
+    <>
+      {shown.map(({ key, item: card, gone }, index) => {
+        // Where the card sits among the ones still here
+        const position = cards.findIndex((here) => here.key === key);
+        const below = entries
+          .slice(0, offset + index)
+          .filter((entry) => !entry.gone)
+          .map((entry) => entry.item.title);
+        return (
+          <StackContext.Provider
+            key={key}
+            value={{
+              depth: gone ? 0 : cards.length - 1 - position,
+              trail: below,
+              raise: () => onKeep(position + 1),
+              back: below.length ? () => onKeep(position) : undefined,
+            }}
+          >
+            <Presence onGone={() => forget(key)}>{!gone && card.node}</Presence>
+          </StackContext.Provider>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * The single way to inspect one object: a card that floats over the right of the page, springing
+ * in from the edge. The table beside it stays live; on narrow screens it covers the table with a
+ * scrim that closes it. Esc closes it and the caller returns focus to the row. Inside a
+ * `CardStack`, cards under the front one step back, and the front one shows the trail back. Put
+ * it in a `Presence` so it slides out when it closes.
  */
 export function Drawer({
   label,
@@ -394,9 +617,11 @@ export function Drawer({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const place = useContext(StackContext);
+  const behind = !!place && place.depth > 0;
   useEffect(() => {
-    ref.current?.focus();
-  }, []);
+    if (!behind) ref.current?.focus();
+  }, [behind]);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     const typing = (event.target as HTMLElement).closest(
       "input, textarea, select",
@@ -407,19 +632,45 @@ export function Drawer({
     } else if (!typing && event.key === "[" && onPrevious) onPrevious();
     else if (!typing && event.key === "]" && onNext) onNext();
   };
+
+  // A card under the front one steps back, goes inert, and a click brings it forward. It keeps
+  // its contents, so it slides forward again rather than springing in anew.
+  const trail = place?.trail ?? [];
   return (
     <>
-      <div className="drawer-scrim" aria-hidden="true" onClick={onClose} />
+      {trail.length === 0 && (
+        <div className="drawer-scrim" aria-hidden="true" onClick={onClose} />
+      )}
       <aside
-        className="drawer"
-        aria-label={label}
+        className={behind ? "drawer behind" : "drawer"}
+        aria-label={behind ? `${label}, behind` : label}
         ref={ref}
         tabIndex={-1}
+        style={
+          behind ? ({ "--depth": place.depth } as CSSProperties) : undefined
+        }
+        onClick={behind ? place.raise : undefined}
         onKeyDown={keys}
+        inert={behind}
       >
         <div className="drawer-head">
           <div className="drawer-top">
-            <span>{type}</span>
+            {place?.back ? (
+              <nav className="drawer-trail" aria-label="Back to">
+                <button
+                  type="button"
+                  className="iconbtn"
+                  aria-label={`Back to ${trail[trail.length - 1]}`}
+                  title={`Back to ${trail[trail.length - 1]}`}
+                  onClick={place.back}
+                >
+                  <Icon name="chev-l" />
+                </button>
+                <span>{trail.join(" › ")}</span>
+              </nav>
+            ) : (
+              <span>{type}</span>
+            )}
             <span className="end">
               {onPrevious && (
                 <button

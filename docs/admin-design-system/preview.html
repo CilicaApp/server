@@ -228,10 +228,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: calc(var(--radius-xs) * var(--sq)); background: var(--fill-press); color: var(--ink-3); font: 550 11px/16px var(--font-sans); }
 
 /* ═════════ Fields ═════════ */
-.field { display: flex; align-items: center; gap: var(--space-2); height: var(--size-control); padding: 0 var(--space-3); border-radius: calc(var(--radius-md) * var(--sq)); background: var(--bg-sunken); color: var(--ink);
-  box-shadow: inset 0 0 0 .5px var(--line-strong); transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-fast) var(--ease-out); min-width: 0; }
-.field:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
-.field:focus-within { background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--accent-text), 0 0 0 3px var(--accent-soft); }
+.field { display: flex; align-items: center; gap: var(--space-2); height: var(--size-control); padding: 0 var(--space-3); border-radius: calc(var(--radius-sm) * var(--sq)); background: var(--bg-raised); color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-strong), var(--shadow-xs); transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-fast) var(--ease-out); min-width: 0; }
+.field:hover { box-shadow: inset 0 0 0 1px var(--ink-4), var(--shadow-xs); }
+.field:focus-within { background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 .field input, .field select { all: unset; flex: 1; min-width: 0; font-size: 14px; color: var(--ink); }
 .field input::placeholder { color: var(--ink-3); }
 .field > .ico { color: var(--ink-3); width: 16px; height: 16px; }
@@ -241,8 +241,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .field-select::after { content: ""; position: absolute; right: 12px; top: 50%; width: 7px; height: 7px; border-right: 1.75px solid var(--ink-3); border-bottom: 1.75px solid var(--ink-3); transform: translateY(-70%) rotate(45deg); pointer-events: none; border-radius: 1px; }
 .field-error { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
 .field-error:hover { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
-.field-locked { background: var(--locked-fill); box-shadow: inset 0 0 0 .5px var(--line); color: var(--ink-2); }
-.field-locked:hover { box-shadow: inset 0 0 0 .5px var(--line); }
+.field-locked { background: var(--locked-fill); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); }
+.field-locked:hover { box-shadow: inset 0 0 0 1px var(--line); }
 .field-locked .val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field-locked .ico { color: var(--ink-3); }
 .field-mono input, .field-mono .val { font-family: var(--font-mono); font-size: 13px; letter-spacing: .01em; }
@@ -553,11 +553,18 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 .app { container-type: inline-size; position: relative; }
 .shell { display: grid; grid-template-columns: var(--size-sidebar-admin) minmax(0, 1fr); min-height: 820px; background: var(--bg-canvas); }
 .side { background: var(--bg-sunken); border-right: .5px solid var(--line-strong); display: flex; flex-direction: column; padding: 0 var(--space-2) var(--space-2); min-width: 0; }
-.side-top { display: flex; align-items: center; gap: var(--space-2); height: var(--size-titlebar); padding: 0 var(--space-2); }
+.side-top { display: flex; align-items: center; height: var(--size-titlebar); }
+.side-server, .me { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; border: 0; border-radius: calc(var(--radius-sm) * var(--sq)); background: transparent; color: var(--ink); text-align: left; transition: background-color var(--dur-fast) var(--ease-out); }
+.side-server { height: 44px; padding: 0 var(--space-2); }
+.side-server:hover, .me:hover { background: var(--fill-hover); }
+.side-chev { margin-left: auto; width: 14px; height: 14px; color: var(--ink-3); }
 .mark { width: 26px; height: 26px; flex: none; border-radius: calc(7px * var(--sq)); overflow: hidden; box-shadow: inset 0 0 0 .5px var(--line); }
-.side-top .nm { display: grid; min-width: 0; }
+.side-top .nm { display: grid; min-width: 0; flex: 1; }
 .side-top .nm b { font: 640 14px/18px var(--font-sans); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-top .nm span { font: 450 12px/16px var(--font-sans); color: var(--ink-3); white-space: nowrap; }
+.side-top .nm span { font: 450 12px/16px var(--font-sans); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-top .health .ico { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -2px; }
+.side-top .health.ok .ico { color: var(--success); }
+.side-top .health.warn { color: var(--warning); }
 .side-nav { position: relative; display: flex; flex-direction: column; gap: 1px; margin-top: var(--space-1); }
 .side-group { font: 500 12px/16px var(--font-sans); color: var(--ink-3); padding: var(--space-4) var(--space-2) var(--space-1-5); white-space: nowrap; }
 .side-row { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--space-2); height: var(--size-row); padding: 0 var(--space-2); border-radius: calc(var(--radius-sm) * var(--sq)); color: var(--ink-2); text-decoration: none; font-size: 14px; white-space: nowrap;
@@ -568,8 +575,10 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 .side-row[aria-current="page"] .ico { color: var(--accent-text); }
 .side-row .count { margin-left: auto; }
 .side-row .lbl-t { overflow: hidden; text-overflow: ellipsis; }
-.side-foot { margin-top: auto; padding-top: var(--space-3); display: grid; gap: var(--space-1); }
-.me { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-radius: calc(var(--radius-sm) * var(--sq)); }
+.side-foot { margin-top: auto; padding-top: var(--space-3); display: grid; gap: 1px; }
+.side-foot hr { border: 0; height: .5px; background: var(--line); margin: var(--space-1-5) var(--space-2); }
+.me { padding: var(--space-2); }
+.me .avatar { width: 28px; height: 28px; }
 .me .nm { display: grid; min-width: 0; flex: 1; }
 .me .nm b { font: 500 13px/18px var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me .nm span { font: 450 12px/16px var(--font-sans); color: var(--ink-3); display: flex; gap: 4px; align-items: center; white-space: nowrap; }
@@ -583,10 +592,6 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 .jump:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
 .jump .ico { width: 15px; height: 15px; color: var(--ink-3); }
 .jump .kbds { margin-left: auto; display: flex; gap: 2px; }
-.envpill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--line-strong); font: 550 12px/16px var(--font-sans); color: var(--ink-2); white-space: nowrap; }
-.envpill .ico { width: 14px; height: 14px; }
-.healthpill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: var(--radius-pill); border: 0; font: 550 12px/16px var(--font-sans); white-space: nowrap; }
-.healthpill .ico { width: 14px; height: 14px; }
 .content { min-width: 0; overflow: hidden; }
 .page { max-width: var(--size-content-max); padding: var(--space-6) var(--space-6) var(--space-10); animation: page-in var(--spring-gentle-dur) var(--spring-gentle) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -619,13 +624,13 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 @container (max-width: 1023px) {
   .shell { grid-template-columns: var(--size-rail) minmax(0, 1fr); }
   .side { padding-inline: var(--space-2); align-items: stretch; }
-  .side-top { justify-content: center; padding: 0; }
-  .side-top .nm, .side-group, .side-row .lbl-t, .side-row .count, .me .nm, .me .iconbtn { display: none; }
+  .side-server { justify-content: center; padding: 0; }
+  .side-top .nm, .side-chev, .side-group, .side-row .lbl-t, .side-row .count, .me .nm { display: none; }
   .side-group { display: block; height: 12px; padding: 0; overflow: hidden; color: transparent; }
   .side-row { justify-content: center; padding: 0; }
   .side-row .count { display: block; position: absolute; top: 3px; right: 6px; min-width: 8px; width: 8px; height: 8px; padding: 0; font-size: 0; }
   .me { justify-content: center; padding: var(--space-2) 0; }
-  .jump { width: 36px; padding: 0; justify-content: center; }
+  .jump { align-self: center; width: 36px; padding: 0; justify-content: center; }
   .jump span, .jump .kbds { display: none; }
   .topbar { padding-left: var(--space-4); }
   .page { padding: var(--space-5) var(--space-4) var(--space-8); }
@@ -634,8 +639,6 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
   .shell { grid-template-columns: minmax(0, 1fr); }
   .side { display: none; }
   .menubtn { display: inline-grid; margin-left: -6px; }
-  .envpill { display: none; }
-  .healthpill span { display: none; }
   .stat .spark { display: none; }
 }
 
@@ -670,6 +673,11 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 .card-auth .brand span { color: var(--ink-3); font-weight: 450; }
 .card-auth h1 { font: 620 22px/28px var(--font-sans); letter-spacing: -0.018em; margin-top: var(--space-2); }
 .card-auth > p { color: var(--ink-2); }
+.card-auth .brand { justify-content: center; }
+.card-auth .fineprint, .card-auth .form-error { display: block; }
+.card-auth .fineprint .ico, .card-auth .form-error .ico { display: inline-block; vertical-align: -2px; margin: 0 6px 0 0; }
+.card-auth h1, .card-auth h1 + p, .card-auth .fineprint, .card-auth .form-error { text-align: center; }
+.card-auth .linkbtn { justify-self: center; }
 .or { display: flex; align-items: center; gap: var(--space-3); color: var(--ink-3); font-size: 12px; }
 .or::before, .or::after { content: ""; flex: 1; height: .5px; background: var(--line-strong); }
 .fineprint { color: var(--ink-3); font-size: 12px; line-height: 16px; display: flex; gap: 6px; align-items: flex-start; }
@@ -702,6 +710,8 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 <!-- Icon sprite: Lucide (ISC), 1.75 stroke, currentColor -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
  <defs>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
   <symbol id="i-overview" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></symbol>
   <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
   <symbol id="i-org" viewBox="0 0 24 24"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></symbol>
@@ -1454,34 +1464,35 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font: 450
 
   /* ── Sidebar and top bar (shared by the three screens) ── */
   const NAV = [
-    [null, [['overview', 'i-overview', 'Overview']]],
-    ['People', [['accounts', 'i-users', 'Accounts'], ['orgs', 'i-org', 'Organisations']]],
-    ['Product', [['plans', 'i-layers', 'Plans'], ['usage', 'i-chart', 'Usage'], ['sharing', 'i-link', 'Sharing and reports', 2]]],
-    ['Operations', [['jobs', 'i-jobs', 'Jobs'], ['integrations', 'i-plug', 'Integrations', 14], ['audit', 'i-scroll', 'Audit log'], ['system', 'i-server', 'System']]],
-    ['Server', [['settings', 'i-gear', 'Settings'], ['admins', 'i-shield', 'Admins and roles']]],
+    [null, [['overview', 'i-home', 'Home']]],
+    ['Manage', [['accounts', 'i-users', 'People'], ['orgs', 'i-org', 'Organisations'], ['moderation', 'i-flag', 'Moderation', 2], ['plans', 'i-layers', 'Plans']]],
+    ['Monitor', [['insights', 'i-chart', 'Insights'], ['activity', 'i-activity', 'Activity'], ['system', 'i-server', 'System']]],
   ];
+  const SETUP = [['services', 'i-plug', 'Services'], ['developers', 'i-code', 'Developers', 14], ['settings', 'i-gear', 'Settings']];
   $$('[data-sidebar]').forEach(side => {
     const cur = side.dataset.sidebar; const self = side.hasAttribute('data-selfhost');
-    let h = `<div class="side-top"><svg class="mark" aria-hidden="true"><use href="#ridge-mark"/></svg><div class="nm"><b>${self ? 'Example Notes' : 'Cilica Cloud'}</b><span>${self ? 'Self-hosted · 3 of 10 people' : 'Production · eu-central'}</span></div></div><nav class="side-nav" aria-label="Admin">`;
+    const warn = cur === 'overview' || cur === 'accounts';
+    const row = ([k, ic, label, n]) => {
+      if (self && n) n = undefined;
+      return `<a href="#" class="side-row" title="${label}" ${k === cur ? 'aria-current="page"' : ''}>${use(ic)}<span class="lbl-t">${label}</span>${n ? `<span class="count count-attn" aria-label="${n} need attention">${n}</span>` : ''}</a>`;
+    };
+    const health = warn
+      ? `<span class="health warn">${use('i-warn')}Storage is degraded</span>`
+      : `<span class="health ok">${use('i-ok')}All services healthy</span>`;
+    let h = `<div class="side-top"><button class="side-server" aria-haspopup="menu"><svg class="mark" aria-hidden="true"><use href="#ridge-mark"/></svg><span class="nm"><b>${self ? 'Example Notes' : 'Cilica Cloud'}</b>${health}</span>${use('i-chev-up-down').replace('class="ico"', 'class="ico side-chev"')}</button></div><nav class="side-nav" aria-label="Admin">`;
     NAV.forEach(([g, rows]) => {
       if (g) h += `<div class="side-group">${g}</div>`;
-      rows.forEach(([k, ic, label, n]) => {
-        if (self && n) n = undefined;
-        h += `<a href="#" class="side-row" title="${label}" ${k === cur ? 'aria-current="page"' : ''}>${use(ic)}<span class="lbl-t">${label}</span>${n ? `<span class="count ${k === 'integrations' ? 'count-attn' : ''}" aria-label="${n} need attention">${n}</span>` : ''}</a>`;
-      });
+      h += rows.map(row).join('');
     });
-    h += `</nav><div class="side-foot"><div class="me"><span class="avatar">OA</span><div class="nm"><b>owner@example.com</b><span>Owner · ends in 24 min</span></div><button class="iconbtn" aria-label="Sign out">${use('i-logout')}</button></div></div>`;
+    h += `</nav><div class="side-foot">${SETUP.map(row).join('')}<hr><button class="me" aria-haspopup="menu"><span class="avatar">OA</span><span class="nm"><b>Olivia Adams</b><span>Owner · ends in 24 min</span></span>${use('i-more').replace('class="ico"', 'class="ico side-chev"')}</button></div>`;
     side.innerHTML = h;
   });
   const CRUMB = { overview: '<span class="cur">Overview</span>', accounts: `<a href="#">Accounts</a>${use('i-chev-r')}<span class="cur">robin.k@example.com</span>`, settings: '<span class="cur">Settings</span>' };
   $$('[data-topbar]').forEach(tb => {
     const k = tb.dataset.topbar; const self = tb.hasAttribute('data-selfhost');
-    const health = (k === 'overview' || k === 'accounts')
-      ? `<button class="healthpill b-warning" aria-label="1 service degraded. Open System.">${use('i-warn')}<span>1 service degraded</span></button>`
-      : `<button class="healthpill b-success" aria-label="All services healthy. Open System.">${use('i-ok')}<span>All services healthy</span></button>`;
     tb.innerHTML = `<button class="iconbtn menubtn" aria-label="Open navigation">${use('i-panel')}</button><div class="crumbs">${CRUMB[k]}</div>
       <button class="jump" aria-label="Search accounts, organisations and keys">${use('i-search')}<span>Search accounts, keys, IDs</span><span class="kbds"><span class="kbd">⌘</span><span class="kbd">K</span></span></button>
-      ${self ? '' : `<span class="envpill">${use('i-globe')}Production</span>`}${health}`;
+`;
   });
 
   /* ── Accounts rows ── */

@@ -1,18 +1,21 @@
 /**
  * The data table (design system: Data table). A real `<table>` with a roving tab stop: one Tab
  * enters it, ↑/↓ (or j/k) move between rows, Home/End jump, Space checks a row, Shift+↑/↓ extends
- * the check, Enter opens the drawer. Columns carry a priority; priority 2 and 3 step back as the
- * panel narrows. The toolbar, bulk bar and footer are the page's to fill.
+ * the check, Enter opens the card. Columns carry a priority; priority 2 and 3 step back as the
+ * panel narrows. Resting the pointer on a row shows its `peek`; rows in `pending` shimmer while
+ * the server confirms an action on them. The toolbar, selection tray and footer are the page's.
  */
 import {
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
 import { Check, useDelayed } from "./controls.tsx";
 import { Icon } from "./icons.tsx";
+import { Presence } from "./overlays.tsx";
 
 /** One column. Priority 1 always shows; 2 and 3 drop first on narrow panels. */
 export interface Column<Row> {
@@ -46,6 +49,8 @@ export function DataTable<Row>({
   total,
   density = "regular",
   rowLabel,
+  peek,
+  pending,
 }: {
   label: string;
   columns: Column<Row>[];
@@ -67,12 +72,17 @@ export function DataTable<Row>({
   density?: Density;
   /** Names a row for its checkbox and actions ("robin.k@example.com"). */
   rowLabel(row: Row): string;
+  /** A short preview of a row, shown when the pointer rests on it (design system: Peek). */
+  peek?: (row: Row) => ReactNode;
+  /** Rows an action is running on; they shimmer until it settles. */
+  pending?: ReadonlySet<string>;
 }) {
   const body = useRef<HTMLTableSectionElement>(null);
   const [focusIndex, setFocusIndex] = useState(0);
   const [anchor, setAnchor] = useState<number | null>(null);
   const showSkeleton = useDelayed(!!loading && rows.length === 0);
   const selectable = selected !== undefined && onSelect !== undefined;
+  const peeking = usePeek(!!peek);
 
   // Keep the roving tab stop on a row that exists
   useEffect(() => {
@@ -217,6 +227,11 @@ export function DataTable<Row>({
                 aria-rowindex={total !== undefined ? index + 2 : undefined}
                 aria-selected={selectable ? checked : undefined}
                 data-open={key === openKey ? "true" : undefined}
+                data-pending={pending?.has(key) ? "true" : undefined}
+                onPointerEnter={(event) =>
+                  peeking.rest(key, event.currentTarget)
+                }
+                onPointerLeave={peeking.leave}
                 onFocus={(event) => {
                   if (event.target === event.currentTarget)
                     setFocusIndex(index);
@@ -285,8 +300,64 @@ export function DataTable<Row>({
         </tbody>
       </table>
       {!loading && rows.length === 0 && empty}
+      <Presence>
+        {peek &&
+          peeking.at &&
+          peeking.at.key !== openKey &&
+          (() => {
+            const row = rows.find(
+              (candidate) => rowKey(candidate) === peeking.at!.key,
+            );
+            return row ? (
+              <div
+                className="peek"
+                aria-hidden="true"
+                style={{ top: peeking.at.top, left: peeking.at.left }}
+              >
+                {peek(row)}
+                <span className="peek-foot">
+                  Click the row to open its card
+                </span>
+              </div>
+            ) : null;
+          })()}
+      </Presence>
     </div>
   );
+}
+
+/** Waits for the pointer to rest on a row before placing its peek beside the row's first cells. */
+function usePeek(enabled: boolean) {
+  const [at, setAt] = useState<{
+    key: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const leave = useCallback(() => {
+    clearTimeout(timer.current);
+    setAt(null);
+  }, []);
+  const rest = useCallback(
+    (key: string, row: HTMLElement) => {
+      if (!enabled || matchMedia("(hover: none)").matches) return;
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        const box = row.getBoundingClientRect();
+        const top = Math.min(box.top - 8, window.innerHeight - 260);
+        setAt({ key, top: Math.max(8, top), left: box.left + 260 });
+      }, 450);
+    },
+    [enabled],
+  );
+  // The peek belongs to where the row was; scrolling moves on from it
+  useEffect(() => {
+    if (!at) return;
+    window.addEventListener("scroll", leave, true);
+    return () => window.removeEventListener("scroll", leave, true);
+  }, [at, leave]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return { at, rest, leave };
 }
 
 /** The footer: a count and Previous / Next by cursor, never page numbers. */

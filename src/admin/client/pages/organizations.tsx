@@ -1,17 +1,18 @@
 /**
  * Organisations: teams with their members, roles, seats and plan.
  */
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { ApiError, api, withQuery } from "../api.ts";
 import { date, initials, plural, timestamp } from "../format.ts";
 import { useLoad } from "../hooks.ts";
 import { ConfirmDialog } from "../identity.tsx";
-import { followLink, navigate } from "../../../web/client/router.ts";
+import { navigate } from "../../../web/client/router.ts";
 import { useAdmin } from "../session.tsx";
 import { useCrumb } from "../shell.tsx";
 import {
   Badge,
   Button,
+  ConfirmButton,
   CopyButton,
   FieldGroup,
   PlanPill,
@@ -19,10 +20,16 @@ import {
   State,
   TextField,
 } from "../ui/controls.tsx";
-import { Icon } from "../ui/icons.tsx";
 import { DrawerSection, KeyValues, PageHeader, Panel } from "../ui/layout.tsx";
-import { Drawer, Menu, useToast } from "../ui/overlays.tsx";
+import {
+  CardStack,
+  Drawer,
+  Menu,
+  Presence,
+  useToast,
+} from "../ui/overlays.tsx";
 import { type Column, DataTable, TableFooter } from "../ui/table.tsx";
+import { PersonCard } from "./accounts.tsx";
 import { FormDialog, useLockedItem } from "./common.tsx";
 import type {
   AccountRow,
@@ -35,6 +42,11 @@ export function OrganizationsPage({ openId }: { openId: string | null }) {
   const { access } = useAdmin();
   const [cursors, setCursors] = useState<string[]>([]);
   const [dialog, setDialog] = useState<ReactNode>(null);
+  // A member opened from the organisation's card, stacked on top of it
+  const [member, setMember] = useState<{ id: string; email: string } | null>(
+    null,
+  );
+  useEffect(() => setMember(null), [openId]);
   const before = cursors[cursors.length - 1];
   const list = useLoad(
     () =>
@@ -88,7 +100,7 @@ export function OrganizationsPage({ openId }: { openId: string | null }) {
   ];
 
   return (
-    <div className={`workspace ${openId ? "has-drawer" : ""}`.trim()}>
+    <div className="workspace">
       <div className="page page-wide">
         <PageHeader
           title="Organisations"
@@ -163,25 +175,56 @@ export function OrganizationsPage({ openId }: { openId: string | null }) {
           />
         </Panel>
       </div>
-      {openId && (
-        <OrganizationDrawer
-          key={openId}
-          id={openId}
-          onClose={() => open(null)}
-          onPrevious={index > 0 ? () => open(rows[index - 1]!.id) : undefined}
-          onNext={
-            index >= 0 && index < rows.length - 1
-              ? () => open(rows[index + 1]!.id)
-              : undefined
-          }
-          onDeleted={() => {
-            open(null);
-            list.reload();
-          }}
-          setDialog={setDialog}
-        />
-      )}
-      {dialog}
+      <Presence>
+        {openId && (
+          <CardStack
+            onKeep={(count) => count < 2 && setMember(null)}
+            cards={[
+              {
+                key: openId,
+                title:
+                  rows.find((row) => row.id === openId)?.name ?? "Organisation",
+                node: (
+                  <OrganizationDrawer
+                    key={openId}
+                    id={openId}
+                    onOpenMember={setMember}
+                    onClose={() => open(null)}
+                    onPrevious={
+                      index > 0 ? () => open(rows[index - 1]!.id) : undefined
+                    }
+                    onNext={
+                      index >= 0 && index < rows.length - 1
+                        ? () => open(rows[index + 1]!.id)
+                        : undefined
+                    }
+                    onDeleted={() => {
+                      open(null);
+                      list.reload();
+                    }}
+                    setDialog={setDialog}
+                  />
+                ),
+              },
+              ...(member
+                ? [
+                    {
+                      key: `member-${member.id}`,
+                      title: member.email,
+                      node: (
+                        <PersonCard
+                          id={member.id}
+                          onClose={() => setMember(null)}
+                        />
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
+      </Presence>
+      <Presence>{dialog}</Presence>
     </div>
   );
 }
@@ -295,6 +338,7 @@ function CreateOrganizationDialog({
 /** One organisation: members, seats and plan. */
 function OrganizationDrawer({
   id,
+  onOpenMember,
   onClose,
   onPrevious,
   onNext,
@@ -302,6 +346,8 @@ function OrganizationDrawer({
   setDialog,
 }: {
   id: string;
+  /** Opens a member's card on top of this one. */
+  onOpenMember(member: { id: string; email: string }): void;
   onClose(): void;
   onPrevious?: () => void;
   onNext?: () => void;
@@ -386,13 +432,13 @@ function OrganizationDrawer({
           <Menu
             label={`More actions for ${data.name}`}
             items={[
-              ...(access.opens("audit")
+              ...(access.opens("activity")
                 ? [
                     {
                       label: "Open in the audit log",
                       icon: "scroll" as const,
                       onSelect: () =>
-                        navigate(`/admin/audit?object=${data.id}`),
+                        navigate(`/admin/activity?object=${data.id}`),
                     },
                   ]
                 : []),
@@ -442,8 +488,15 @@ function OrganizationDrawer({
                   <div>
                     <div className="n">
                       <a
-                        href={`/admin/accounts/${member.userId}`}
-                        onClick={followLink}
+                        href={`/admin/people/${member.userId}`}
+                        onClick={(event) => {
+                          if (event.metaKey || event.ctrlKey) return;
+                          event.preventDefault();
+                          onOpenMember({
+                            id: member.userId,
+                            email: member.email,
+                          });
+                        }}
                       >
                         {member.email}
                       </a>
@@ -455,12 +508,11 @@ function OrganizationDrawer({
                     </div>
                   </div>
                   {access.can("organizations:write") ? (
-                    <button
-                      type="button"
-                      className="iconbtn"
-                      aria-label={`Remove ${member.email}`}
-                      title={`Remove ${member.email}`}
-                      onClick={() =>
+                    <ConfirmButton
+                      kind="quiet"
+                      title={`Remove ${member.email} from ${data.name}`}
+                      confirmLabel="Yes, remove"
+                      onConfirm={() =>
                         void api
                           .delete(
                             `/organizations/${id}/members/${member.userId}`,
@@ -483,8 +535,8 @@ function OrganizationDrawer({
                           )
                       }
                     >
-                      <Icon name="x" />
-                    </button>
+                      Remove
+                    </ConfirmButton>
                   ) : (
                     <span />
                   )}

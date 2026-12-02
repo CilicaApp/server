@@ -18,12 +18,14 @@ import {
 import { useDebounced, useLoad, useRemembered } from "../hooks.ts";
 import { ConfirmDialog } from "../identity.tsx";
 import { followLink, navigate } from "../../../web/client/router.ts";
+import type { Scope } from "../../../manage/scopes.ts";
 import { useAdmin } from "../session.tsx";
 import { useCrumb } from "../shell.tsx";
 import {
   Alert,
   Badge,
   Button,
+  ConfirmButton,
   CopyButton,
   FieldGroup,
   Meter,
@@ -38,7 +40,8 @@ import {
 } from "../ui/controls.tsx";
 import { Icon, type IconName } from "../ui/icons.tsx";
 import { DrawerSection, KeyValues, PageHeader, Panel } from "../ui/layout.tsx";
-import { Drawer, Menu, useToast } from "../ui/overlays.tsx";
+import { Drawer, Menu, Presence, useToast } from "../ui/overlays.tsx";
+import { SelectionTray } from "../ui/tray.tsx";
 import {
   type Column,
   DataTable,
@@ -63,6 +66,14 @@ import type {
 } from "./types.ts";
 
 // ---------- Status ---------- //
+
+/**
+ * The scope changing an account needs. An admin's account is only changed by those who manage
+ * admins, as the API enforces.
+ */
+function changeScope(row: { role?: string | null }): Scope {
+  return row.role && row.role !== "user" ? "admins:manage" : "accounts:write";
+}
 
 /** An account's one status: the most serious wins in the table. */
 export function accountStatus(account: {
@@ -122,7 +133,7 @@ export function AccountsPage({
     setCursors([]);
     setSelected(new Set());
     navigate(
-      withQuery(openId ? `/admin/accounts/${openId}` : "/admin/accounts", {
+      withQuery(openId ? `/admin/people/${openId}` : "/admin/people", {
         q: merged.search,
         status: merged.status,
         role: merged.role,
@@ -158,16 +169,23 @@ export function AccountsPage({
     role: filters.role,
   });
   const open = (id: string | null) =>
-    navigate(`${id ? `/admin/accounts/${id}` : "/admin/accounts"}${query}`);
+    navigate(`${id ? `/admin/people/${id}` : "/admin/people"}${query}`);
   const openIndex = rows.findIndex((row) => row.id === openId);
 
-  // Actions shared by the row menu, the bulk bar and the drawer
+  // Actions shared by the row menu, the selection tray and the card
   const actions = accountActions({
     toast,
     reload: list.reload,
     setDialog,
     onDeleted: () => open(null),
   });
+  // Rows shimmer while a sign-out runs on them (design system: Instant actions)
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const signOutNow = async (targets: AccountRef[], done?: () => void) => {
+    setPending(new Set(targets.map((target) => target.id)));
+    await actions.signOut(targets, done);
+    setPending(new Set());
+  };
 
   const columns: Column<AccountRow>[] = [
     {
@@ -235,10 +253,10 @@ export function AccountsPage({
 
   const selectedRows = rows.filter((row) => selected.has(row.id));
   return (
-    <div className={`workspace ${openId ? "has-drawer" : ""}`.trim()}>
+    <div className="workspace">
       <div className="page page-wide">
         <PageHeader
-          title="Accounts"
+          title="People"
           sub={
             list.data
               ? `${plural(rows.length, "account")} on this page${filtered ? " match these filters" : ""}`
@@ -267,111 +285,70 @@ export function AccountsPage({
           }
         />
         <Panel flush label="Accounts">
-          {selected.size > 0 && access.can("accounts:write") ? (
-            <div
-              className="bulk"
-              role="region"
-              aria-label="Bulk actions"
-              aria-live="polite"
-            >
-              <span className="n">
-                {plural(selected.size, "account")} selected
-              </span>
-              <Button
-                size="sm"
-                icon="logout"
-                onClick={() =>
-                  actions.signOut(selectedRows, () => setSelected(new Set()))
-                }
-              >
-                Sign out everywhere
-              </Button>
-              <Button
-                size="sm"
-                className="dz"
-                icon="pause"
-                onClick={() =>
-                  actions.suspend(selectedRows, () => setSelected(new Set()))
-                }
-              >
-                Suspend {plural(selected.size, "account")}
-              </Button>
-              <span className="end">
-                <Button
-                  kind="quiet"
-                  size="sm"
-                  onClick={() => setSelected(new Set())}
-                >
-                  Clear selection
-                </Button>
-              </span>
-            </div>
-          ) : (
-            <div className="toolbar">
-              <TextField
-                icon="search"
-                data-page-search
-                aria-label="Search accounts"
-                placeholder="Search by email, name or ID"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              <FilterChip
-                name="Status"
-                value={filters.status}
-                onChange={(status) => setFilter({ status })}
-                options={[
-                  { value: "active", label: "Not suspended", icon: "ok" },
-                  { value: "suspended", label: "Suspended", icon: "pause" },
+          <div className="toolbar">
+            <TextField
+              icon="search"
+              data-page-search
+              aria-label="Search accounts"
+              placeholder="Search by email, name or ID"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <FilterChip
+              name="Status"
+              value={filters.status}
+              onChange={(status) => setFilter({ status })}
+              options={[
+                { value: "active", label: "Not suspended", icon: "ok" },
+                { value: "suspended", label: "Suspended", icon: "pause" },
+              ]}
+            />
+            <FilterChip
+              name="Role"
+              value={filters.role}
+              onChange={(role) => setFilter({ role })}
+              options={[
+                { value: "admins", label: "Any admin role", icon: "shield" },
+                { value: "owner", label: "Owner", icon: "crown" },
+                { value: "admin", label: "Admin", icon: "shield" },
+                { value: "support", label: "Support", icon: "buoy" },
+                { value: "billing", label: "Billing", icon: "receipt" },
+                { value: "user", label: "No role", icon: "users" },
+              ]}
+            />
+            <span className="end">
+              <Menu
+                label="Table density"
+                items={[
+                  {
+                    label: density === "regular" ? "Regular (on)" : "Regular",
+                    icon: "filter",
+                    onSelect: () => setDensity("regular"),
+                  },
+                  {
+                    label: density === "compact" ? "Compact (on)" : "Compact",
+                    icon: "filter",
+                    onSelect: () => setDensity("compact"),
+                  },
                 ]}
+                trigger={({ open: menuOpen, toggle, ref, menuId }) => (
+                  <button
+                    ref={ref}
+                    type="button"
+                    className="iconbtn"
+                    aria-label="Table density"
+                    title="Table density"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    aria-controls={menuOpen ? menuId : undefined}
+                    onClick={toggle}
+                  >
+                    <Icon name="filter" />
+                  </button>
+                )}
               />
-              <FilterChip
-                name="Role"
-                value={filters.role}
-                onChange={(role) => setFilter({ role })}
-                options={[
-                  { value: "admins", label: "Any admin role", icon: "shield" },
-                  { value: "owner", label: "Owner", icon: "crown" },
-                  { value: "admin", label: "Admin", icon: "shield" },
-                  { value: "support", label: "Support", icon: "buoy" },
-                  { value: "billing", label: "Billing", icon: "receipt" },
-                  { value: "user", label: "No role", icon: "users" },
-                ]}
-              />
-              <span className="end">
-                <Menu
-                  label="Table density"
-                  items={[
-                    {
-                      label: density === "regular" ? "Regular (on)" : "Regular",
-                      icon: "filter",
-                      onSelect: () => setDensity("regular"),
-                    },
-                    {
-                      label: density === "compact" ? "Compact (on)" : "Compact",
-                      icon: "filter",
-                      onSelect: () => setDensity("compact"),
-                    },
-                  ]}
-                  trigger={({ open: menuOpen, toggle, ref, menuId }) => (
-                    <button
-                      ref={ref}
-                      type="button"
-                      className="iconbtn"
-                      aria-label="Table density"
-                      title="Table density"
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen}
-                      aria-controls={menuOpen ? menuId : undefined}
-                      onClick={toggle}
-                    >
-                      <Icon name="filter" />
-                    </button>
-                  )}
-                />
-              </span>
-            </div>
-          )}
+            </span>
+          </div>
           {list.error && list.data && (
             <div className="panel-alert">
               <Alert
@@ -419,6 +396,8 @@ export function AccountsPage({
               onSelect={setSelected}
               loading={list.loading}
               density={density}
+              pending={pending}
+              peek={(row) => <AccountPeek row={row} />}
               actions={(row) => (
                 <Menu
                   label={`Actions for ${row.email}`}
@@ -428,26 +407,27 @@ export function AccountsPage({
                       icon: "chev-r",
                       onSelect: () => open(row.id),
                     },
-                    locked("accounts:write", "sign accounts out", {
+                    locked(changeScope(row), "sign accounts out", {
                       label: "Sign out everywhere",
+                      confirmLabel: "Yes, sign out everywhere",
                       icon: "logout",
-                      onSelect: () => actions.signOut([row]),
+                      onSelect: () => void signOutNow([row]),
                       hint: "Also available as POST /api/manage/v1/accounts/{id}/sign-out",
                     }),
                     row.suspended
-                      ? locked("accounts:write", "restore accounts", {
+                      ? locked(changeScope(row), "restore accounts", {
                           label: "Restore",
                           icon: "undo",
                           onSelect: () => actions.restore(row),
                         })
-                      : locked("accounts:write", "suspend accounts", {
+                      : locked(changeScope(row), "suspend accounts", {
                           label: "Suspend…",
                           icon: "pause",
                           onSelect: () => actions.suspend([row]),
                           danger: true,
                           separatorBefore: true,
                         }),
-                    locked("accounts:write", "delete accounts", {
+                    locked(changeScope(row), "delete accounts", {
                       label: "Delete account…",
                       icon: "trash",
                       danger: true,
@@ -503,39 +483,127 @@ export function AccountsPage({
             }
           />
         </Panel>
+        {access.can("accounts:write") && (
+          <SelectionTray
+            names={selectedRows.map((row) => row.name || row.email)}
+            noun={["account", "accounts"]}
+            onClear={() => setSelected(new Set())}
+          >
+            <ConfirmButton
+              kind="secondary"
+              icon="logout"
+              confirmLabel={`Yes, sign out ${plural(selected.size, "account")}`}
+              onConfirm={() =>
+                void signOutNow(selectedRows, () => setSelected(new Set()))
+              }
+            >
+              Sign out everywhere
+            </ConfirmButton>
+            <Button
+              size="sm"
+              icon="pause"
+              onClick={() =>
+                actions.suspend(selectedRows, () => setSelected(new Set()))
+              }
+            >
+              Suspend…
+            </Button>
+          </SelectionTray>
+        )}
       </div>
-      {openId && (
-        <AccountDrawer
-          key={openId}
-          id={openId}
-          onClose={() => {
-            open(null);
-            requestAnimationFrame(() =>
-              document
-                .querySelector<HTMLElement>(
-                  `.tbl tbody tr[data-open="true"], .tbl tbody tr[tabindex="0"]`,
-                )
-                ?.focus(),
-            );
-          }}
-          onPrevious={
-            openIndex > 0 ? () => open(rows[openIndex - 1]!.id) : undefined
-          }
-          onNext={
-            openIndex >= 0 && openIndex < rows.length - 1
-              ? () => open(rows[openIndex + 1]!.id)
-              : undefined
-          }
-          actions={actions}
-          onChanged={list.reload}
-        />
-      )}
-      {dialog}
+      <Presence>
+        {openId && (
+          <AccountDrawer
+            key={openId}
+            id={openId}
+            onClose={() => {
+              open(null);
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLElement>(
+                    `.tbl tbody tr[data-open="true"], .tbl tbody tr[tabindex="0"]`,
+                  )
+                  ?.focus(),
+              );
+            }}
+            onPrevious={
+              openIndex > 0 ? () => open(rows[openIndex - 1]!.id) : undefined
+            }
+            onNext={
+              openIndex >= 0 && openIndex < rows.length - 1
+                ? () => open(rows[openIndex + 1]!.id)
+                : undefined
+            }
+            actions={actions}
+            onChanged={list.reload}
+          />
+        )}
+      </Presence>
+      <Presence>{dialog}</Presence>
     </div>
   );
 }
 
 // ---------- Actions ---------- //
+
+/**
+ * A person's card for another page's stack (an organisation's member): the same
+ * card as on People, with its own dialogs, so the page underneath stays where it was.
+ */
+export function PersonCard({ id, onClose }: { id: string; onClose(): void }) {
+  const toast = useToast();
+  const [dialog, setDialog] = useState<React.ReactNode>(null);
+  const actions = accountActions({
+    toast,
+    reload: () => undefined,
+    setDialog,
+    onDeleted: onClose,
+  });
+  return (
+    <>
+      <AccountDrawer
+        id={id}
+        onClose={onClose}
+        actions={actions}
+        onChanged={() => undefined}
+      />
+      <Presence>{dialog}</Presence>
+    </>
+  );
+}
+
+/** What resting the pointer on an account row shows: who, their state and when they joined. */
+function AccountPeek({ row }: { row: AccountRow }) {
+  const status = accountStatus(row);
+  return (
+    <>
+      <div className="peek-id">
+        <span className="avatar avatar-lg" aria-hidden="true">
+          {initials(row.name || row.email)}
+        </span>
+        <div>
+          <b>{row.name || row.email}</b>
+          {row.name && <span>{row.email}</span>}
+        </div>
+      </div>
+      <div className="peek-badges">
+        <Badge tone={status.tone} icon={status.icon}>
+          {status.word}
+        </Badge>
+        {row.role && row.role !== "user" && <RoleTag role={row.role} />}
+      </div>
+      <KeyValues
+        items={[
+          ["Joined", date(row.createdAt)],
+          ["Two-factor", row.twoFactorEnabled ? "On" : "Off"],
+          ...(row.suspended && row.suspendedReason
+            ? [["Suspended for", row.suspendedReason] as [string, string]]
+            : []),
+        ]}
+      />
+    </>
+  );
+}
 
 type AccountRef = { id: string; email: string };
 
@@ -578,33 +646,28 @@ function accountActions({
   return {
     restore,
 
-    /** Signs accounts out of every device, at once. */
-    signOut: (accounts: AccountRef[], done?: () => void) =>
-      setDialog(
-        <FormDialog
-          title={
+    /** Signs accounts out of every device, at once. The button or menu item confirmed it. */
+    signOut: async (accounts: AccountRef[], done?: () => void) => {
+      try {
+        for (const account of accounts)
+          await api.post(`/accounts/${account.id}/sign-out`);
+        toast({
+          title:
             accounts.length === 1
-              ? `Sign ${accounts[0]!.email} out everywhere?`
-              : `Sign ${plural(accounts.length, "account")} out everywhere?`
-          }
-          intro="Every device and browser is signed out now. Their data stays, and they can sign in again straight away."
-          submitLabel="Sign out everywhere"
-          busyLabel="Signing out"
-          onClose={close}
-          onSubmit={async () => {
-            for (const account of accounts)
-              await api.post(`/accounts/${account.id}/sign-out`);
-            toast({
-              title:
-                accounts.length === 1
-                  ? `Signed ${accounts[0]!.email} out everywhere.`
-                  : `Signed ${plural(accounts.length, "account")} out everywhere.`,
-            });
-            done?.();
-            reload();
-          }}
-        />,
-      ),
+              ? `Signed ${accounts[0]!.email} out everywhere.`
+              : `Signed ${plural(accounts.length, "account")} out everywhere.`,
+          detail: "Their data stays, and they can sign in again straight away.",
+        });
+        done?.();
+        reload();
+      } catch (error) {
+        failed(
+          accounts.length === 1
+            ? `Couldn't sign ${accounts[0]!.email} out`
+            : "Couldn't sign every account out",
+        )(error);
+      }
+    },
 
     /** Suspends accounts with a reason, offering Undo. Over 10 at once asks for identity too. */
     suspend: (accounts: AccountRef[], done?: () => void) => {
@@ -722,7 +785,7 @@ function accountActions({
 type Actions = ReturnType<typeof accountActions>;
 
 /** Asks for the reason a suspension is recorded with. */
-export function SuspendDialog({
+function SuspendDialog({
   title,
   count,
   onClose,
@@ -881,6 +944,7 @@ function AccountDrawer({
   const { access } = useAdmin();
   const locked = useLockedItem();
   const [section, setSection] = useState<Section>("overview");
+  const [signingOut, setSigningOut] = useState(false);
   const account = useLoad(
     () => api.get<AccountDetail>(`/accounts/${id}`),
     [id],
@@ -954,17 +1018,25 @@ function AccountDrawer({
         </Badge>
       </div>
       <div className="drawer-actions">
-        {access.can("accounts:write") &&
+        {access.can(changeScope(data)) &&
           data.suspendedReason !== "Deleting" && (
             <>
-              <Button
-                size="sm"
+              <ConfirmButton
+                kind="secondary"
                 icon="logout"
+                shortcut="o"
+                busy={signingOut}
                 title="Also available as POST /api/manage/v1/accounts/{id}/sign-out"
-                onClick={() => actions.signOut([data])}
+                confirmLabel="Yes, sign out"
+                onConfirm={() => {
+                  setSigningOut(true);
+                  void actions
+                    .signOut([data], account.reload)
+                    .finally(() => setSigningOut(false));
+                }}
               >
                 Sign out everywhere
-              </Button>
+              </ConfirmButton>
               {data.suspended ? (
                 <Button
                   size="sm"
@@ -1011,7 +1083,7 @@ function AccountDrawer({
               },
               ...(data.twoFactorEnabled
                 ? [
-                    locked("accounts:write", "reset two-factor", {
+                    locked(changeScope(data), "reset two-factor", {
                       label: "Reset two-factor…",
                       icon: "shield",
                       onSelect: () => actions.resetTwoFactor(data, changed),
@@ -1019,7 +1091,7 @@ function AccountDrawer({
                     }),
                   ]
                 : []),
-              locked("accounts:write", "delete accounts", {
+              locked(changeScope(data), "delete accounts", {
                 label: "Delete account…",
                 icon: "trash",
                 danger: true,
@@ -1605,7 +1677,7 @@ function AccountAudit({ id }: { id: string }) {
     <DrawerSection
       title="Audit"
       end={
-        <a href={`/admin/audit?object=${id}`} onClick={followLink}>
+        <a href={`/admin/activity?object=${id}`} onClick={followLink}>
           Open in the audit log
         </a>
       }

@@ -1,5 +1,5 @@
 /**
- * Admins and roles: who can do what. Owners give and take roles; every change asks for identity
+ * Team and roles: who can do what. Owners give and take roles; every change asks for identity
  * and ends the person's sessions so it applies at once.
  */
 import { type ReactNode, useState } from "react";
@@ -21,8 +21,8 @@ import {
   State,
   TextField,
 } from "../ui/controls.tsx";
-import { PageHeader, Panel } from "../ui/layout.tsx";
-import { Menu, useToast } from "../ui/overlays.tsx";
+import { Panel } from "../ui/layout.tsx";
+import { Menu, Presence, useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { FormDialog } from "./common.tsx";
 import type { AccountRow, AdminRow } from "./types.ts";
@@ -37,8 +37,8 @@ const ROLE_SUMMARIES: Record<AdminRole, string> = {
     "Changes plans and entitlements, and reads accounts, organisations and usage. Nothing else.",
 };
 
-/** The admins page. */
-export function AdminsPage() {
+/** Team and roles, a section of Settings: give and take admin roles. */
+export function TeamSection() {
   const { me } = useAdmin();
   const toast = useToast();
   const admins = useLoad(() => api.get<{ admins: AdminRow[] }>("/admins"), []);
@@ -118,27 +118,27 @@ export function AdminsPage() {
   ];
 
   return (
-    <div className="page">
-      <PageHeader
-        title="Admins and roles"
-        sub="Admins sign in with a passkey or two-factor, and dashboard sign-ins last 12 hours."
-        actions={
-          <Button
-            kind="primary"
-            icon="plus"
-            onClick={() =>
-              setDialog(
-                <AddAdminDialog
-                  onClose={close}
-                  onPicked={(person, role) => setRole(person, role)}
-                />,
-              )
-            }
-          >
-            Add an admin
-          </Button>
-        }
-      />
+    <>
+      <div className="tab-head">
+        <p>
+          Admins sign in with a passkey or two-factor, and dashboard sign-ins
+          last 12 hours.
+        </p>
+        <Button
+          kind="primary"
+          icon="plus"
+          onClick={() =>
+            setDialog(
+              <AddAdminDialog
+                onClose={close}
+                onPicked={(person, role) => setRole(person, role)}
+              />,
+            )
+          }
+        >
+          Add an admin
+        </Button>
+      </div>
       <div className="grid">
         <Panel span={12} flush label="Admins">
           {admins.error && !admins.data ? (
@@ -203,8 +203,8 @@ export function AdminsPage() {
           </ul>
         </Panel>
       </div>
-      {dialog}
-    </div>
+      <Presence>{dialog}</Presence>
+    </>
   );
 }
 

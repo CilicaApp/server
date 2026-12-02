@@ -108,7 +108,7 @@ export function UsagePage({ params }: { params: URLSearchParams }) {
               options={months}
               onChange={(event) =>
                 navigate(
-                  withQuery("/admin/usage", { period: event.target.value }),
+                  withQuery("/admin/insights", { period: event.target.value }),
                   { replace: true },
                 )
               }

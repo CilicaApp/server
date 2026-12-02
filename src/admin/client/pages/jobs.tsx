@@ -1,21 +1,20 @@
 /**
- * Jobs: each background queue's depth, failed jobs with retry, the recurring schedules, and
- * remote scheduled tasks with the task runner's health.
+ * Jobs, a tab of Activity: each background queue's depth, failed jobs with retry, and the
+ * recurring schedules. Remote scheduled tasks live under Services.
  */
 import { api } from "../api.ts";
 import { ago, number, plural, timestamp } from "../format.ts";
 import { useLoad } from "../hooks.ts";
 import { useAdmin } from "../session.tsx";
 import { Alert, Badge, Button, State } from "../ui/controls.tsx";
-import { PageHeader, Panel } from "../ui/layout.tsx";
+import { Panel } from "../ui/layout.tsx";
 import { useToast } from "../ui/overlays.tsx";
 import { type Column, DataTable } from "../ui/table.tsx";
 import { lockHint } from "./common.tsx";
-import { RemoteTasksSection } from "./remote-tasks.tsx";
 import type { FailedJob, Queues } from "./types.ts";
 
-/** The jobs page. */
-export function JobsPage() {
+/** The jobs tab of Activity. */
+export function JobsView() {
   const { access } = useAdmin();
   const toast = useToast();
   const queues = useLoad(() => api.get<Queues>("/jobs/queues"), []);
@@ -145,22 +144,22 @@ export function JobsPage() {
       Date.now() - new Date(queue.oldestDueAt).getTime() > 2 * 60_000,
   );
   return (
-    <div className="page">
-      <PageHeader
-        title="Jobs"
-        sub="Background work: email, webhook deliveries, account deletion, housekeeping and remote tasks."
-        actions={
-          <Button
-            icon="retry"
-            onClick={() => {
-              queues.reload();
-              failed.reload();
-            }}
-          >
-            Refresh
-          </Button>
-        }
-      />
+    <>
+      <div className="tab-head">
+        <p>
+          Background work: email, webhook deliveries, account deletion and
+          housekeeping.
+        </p>
+        <Button
+          icon="retry"
+          onClick={() => {
+            queues.reload();
+            failed.reload();
+          }}
+        >
+          Refresh
+        </Button>
+      </div>
       {overdue && (
         <div className="page-alert">
           <Alert tone="warning" title="Jobs are waiting longer than usual">
@@ -299,8 +298,7 @@ export function JobsPage() {
             }
           />
         </Panel>
-        <RemoteTasksSection />
       </div>
-    </div>
+    </>
   );
 }

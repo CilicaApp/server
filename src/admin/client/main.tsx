@@ -4,7 +4,7 @@
  */
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { PAGES, type PageDefinition } from "../access.ts";
+import { MOVED_PATHS, PAGES, type PageDefinition } from "../access.ts";
 import { useLocation } from "../../web/client/router.ts";
 import { navigate } from "../../web/client/router.ts";
 import {
@@ -21,12 +21,10 @@ import { SetupPage, SignInPage, StrongSignInPage, AuthFrame } from "./auth.tsx";
 import { StepUpDialog } from "./identity.tsx";
 import { useRemembered } from "./hooks.ts";
 import { AccountsPage } from "./pages/accounts.tsx";
-import { AdminsPage } from "./pages/admins.tsx";
-import { AuditPage } from "./pages/audit.tsx";
+import { ActivityPage } from "./pages/activity.tsx";
 import { IntegrationsPage } from "./pages/integrations.tsx";
-import { JobsPage } from "./pages/jobs.tsx";
 import { OrganizationsPage } from "./pages/organizations.tsx";
-import { OverviewPage } from "./pages/overview.tsx";
+import { HomePage } from "./pages/home.tsx";
 import { PlansPage } from "./pages/plans.tsx";
 import { SettingsPage } from "./pages/settings.tsx";
 import { SharingPage } from "./pages/sharing.tsx";
@@ -36,9 +34,22 @@ import { UsagePage } from "./pages/usage.tsx";
 import { SessionContext, sessionFor } from "./session.tsx";
 import { applyTheme, Shell, type Theme } from "./shell.tsx";
 import { Button, State } from "./ui/controls.tsx";
-import { ToastProvider } from "./ui/overlays.tsx";
+import { Presence, ToastProvider } from "./ui/overlays.tsx";
 
-/** The page for a path, and the id of the object open in it (`/admin/accounts/<id>`). */
+/**
+ * Where a path from before the redesign lives now (`/admin/accounts/<id>` → `/admin/people/<id>`),
+ * or null when it hasn't moved.
+ */
+function moved(path: string): string | null {
+  const trimmed = path.replace(/\/+$/, "");
+  for (const [old, now] of Object.entries(MOVED_PATHS)) {
+    if (trimmed === old) return now;
+    if (trimmed.startsWith(`${old}/`)) return now + trimmed.slice(old.length);
+  }
+  return null;
+}
+
+/** The page for a path, and the id of the object open in it (`/admin/people/<id>`). */
 function route(path: string): {
   page: PageDefinition | null;
   objectId: string | null;
@@ -78,6 +89,16 @@ function App() {
     "dark",
   ]);
   useEffect(() => applyTheme(theme), [theme]);
+
+  // Old bookmarks land on the page that replaced theirs
+  const movedTo = moved(path);
+  useEffect(() => {
+    if (!movedTo) return;
+    const [to, hash] = movedTo.split("#");
+    navigate(`${to}${location.search}${hash ? `#${hash}` : ""}`, {
+      replace: true,
+    });
+  }, [movedTo]);
 
   // Who's signed in
   const load = useCallback(async (): Promise<Me | null> => {
@@ -235,7 +256,7 @@ function App() {
       <ToastProvider>
         <Shell
           page={allowed ?? page ?? PAGES[0]!}
-          serverName={admin.serverName}
+          server={admin}
           overview={overview}
         >
           {allowed ? (
@@ -271,7 +292,7 @@ function App() {
             </div>
           )}
         </Shell>
-        {stepUp && <StepUpDialog onDone={stepUp} />}
+        <Presence>{stepUp && <StepUpDialog onDone={stepUp} />}</Presence>
       </ToastProvider>
     </SessionContext.Provider>
   );
@@ -290,32 +311,28 @@ function Page({
   overview: Overview | null;
 }) {
   switch (id) {
-    case "overview":
-      return (
-        <OverviewPage overview={overview} welcome={params.has("welcome")} />
-      );
-    case "accounts":
+    case "home":
+      return <HomePage overview={overview} welcome={params.has("welcome")} />;
+    case "people":
       return <AccountsPage openId={objectId} params={params} />;
     case "organizations":
       return <OrganizationsPage openId={objectId} />;
+    case "moderation":
+      return <SharingPage />;
     case "plans":
       return <PlansPage />;
-    case "usage":
-      return <UsagePage params={params} />;
-    case "sharing":
-      return <SharingPage />;
-    case "jobs":
-      return <JobsPage />;
-    case "integrations":
+    case "services":
+      return <SettingsPage page="services" />;
+    case "developers":
       return <IntegrationsPage params={params} />;
-    case "audit":
-      return <AuditPage params={params} />;
+    case "settings":
+      return <SettingsPage page="settings" />;
+    case "insights":
+      return <UsagePage params={params} />;
+    case "activity":
+      return <ActivityPage params={params} overview={overview} />;
     case "system":
       return <SystemPage />;
-    case "settings":
-      return <SettingsPage />;
-    case "admins":
-      return <AdminsPage />;
   }
 }
 

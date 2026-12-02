@@ -1,6 +1,6 @@
 # Cilica Server admin: design system
 
-**Status: draft for approval.** Nothing is built on this yet. Open `preview.html` in a browser to see the tokens, every component and three full screens in light and dark. `tokens.json` holds the values.
+**Status: approved.** The dashboard (`src/admin/client/`) is built on it, and every dashboard change follows it; [admin-and-management.md](../admin-and-management.md) explains how the code uses it. Open `preview.html` in a browser to see the tokens, every component and three full screens in light and dark. `tokens.json` holds the values.
 
 The admin dashboard is Cilica's design system adapted for operational screens. It is built into the server (§13 of `docs/proposals/server-plan.md` in the Cilica repo). Cilica's own team uses it to run Cilica Cloud, and one person uses it to run a server for themselves. Same pages for both; Cloud just has more rows.
 
@@ -11,82 +11,81 @@ Contents: [Principles](#principles) · [How it relates to Cilica](#how-it-relate
 ## Principles
 
 1. **Trust is the product.** Operators come here to change things that affect other people's accounts. Every page should make it obvious what is true now, what an action will do, and who did what. Calm beats clever.
-2. **Show what the server knows, and say plainly what it can't.** Content is end-to-end encrypted. The dashboard never leaves a blank where content would be: it says why it isn't there (the *sealed* pattern).
-3. **Dense where the data is dense, quiet everywhere else.** Tables, filters and the drawer are tight; page chrome, forms and dialogs keep Cilica's comfortable spacing.
+2. **Show what the server knows, and say plainly what it can't.** Content is end-to-end encrypted. The dashboard never leaves a blank where content would be: it says why it isn't there (the _sealed_ pattern).
+3. **Dense where the data is dense, quiet everywhere else.** Tables, filters and cards are tight; page chrome, forms and dialogs keep Cilica's comfortable spacing.
 4. **One sheet, one accent.** The app's opaque sheet and its single graphite accent carry over unchanged. Colour belongs to status and charts, and status never relies on colour alone.
-5. **Destructive actions are slow on purpose; everything else is fast.** Routine work is one click with Undo. Irreversible work names its consequences, asks for the target to be typed, and asks for the passkey again.
+5. **Destructive actions are slow on purpose; everything else is fast.** Routine work is one click with Undo. Revoking, suspending, signing out and removing take a second click on the same button (Two-click confirm). Permanent deletes name their consequences, ask for the target to be typed, and ask for the passkey again.
 6. **Nothing is dashboard-only.** Every action shown has an API equivalent and an audit entry. The UI says so where it matters ("Also available as `POST /v1/accounts/{id}/suspend`" in the action's tooltip).
 
 ## How it relates to Cilica's design system
 
 Source of truth: `docs/design-system/` in the Cilica repo. The dashboard imports its tokens rather than copying them by hand; a change to an inherited token is made in Cilica first.
 
-| | What | Why |
-| --- | --- | --- |
-| **Inherited unchanged** | Grounds (`bg-*`), ink scale, `fill-*`, `line*`, glass fills and edge, scrim, graphite `accent` family, status colours and their `-soft` grounds, spacing grid, radii and squircle rule, shadows (with the dark 0.5px rim), blur, the four springs and the tweens, focus ring, Inter with optical sizing and `cv05`/`cv08`, Geist Mono, Lucide at 1.75px, interaction states (hover wash, 0.97 press, 45% disabled), voice rules, the "no inner light" rule. | It must read as the same family at a glance, and operators who use the app should already know every control. |
-| **Inherited, used differently** | `bg-sunken` grounds the sidebar and the table header row. Panels sit on `bg-raised` with `shadow-sm` inside `bg-canvas`. `title` (20px) is the page title; `display` (28px) appears only on sign-in and setup. Bouncy is limited to toasts and switches. | The app has no cards in its shell; a dashboard has to group unrelated data, so panels come back, but only one level deep. Large titles waste vertical space on operational pages. |
-| **Changed** | Placeholders use `ink-3`, not `ink-4`. Section labels in the sidebar are sentence case (`nav-group`), not uppercase captions. | Admins type into search and filter fields where the placeholder explains what can be searched, so it must be readable. Sentence case matches the app's current sidebar headings. |
-| **New** | `danger-hover`, `on-danger`, `neutral`, `neutral-soft`, `row-hover`, `row-selected`, `locked-fill`, `skeleton`, the chart palette (`chart-1`…`chart-4`, `chart-other`, `chart-area`, `chart-grid`, `chart-baseline`, `chart-cursor`), type styles `figure`, `figure-sm`, `table`, `table-head`, `nav-group`, `mono`, `code`, table density tokens, shell sizes, breakpoints, `z-drawer`. | Tables, status vocabulary, environment-locked settings and charts do not exist in the notes app. |
-| **Not carried over** | Speaker colours, `rec`, home and scene tokens, looks, Newsreader, note typography, sound and haptics, window chrome. | No recordings, notes or desktop window here. A browser tab plays no sounds. |
+|                                 | What                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Why                                                                                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Inherited unchanged**         | Grounds (`bg-*`), ink scale, `fill-*`, `line*`, glass fills and edge, scrim, graphite `accent` family, status colours and their `-soft` grounds, spacing grid, radii and squircle rule, shadows (with the dark 0.5px rim), blur, the four springs and the tweens, focus ring, Inter with optical sizing and `cv05`/`cv08`, Geist Mono, Lucide at 1.75px, interaction states (hover wash, 0.97 press, 45% disabled), voice rules, the "no inner light" rule. | It must read as the same family at a glance, and operators who use the app should already know every control.                                                                     |
+| **Inherited, used differently** | `bg-sunken` grounds the sidebar and the table header row. Panels sit on `bg-raised` with `shadow-sm` inside `bg-canvas`. `title` (20px) is the page title; `display` (28px) appears on sign-in, setup and Home's greeting. Bouncy is limited to toasts, switches, cards and the selection tray.                                                                                                                                                             | The app has no cards in its shell; a dashboard has to group unrelated data, so panels come back, but only one level deep. Large titles waste vertical space on operational pages. |
+| **Changed**                     | Placeholders use `ink-3`, not `ink-4`. Section labels in the sidebar are sentence case (`nav-group`), not uppercase captions.                                                                                                                                                                                                                                                                                                                               | Admins type into search and filter fields where the placeholder explains what can be searched, so it must be readable. Sentence case matches the app's current sidebar headings.  |
+| **New**                         | `danger-hover`, `on-danger`, `neutral`, `neutral-soft`, `row-hover`, `row-selected`, `locked-fill`, `skeleton`, the chart palette (`chart-1`…`chart-4`, `chart-other`, `chart-area`, `chart-grid`, `chart-baseline`, `chart-cursor`), type styles `figure`, `figure-sm`, `table`, `table-head`, `nav-group`, `mono`, `code`, table density tokens, shell sizes, breakpoints, `z-drawer`.                                                                    | Tables, status vocabulary, environment-locked settings and charts do not exist in the notes app.                                                                                  |
+| **Not carried over**            | Speaker colours, `rec`, home and scene tokens, looks, Newsreader, note typography, sound and haptics, window chrome.                                                                                                                                                                                                                                                                                                                                        | No recordings, notes or desktop window here. A browser tab plays no sounds.                                                                                                       |
 
 ## Layout
 
 ### Shell
 
 ```
-┌──────────────┬─────────────────────────────────────────────────────┐
-│ Server name  │ Breadcrumbs        [Search ⌘K]  [Production] [Health]│  52px top bar
-│ env · region ├─────────────────────────────────────────────────────┤
-│              │ Page header: title, one-line context, page actions  │
-│ Overview     │                                                     │
-│ People       │ Content (max 1360px)                    │ Drawer    │
-│  Accounts    │                                         │ 460px     │
-│  Organisat…  │                                         │ (docks    │
-│ Product      │                                         │  ≥1440)   │
-│  Plans …     │                                         │           │
-│ …            │                                         │           │
-│ you · role   │                                         │           │
-│ session time │                                         │           │
-└──────────────┴─────────────────────────────────────────────────────┘
+┌──────────────┬──╭────────────────────────────────────────────────╮
+│ Server name ↕│  │ Breadcrumbs                                    │  52px top bar
+│ ✓ healthy    │  ├────────────────────────────────────────────────┤
+│ [Search ⌘K]  │  │ Page header: title, one-line context, actions │
+│ Home         │  │                                                │
+│ Manage       │  │ Content, tables edge to edge          ╭──────╮ │
+│  People …    │  │                                        │ Card │ │
+│ Monitor      │  │                                        │ 460px│ │
+│  Insights …  │  │                                        ╰──────╯ │
+│ Services …   │  │              [ selection tray ]                │
+│ you · role ⋯ │  ╰────────────────────────────────────────────────╯
+└──────────────┴───────────────────────────────────────────────────
 ```
 
-- **Sidebar** (`size-sidebar-admin` 240px) on `bg-sunken`, flush against the content with a 0.5px `line-strong` hairline, no radius and no shadow, exactly like the app.
-- **Top bar** (`size-titlebar` 52px) on `bg-canvas` with a `line` hairline below.
-- **Content** on `bg-canvas`, `space-6` padding, max width `size-content-max`. Pages fade in and rise 6px on the gentle spring.
-- **Grid**: 12 columns, `space-4` gutters. Overview uses 8 + 4 and 6 + 6. Below 1280px every panel spans 12.
+- **Sidebar** (`size-sidebar-admin` 240px) on the window ground (`bg-sunken`), no edge of its own, with `space-2` padding so its first row lines up with the top bar. It holds the server, the jump field (⌘K), the pages, and the admin at the foot, and scrolls on its own if it runs out of room.
+- **The sheet.** Everything else is one rounded sheet beside the sidebar: `bg-canvas`, `radius-lg` (squircle), inset by `space-2` from the window's top, right and bottom, with a 0.5px `line-strong` edge and `shadow-sm`. It's exactly as tall as the window and never scrolls itself, so all four corners always show; the window never scrolls either. Below 768px it fills the window with no radius.
+- **Top bar** (`size-titlebar` 52px) at the top of the sheet with a `line` hairline below: the breadcrumbs. It stays put because only the content below it scrolls.
+- **Content** on `bg-canvas`, `space-6` padding, full width of the sheet, and the only thing that scrolls (its scrollbar sits inside the sheet, under the top bar). A new page starts at the top. Pages fade in and rise 6px on the gentle spring. Sticky things in pages (the settings index, the save bar) stick to the content's edges, not the window's.
+- **Grid**: 12 columns, `space-4` gutters. Below 1280px every panel spans 12.
 
-### Navigation (the §13 pages)
+### Navigation
 
-Grouped so the most used pages are nearest the top. Group headings are `nav-group` (12px, `ink-3`, sentence case). Counts appear only when something needs a person (`count-attn` uses warning colours).
+Grouped by what the person came to do. Group headings are `nav-group` (12px, `ink-3`, sentence case). Counts appear only when something needs a person (`count-attn` uses warning colours).
 
-| Group | Pages |
-| --- | --- |
-| (none) | Overview |
-| People | Accounts, Organisations |
-| Product | Plans, Usage, Sharing and reports *(count: open reports)* |
-| Operations | Jobs *(count: failed jobs)*, Integrations *(count: failing webhooks)*, Audit log, System |
-| Server | Settings, Admins and roles |
+| Group                                 | Pages                                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| _(none, at the top)_                  | Home                                                                                                                                             |
+| Manage                                | People, Organisations, Moderation, Plans                                                                                                         |
+| Monitor                               | Insights, Activity _(audit log and jobs; count: failed jobs)_, System                                                                            |
+| Configure _(at the foot, no heading)_ | Services _(AI, transcription, web editor, sharing, remote tasks)_, Developers _(count: failing webhooks)_, Settings _(including Team and roles)_ |
 
-Pages the signed-in role can't open are left out of the sidebar entirely (support never sees Plans or Settings). Actions a role can't take inside a page they *can* open are shown locked with the role that can (see Menus), so support staff know who to ask.
+Pages the signed-in role can't open are left out of the sidebar entirely (support never sees Developers). Actions a role can't take inside a page they _can_ open are shown locked with the role that can (see Menus), so support staff know who to ask. Old addresses (`/admin/accounts`, `/admin/sharing`, …) redirect to the page that replaced them.
 
-**Sidebar top**: the Ridgeline mark, the server name, and one line of context: `Production · eu-central` on Cloud; `Self-hosted · 3 of 10 people` on a self-hosted server, which is also where the licence's 10-person line lives day to day.
-**Sidebar foot**: the signed-in admin, their role, and "ends in 24 min" (admin sessions are short; the countdown turns warning at 5 minutes and offers "Stay signed in", which needs the passkey).
+Day-to-day pages sit at the top; Configure is set up once, so it sits at the foot beside the admin, under no heading, with a `line` hairline before the admin.
+
+**Sidebar top**: the Ridgeline mark, the server name and its health: the worst state among the services that are set up, with its icon (`All services healthy` with a success tick, `Storage is degraded` in warning, `API is down` in danger, `2 services are down` when more than one). Health shows here on every page, so the top bar has no health pill. The whole row opens the **server menu**: the name, the public address (mono), the version and the number of people, then Copy server address and Open System. **Sidebar foot**: one row with the admin's avatar, name, role and "ends in 24 min" (admin sessions are short; the countdown turns warning at 5 minutes and a warning above the row offers "Stay signed in", which needs the passkey). The row opens the **account menu**: the name and email, the theme as an icon-only segmented control (system, light, dark), Keyboard shortcuts and Sign out. Both menus grow from their row (the account menu opens upward).
 
 ### Top bar
 
-Breadcrumbs (the open object in `ink`, ancestors in `ink-3`), the jump field (`⌘K`: accounts by email or ID, organisations, API keys, webhooks, pages), the **environment pill** (Cloud only: `Production`, `Staging`; self-hosted servers hide it), and the **health pill** that summarises System (`All services healthy` in success, `1 service degraded` in warning, `API is down` in danger) and links to it.
+Breadcrumbs (the open object in `ink`, ancestors in `ink-3`). Health lives in the sidebar's top and the jump field just below it.
 
 ### Breakpoints and density
 
 The dashboard is desktop first and must be fully usable on a tablet. Layout changes structurally; type never scales with the viewport.
 
-| Width | Changes |
-| --- | --- |
-| ≥ 1440 (`bp-wide`) | The drawer docks beside the table; both stay interactive. |
-| 1280–1439 | Drawer overlays the table on a scrim. Overview two-up panels. |
-| 1024–1279 (`bp-laptop`) | Panels stack to full width. Settings drops its section index. |
-| 768–1023 (`bp-tablet`) | Sidebar becomes a 60px icon rail with tooltips. Tables hide priority-3 then priority-2 columns. Drawer covers the table at full height. Touch targets stay ≥ 32px. |
-| < 768 | Not a target, but nothing breaks: the sidebar becomes an off-canvas sheet from the top bar's panel button, stat tiles go two across, tables scroll inside their panel (never the page). |
+| Width                   | Changes                                                                                                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ≥ 1024                  | Cards float over the right of the page with no scrim; the table beside them stays live.                                                                                                                                               |
+| 1280–1439               | Home's inbox and figures sit side by side.                                                                                                                                                                                            |
+| 1024–1279 (`bp-laptop`) | Panels stack to full width.                                                                                                                                                                                                           |
+| 768–1023 (`bp-tablet`)  | Settings' section index becomes a scrolling row above the section. Sidebar becomes a 60px icon rail with tooltips. Tables hide priority-3 then priority-2 columns. Drawer covers the table at full height. Touch targets stay ≥ 32px. |
+| < 768                   | Not a target, but nothing breaks: the sidebar becomes an off-canvas sheet from the top bar's panel button, stat tiles go two across, tables scroll inside their panel (never the page).                                               |
 
 Columns carry a priority (1 always shown, 2 and 3 drop first). The account column and status are priority 1 on every table.
 
@@ -94,23 +93,23 @@ Columns carry a priority (1 always shown, 2 and 3 drop first). The account colum
 
 ## Type
 
-Inter (optical sizing, `cv05`, `cv08`) for everything; Geist Mono only for things that are literally code or measurement: IDs, IPs, versions, environment variable names, keys, log lines, audit timestamps. Never mono as decoration.
+Inter (optical sizing, `cv05`, `cv08`) for everything people wrote or read as words; Geist Mono for machine values: IDs, IPs, versions, environment variable names, keys, log lines, timestamps, and counts and sizes in tables, key–value lists and the System canvas (`span.num`, numeric cells). Names, labels and sentences stay in Inter, so mono always means "this is data". Never mono as decoration.
 
-| Style | Size / line / weight | Use |
-| --- | --- | --- |
-| `display` | 28/34 640 | Sign-in and setup headings only (22px in the card). |
-| `title` | 20/26 620 | Page titles, dialog titles. |
-| `figure` *(new)* | 26/32 620, proportional figures | Stat tile values. |
-| `figure-sm` *(new)* | 18/24 600 | Drawer summary values. |
-| `headline` | 15/20 600 | Panel titles, settings group titles, toast titles. |
-| `body` | 14/20 430 | Default UI text, buttons, labels. |
-| `callout` | 13/18 450 | Help text, descriptions. |
-| `table` *(new)* | 13/18 450, tabular | Table cells. Numbers right-aligned. |
-| `table-head` *(new)* | 12/16 550, `ink-3` | Column headers. Sentence case, never uppercase. |
-| `label` | 12/16 550 | Badges, tabs, segmented control. |
-| `nav-group` *(new)* | 12/16 500, `ink-3` | Sidebar group headings. |
-| `mono` *(new)* | 12.5/18 450 | IDs, IPs, versions. |
-| `code` *(new)* | 13/20 450, +0.01em | Keys and setup codes, tracked so `0`/`O` and `l`/`1` separate. |
+| Style                | Size / line / weight            | Use                                                            |
+| -------------------- | ------------------------------- | -------------------------------------------------------------- |
+| `display`            | 28/34 640                       | Sign-in and setup headings only (22px in the card).            |
+| `title`              | 20/26 620                       | Page titles, dialog titles.                                    |
+| `figure` _(new)_     | 26/32 620, proportional figures | Stat tile values.                                              |
+| `figure-sm` _(new)_  | 18/24 600                       | Drawer summary values.                                         |
+| `headline`           | 15/20 600                       | Panel titles, settings group titles, toast titles.             |
+| `body`               | 14/20 430                       | Default UI text, buttons, labels.                              |
+| `callout`            | 13/18 450                       | Help text, descriptions.                                       |
+| `table` _(new)_      | 13/18 450, tabular              | Table cells. Numbers right-aligned.                            |
+| `table-head` _(new)_ | 12/16 550, `ink-3`              | Column headers. Sentence case, never uppercase.                |
+| `label`              | 12/16 550                       | Badges, tabs, segmented control.                               |
+| `nav-group` _(new)_  | 12/16 500, `ink-3`              | Sidebar group headings.                                        |
+| `mono` _(new)_       | 12.5/18 450                     | IDs, IPs, versions.                                            |
+| `code` _(new)_       | 13/20 450, +0.01em              | Keys and setup codes, tracked so `0`/`O` and `l`/`1` separate. |
 
 Rules: tabular figures in every column and every live counter; proportional figures for stand-alone large values. Compact numbers above 99,999 (`128.4K`), full numbers below. Dates are `25 Nov` this year and `25 Nov 2025` otherwise; relative times ("4 min ago") in tables with the absolute UTC time in a tooltip; the audit log shows absolute times.
 
@@ -120,21 +119,21 @@ All roles, both themes, are in `tokens.json`. The swatches in `preview.html` are
 
 ### Neutrals and accent
 
-Neutrals carry the whole layout: `bg-canvas` for content, `bg-raised` for panels, the drawer and dialogs, `bg-sunken` for the sidebar, inputs and table headers. Graphite `accent` marks the one primary action on a surface, the current sidebar page's icon, switches and checkboxes that are on, and the active tab bar. It is never a chart series and never a status.
+Neutrals carry the whole layout: `bg-canvas` for content, `bg-raised` for panels, cards and dialogs, `bg-sunken` for the sidebar, table headers, field add-ons and panel footers. Graphite `accent` marks the one primary action on a surface, the current sidebar page's icon, switches and checkboxes that are on, and the active tab bar. It is never a chart series and never a status.
 
-**Selection**: checked rows and the row whose drawer is open take `row-selected` (`accent-soft`); the open row also gets a 2px graphite bar at its leading edge. On `row-selected`, secondary text uses `ink-2` (in dark, `ink-3` is 4.27:1 there).
+**Selection**: checked rows and the row whose card is open take `row-selected` (`accent-soft`); the open row also gets a 2px graphite bar at its leading edge. On `row-selected`, secondary text uses `ink-2` (in dark, `ink-3` is 4.27:1 there).
 
 ### Status vocabulary
 
 Status is always colour **plus** an icon **plus** a word. The same five meanings are used everywhere.
 
-| Meaning | Token | Icon | Used for |
-| --- | --- | --- | --- |
-| Good | `success` | circle-check | Healthy, active, verified, delivered |
-| Needs watching | `warning` | triangle-alert (or clock for time-based) | Degraded, grace period, quota over 80%, key expiring, unsaved |
-| Broken or destructive | `danger` | circle-alert, circle-x, pause, trash | Down, failed, suspended, deleting, errors, destructive buttons |
-| For information | `info` | info, mail | Unverified email, notices |
-| Neither | `neutral` | x, pause | Revoked, paused, draft, not set up |
+| Meaning               | Token     | Icon                                     | Used for                                                       |
+| --------------------- | --------- | ---------------------------------------- | -------------------------------------------------------------- |
+| Good                  | `success` | circle-check                             | Healthy, active, verified, delivered                           |
+| Needs watching        | `warning` | triangle-alert (or clock for time-based) | Degraded, grace period, quota over 80%, key expiring, unsaved  |
+| Broken or destructive | `danger`  | circle-alert, circle-x, pause, trash     | Down, failed, suspended, deleting, errors, destructive buttons |
+| For information       | `info`    | info, mail                               | Unverified email, notices                                      |
+| Neither               | `neutral` | x, pause                                 | Revoked, paused, draft, not set up                             |
 
 **Health** (System, the health row, the top-bar pill): Healthy / Degraded / Down / Not set up. **Accounts**: Active / Unverified / Grace period / Suspended / Deleting in N days. **Jobs and webhooks**: Delivered / Retrying (warning, with the next attempt time) / Failed / Cancelled (neutral).
 
@@ -163,7 +162,7 @@ Destructive buttons rest as `danger-soft` with `danger` text, and fill solid `da
 
 The two materials from `materials.md`, applied to a browser page:
 
-1. **The sheet.** Sidebar, top bar and content are one opaque sheet split by hairlines. No radius, no shadow.
+1. **The sheet.** Top bar and content are one opaque sheet split by a hairline, inset beside the sidebar on the window ground (see Shell).
 2. **Panels** (new, one level only). `bg-raised`, `radius-lg`, a 0.5px `line-strong` edge and `shadow-sm` (dark theme relies on its 0.5px rim). Panels never nest; inside a panel, groups are split by `line` hairlines. A row of stat tiles is **one** panel divided by hairlines, never a row of cards.
 3. **Overlays.** Drawer (when overlaying), dialogs and the command palette are opaque `bg-raised` with `shadow-overlay`. A decision deserves a solid surface.
 4. **Glass** only for things that float briefly: menus and popovers (`glass-fill-strong`), toasts, chart tooltips, and the sticky save bar. Never for regions, never stacked.
@@ -176,33 +175,34 @@ Reduce transparency: every glass layer becomes `bg-raised` with the same edge an
 
 Same springs and tweens as the app (`bundle.css`), used more sparingly: operators repeat actions hundreds of times.
 
-| Preset | Dashboard use |
-| --- | --- |
-| snappy | Press release, menus and popovers opening from their trigger, chevrons, sort arrows flipping, checkboxes. |
-| smooth | Drawer in and out (slides 32px and fades), sidebar rail collapse, the active sidebar pill, tab bar, segmented thumb, dialogs. |
-| bouncy | Toasts arriving and switch knobs. Nothing else. |
-| gentle | Page changes (crossfade and 6px rise), setup steps. |
+| Preset | Dashboard use                                                                                                                      |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| snappy | Press release, menus and popovers opening from their trigger, chevrons, sort arrows flipping, checkboxes.                          |
+| smooth | Stacked cards stepping back and coming forward, sidebar rail collapse, the active sidebar pill, tab bar, segmented thumb, dialogs. |
+| bouncy | Toasts arriving, switch knobs, cards springing in from the right, and the selection tray rising. Nothing else.                     |
+| gentle | Page changes (crossfade and 6px rise), setup steps.                                                                                |
 
 Rules specific to the dashboard:
 
 - **Data never bounces.** Table rows, chart marks and numbers change with a `dur-base` crossfade. No count-up on load, no bars growing from zero, no staggered rows.
 - **Live values update in place.** A stat tile or health cell that changes crossfades its value; it doesn't flash a colour.
 - **Selection travels.** The sidebar pill, tab bar and segmented thumb are one element that moves.
-- **Never block input.** A drawer can be dismissed mid-animation; the table under it stays scrollable when docked.
+- **Never block input.** A card can be dismissed mid-animation; the table beside it stays live.
+- **What comes in goes out.** Overlays leave the way they came, faster, on `dur-base` with `ease-in`: cards slide back to the edge, dialogs and the palette shrink and fade with their backdrop, scrims fade, the selection tray sinks; menus, peeks and toasts fade on `dur-fast`. Nothing just vanishes. A leaving overlay takes no input, so the page under it answers at once.
 - **Reduce motion**: travel becomes a 120ms crossfade, the skeleton sheen stops (static `skeleton` blocks), presses don't scale. Feedback remains.
 
 ## Icons
 
 Lucide (ISC), 1.75px stroke, 18px default, 16px in buttons, rows and fields, 14px in badges. `currentColor`, no tiles behind them. The app's one-shot hover motions (`nt-i-*`) apply to buttons and menu items; icons in tables and badges never animate.
 
-| Page | Icon | Page | Icon |
-| --- | --- | --- | --- |
-| Overview | layout-dashboard | Jobs | list-checks |
-| Accounts | users | Integrations | plug |
-| Organisations | building-2 | Audit log | scroll-text |
-| Plans | layers | System | server |
-| Usage | chart-column | Settings | settings |
-| Sharing and reports | link | Admins and roles | shield |
+| Page          | Icon       | Page       | Icon         |
+| ------------- | ---------- | ---------- | ------------ |
+| Home          | house      | Developers | code         |
+| People        | users      | Settings   | settings     |
+| Organisations | building-2 | Insights   | chart-column |
+| Moderation    | flag       | Activity   | activity     |
+| Plans         | layers     | System     | server       |
+| Services      | plug       |            |              |
 
 Other fixed meanings: `lock` = sealed content or set by the environment; `fingerprint` = passkey and step-up; `key-round` = API keys and secrets; `globe` = IP address or environment.
 
@@ -220,30 +220,30 @@ Admin-specific rules:
 
 ### Examples
 
-| Situation | Copy |
-| --- | --- |
-| Confirm delete (title) | Delete ana.r@example.com? |
-| Confirm delete (body) | The account is closed now and its data is erased in 7 days. Until then you can restore it. · 3 devices are signed out and their keys removed · 3.3 GB of encrypted data is erased · 2 shared links stop working |
-| Confirm delete (field, button) | Type the email to confirm · **Confirm and delete** |
-| Step-up | Your passkey is needed. You'll confirm with Touch ID, a security key or your phone. |
-| Step-up failed | That passkey wasn't accepted. Try again, or use your authenticator code. |
-| Rotate secret | Rotate the signing secret for billing.example.com? The old secret keeps working for 24 hours so nothing breaks while you update the receiver. · **Confirm and rotate** |
-| Sealed content (account) | Robin's notes are end-to-end encrypted. This server can't read them, so they never appear here. If Robin loses every device and the recovery key, the notes can't be recovered by anyone; the account can still be deleted. |
-| Sealed content (shared link) | This link opens an encrypted note. The server stores it but can't read it, so there's nothing to preview. Review the report and the link's metadata instead. |
-| What the server sees (System) | This server can see accounts, emails, device names, sizes, timestamps and who shares with whom. It can't see note titles, notes, transcripts, attachments, people, voiceprints or settings. |
-| Locked by environment | Set by `CILICA_SIGNUP_POLICY` in the environment. Change it there and restart the server. |
-| Secret field | Encrypted at rest. Never shown again after saving. · Added 4 Nov by owner@example.com |
-| Key shown once | This is the only time the full key is shown. Store it in your secret manager now; if it's lost, rotate it. |
-| Empty: no results | No accounts match "kai@exmple.org". Check the spelling, or search by account ID instead. [Clear filters] |
-| Empty: first use | No webhooks yet. Webhooks tell your other services when accounts, plans or usage change, so they don't have to poll. [Add a webhook] |
-| Empty: nothing wrong | Nothing needs attention. Failed jobs, webhook failures and reports show up here. |
-| Error: load | Couldn't load accounts. The database took longer than 5 s to answer. Try again; if it keeps happening, check System. |
-| Error: save | Couldn't save settings. The server didn't answer. Check your connection and save again. |
-| Error: validation | "example" isn't a domain. Use the full domain, such as example.com. |
-| Role lock | Change plan · Billing (in a menu, with a lock icon). Tooltip: Only Billing and Admin roles can change plans. |
-| Session ending | Your admin session ends in 5 minutes. [Stay signed in] |
-| Licence (self-hosted) | 11 people use this server. The free licence covers up to 10 in one organisation. Get a licence at cilica.si/server. |
-| Toast | Replayed 14 deliveries. 12 delivered, 2 still failing. |
+| Situation                      | Copy                                                                                                                                                                                                                        |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Confirm delete (title)         | Delete ana.r@example.com?                                                                                                                                                                                                   |
+| Confirm delete (body)          | The account is closed now and its data is erased in 7 days. Until then you can restore it. · 3 devices are signed out and their keys removed · 3.3 GB of encrypted data is erased · 2 shared links stop working             |
+| Confirm delete (field, button) | Type the email to confirm · **Confirm and delete**                                                                                                                                                                          |
+| Step-up                        | Your passkey is needed. You'll confirm with Touch ID, a security key or your phone.                                                                                                                                         |
+| Step-up failed                 | That passkey wasn't accepted. Try again, or use your authenticator code.                                                                                                                                                    |
+| Rotate secret                  | Rotate the signing secret for billing.example.com? The old secret keeps working for 24 hours so nothing breaks while you update the receiver. · **Confirm and rotate**                                                      |
+| Sealed content (account)       | Robin's notes are end-to-end encrypted. This server can't read them, so they never appear here. If Robin loses every device and the recovery key, the notes can't be recovered by anyone; the account can still be deleted. |
+| Sealed content (shared link)   | This link opens an encrypted note. The server stores it but can't read it and never holds its key, so there's nothing to preview or open.                                                                                   |
+| What the server sees (System)  | This server can see accounts, emails, device names, sizes, timestamps and who shares with whom. It can't see note titles, notes, transcripts, attachments, people, voiceprints or settings.                                 |
+| Locked by environment          | Set by `CILICA_SIGNUP_POLICY` in the environment. Change it there and restart the server.                                                                                                                                   |
+| Secret field                   | Encrypted at rest. Never shown again after saving. · Added 4 Nov by owner@example.com                                                                                                                                       |
+| Key shown once                 | This is the only time the full key is shown. Store it in your secret manager now; if it's lost, rotate it.                                                                                                                  |
+| Empty: no results              | No accounts match "kai@exmple.org". Check the spelling, or search by account ID instead. [Clear filters]                                                                                                                    |
+| Empty: first use               | No webhooks yet. Webhooks tell your other services when accounts, plans or usage change, so they don't have to poll. [Add a webhook]                                                                                        |
+| Empty: nothing wrong           | Nothing needs attention. Failed jobs, webhook failures and setup gaps show up here.                                                                                                                                         |
+| Error: load                    | Couldn't load accounts. The database took longer than 5 s to answer. Try again; if it keeps happening, check System.                                                                                                        |
+| Error: save                    | Couldn't save settings. The server didn't answer. Check your connection and save again.                                                                                                                                     |
+| Error: validation              | "example" isn't a domain. Use the full domain, such as example.com.                                                                                                                                                         |
+| Role lock                      | Change plan · Billing (in a menu, with a lock icon). Tooltip: Only Billing and Admin roles can change plans.                                                                                                                |
+| Session ending                 | Your admin session ends in 5 minutes. [Stay signed in]                                                                                                                                                                      |
+| Licence (self-hosted)          | 11 people use this server. The free licence covers up to 10 in one organisation. Get a licence at cilica.si/server.                                                                                                         |
+| Toast                          | Replayed 14 deliveries. 12 delivered, 2 still failing.                                                                                                                                                                      |
 
 Words to use: **account** (not user), **organisation** (British spelling, as in the app), **sign in / sign out**, **passkey**, **two-factor**, **API key**, **service account**, **webhook**, **plan**, **add-on**, **suspend / restore**, **delete** (and say when data is erased). Never **impersonate**, **log in**, **purge** or **nuke**.
 
@@ -254,8 +254,8 @@ Words to use: **account** (not user), **organisation** (British spelling, as in 
 - **Focus**: Cilica's `--focus` ring (2px `bg-canvas` gap, 2px `accent-text`) on `:focus-visible`. Table rows show a 2px inset outline. Focus is never removed, only restyled.
 - **Keyboard**:
   - `⌘K` / `Ctrl K` opens the jump palette; `/` focuses the page's search field.
-  - Tables use a roving tab stop: one Tab enters the table, `↑`/`↓` (or `j`/`k`) move between rows, `Home`/`End` jump, `Space` checks a row, `Shift`+`↑`/`↓` extends the check, `Enter` opens the drawer, `Esc` closes it and returns focus to the row. Sortable headers are buttons with `aria-sort`.
-  - In the open drawer, `↑`/`↓` buttons (and `[`/`]`) move to the previous or next account without closing.
+  - Tables use a roving tab stop: one Tab enters the table, `↑`/`↓` (or `j`/`k`) move between rows, `Home`/`End` jump, `Space` checks a row, `Shift`+`↑`/`↓` extends the check, `Enter` opens the card, `Esc` closes it and returns focus to the row. Sortable headers are buttons with `aria-sort`.
+  - In the open card, `↑`/`↓` buttons (and `[`/`]`) move to the previous or next account without closing.
   - Tabs follow the WAI-ARIA tabs pattern (arrow keys move and select).
   - Dialogs trap focus, start on the first field (or the safe button when there is none), and `Esc` cancels. Destructive dialogs never put initial focus on the destructive button.
 - **Screen readers**: tables are real `<table>`s with captions or `aria-label` and `aria-rowcount` for the full result count; the bulk bar is a labelled region announced when it appears; icon-only buttons have `aria-label` and a tooltip ("Actions for robin.k@example.com", not "More"); meters use `role="meter"` with values; charts have `role="img"` with a one-sentence summary and the table view; toasts use `role="status"` (errors `role="alert"`); locked fields are `aria-readonly` with the environment note in `aria-describedby`.
@@ -274,7 +274,7 @@ Each component lists its anatomy, states and rules. Class names in `preview.html
 - Rows are `size-row` 32px, `radius-sm`, `ink-2` at rest, `fill-hover` on hover. The current page gets `fill-press` and an `accent-text` icon; the pill is one element that slides between rows on smooth.
 - Counts sit at the trailing edge (`count`, or `count-attn` when something has failed).
 - Rail mode (768–1023px): 60px wide, icons centred, group headings become 12px gaps, counts become 8px dots, every row has a tooltip with its name. The rail never expands on hover (it would cover content); the top bar's panel button opens the full sidebar as a sheet.
-- The sidebar foot shows the admin, role and session countdown, and Sign out.
+- The sidebar foot shows the Configure pages, then one row for the admin (role and session countdown) that opens the account menu. In rail mode the server row and the admin row shrink to the mark and the avatar and still open their menus.
 
 ### Page header
 
@@ -288,37 +288,51 @@ Anatomy: label (`callout`, `ink-2`, no colon), value (`figure`), unit in `ink-3`
 - Tiles live in one strip panel split by hairlines: six across on wide screens, three, then two. Never separate cards and never a lone "hero number".
 - Loading: the value is a skeleton block of the value's width; the label stays.
 
-### Health row and Needs attention
+### Home
 
-- **Health row**: one panel, one cell per service (API, Realtime, Workers, Database, Storage, Transcription, AI gateway, and Task runner when set up). Status icon, name, one key measure in mono. Clicking a cell opens it in System. Services that aren't set up show Not set up (neutral) on a self-hosted server instead of disappearing, so the operator can see what they could turn on.
-- **Needs attention**: a list, worst first: icon, a sentence title, one line of detail, a chevron to the place to fix it. When empty: "Nothing needs attention. Failed jobs, webhook failures and reports show up here."
+Home leads with what needs a person; numbers support it rather than lead.
+
+- **Masthead**: the three ridges drawn quietly along its foot, a greeting in `display`, one sentence saying how many things need the person, and a **health chip** per service (status icon, name, one measure in mono) that opens System. Services that aren't set up show Not set up (neutral) instead of disappearing.
+- **Inbox**: grouped, worst first: _Something isn't working_ (unhealthy services, failed jobs, failed webhook deliveries), then _Finish setting up_ (email, transcription, AI). Each item: icon, a sentence title, one line of detail, and one button that goes where it's fixed. Only items the role can act on show. When empty: "Nothing needs you" and what will show up here.
+- **Beside it**: At a glance (key–value figures in mono) and Recent admin activity. Sign-ups by week close the page.
+
+### System canvas
+
+System draws the deployment as lanes on a dotted `bg-sunken` canvas: Public (the public address, and the dashboard's when it has its own), Nodes, Shared state (Postgres, storage, Valkey or in-Postgres state), Services (realtime, workers, AI, transcription, email, webhooks). A trunk joins the lanes and carries live traffic (dashes flowing down); each lane's parts sit on a dashed bus. A part is a small raised card: icon, name, health icon, one measure in mono. Degraded parts get a `warning` ring, down parts a `danger` ring with a `danger-soft` halo, parts not set up rest flat on `bg-canvas`. Choosing a part opens its card (what the server reports, metadata only, and a link to where it's set up). Nodes the server doesn't report yet are named in a dashed note rather than drawn. A Details tab keeps versions, the database, the licence and what the server can see.
 
 ### Data table
 
 The workhorse. Anatomy, top to bottom: toolbar, optional bulk bar, header row, rows, footer.
 
+- **Full width**: a page's main table runs edge to edge across the sheet (no panel around it), with its header row on `bg-sunken` and its first and last cells padded to the page's `space-6` gutter. Tables inside cards and settings panels keep their panel.
 - **Toolbar**: a search field first (placeholder names what it searches: "Search by email, name or ID"), then **filter chips**. An applied filter is a filled chip with an × ("Plan is Cilica plan"); an available filter is an outlined chip with a chevron ("Status Any"); "+ Filter" adds more. Filters live in the URL so a view can be shared. Density and column choice sit at the trailing edge.
 - **Header**: `bg-sunken`, `table-head` type, sticky. Sortable headers are buttons; the arrow shows on hover and stays (in `ink`) on the sorted column, flipping on snappy. Numeric columns are right-aligned, headers included. One sort at a time.
-- **Rows**: 40px regular. Hover `row-hover`; checked `row-selected`; open-in-drawer `row-selected` plus a 2px accent bar. Row actions (`⋯`) appear on hover and focus and are always present for keyboard and screen readers. Clicking a row opens the drawer; clicking the checkbox or a button doesn't.
-- **Selection and bulk actions**: checking a row replaces the toolbar's top with the **bulk bar** (`accent-soft`): count, the bulk actions that apply to every checked row, then Clear selection. Header checkbox has three states and selects the page only; "Select all 31 matching" appears in the bulk bar when the page is full. Destructive bulk actions use the same confirm-with-identity dialog with the count in the title.
+- **Rows**: 40px regular. Hover `row-hover`; checked `row-selected`; open-in-card `row-selected` plus a 2px accent bar. Row actions (`⋯`) appear on hover and focus and are always present for keyboard and screen readers. Clicking a row opens its card; clicking the checkbox or a button doesn't.
+- **Selection tray**: checking a row raises a tray that floats at the foot of the sheet (graphite, `radius-lg`, `shadow-overlay`, bouncy in): a face for each of the first four checked rows (initials; rounded squares for things that aren't people) and "+n", a plain count ("3 accounts"), the bulk actions that apply to every checked row, then Clear (`Esc`). It stays put while the page scrolls, so the person always sees who they're acting on. Header checkbox has three states and selects the page only. Destructive bulk actions use Two-click confirm; permanent bulk deletes use Confirm with identity.
+- **Peek**: resting the pointer on a row for 450ms shows a small preview beside it (who or what, its badges, two or three facts, "Click the row to open its card"). It's a preview only: `aria-hidden`, no pointer events, gone on scroll, never on touch, never for the row whose card is open.
+- **Instant actions**: a row an action is running on shimmers (a soft sheen, `data-pending`) until the server confirms, then settles; if it fails, the row is left as it was and a toast says why.
 - **Pagination**: by cursor, matching the API. Footer shows "1–10 of 31" when the server can count cheaply and "25 per page" when it can't (Cloud's largest tables). Previous and Next only, never page numbers. The cursor is in the URL.
 - **States**:
-  - *Loading*: skeleton rows at the final row height, the header stays. After 300ms only (no flash on fast loads).
-  - *Empty, no data yet*: explain what will appear and offer the action that creates it.
-  - *Empty, filtered*: say what was searched, suggest the likely fix, offer Clear filters.
-  - *Error*: what failed and why, Try again, and a link to System when the cause is the server.
-  - *Stale*: if a refresh fails, keep showing the last rows with a warning alert above: "Showing data from 14:02. Couldn't refresh: the database didn't answer."
+  - _Loading_: skeleton rows at the final row height, the header stays. After 300ms only (no flash on fast loads).
+  - _Empty, no data yet_: explain what will appear and offer the action that creates it.
+  - _Empty, filtered_: say what was searched, suggest the likely fix, offer Clear filters.
+  - _Error_: what failed and why, Try again, and a link to System when the cause is the server.
+  - _Stale_: if a refresh fails, keep showing the last rows with a warning alert above: "Showing data from 14:02. Couldn't refresh: the database didn't answer."
 - **Live tables** (jobs, webhook deliveries) insert new rows at the top with a crossfade and never move the row under the pointer or keyboard focus.
 
-### Detail drawer
+### Card
 
-The single way to inspect one object (account, organisation, key, webhook, job, report).
+The single way to inspect one object (account, organisation, webhook, delivery, a part of the System canvas).
 
-- 460px, `bg-raised`. Docks beside the table at ≥ 1440px (hairline, no scrim, table stays live). Below that it overlays with `shadow-overlay` and a scrim; clicking the scrim closes it. Opens and closes on smooth; the URL changes so it can be linked and the back button closes it.
-- **Head**: object type, previous / next / close buttons; avatar, primary identifier (`headline` at 18px), secondary line with the ID in mono and a copy button; badges (status, plan, security); the two most common actions as buttons, everything else in the `⋯` menu, destructive items last after a separator.
+- 460px, `bg-raised`, `radius-xl`, `shadow-overlay`, floating over the right of the page `space-4` from the sheet's edges. It springs in from the right on bouncy. From 1024px there's no scrim and the table beside it stays live; below that it covers the table with a scrim that closes it. The URL changes so it can be linked and the back button closes it.
+- **Head**: object type, previous / next / close buttons; avatar, primary identifier (`headline` at 18px), secondary line with the ID in mono and a copy button; badges (status, plan, security); the two most common actions as buttons (with their keys), everything else in the `⋯` menu, destructive items last after a separator.
 - **Tabs** for the object's sections (Account: Overview, Plan and usage, Devices, Sessions, Organisations, Audit).
-- **Body** sections are titled groups split by hairlines (key–value lists, usage meters, device lists). Never panels inside the drawer.
-- Every account drawer ends with the **sealed notice**.
+- **Body** sections are titled groups split by hairlines (key–value lists, usage meters, device lists). Never panels inside a card.
+- Every account card ends with the **sealed notice**.
+
+### Card stack
+
+For drilling into nested things without leaving the page: an organisation's member, a webhook's delivery. Opening the linked record puts its card on top; the cards under it step back 32px and 4% smaller per level, stay readable, and come forward when clicked. The front card's top row shows Back and the trail (`Ferro Labs › mei@ferro.example`) in place of the object type. Three deep at most. Closing the front card slides it out while the one under it comes forward on smooth, keeping its place and scroll. ⌘-click on the link still goes to the record's own page.
 
 ### Tabs
 
@@ -326,13 +340,16 @@ Text tabs with a 2px graphite bar that travels on smooth; counts as `count` badg
 
 ### Forms
 
-Settings forms are grouped (`headline` title, one-line description, then a panel). Inside a panel, rows are a 200px label column (label in 550, description in `ink-3`) and the control column; below 900px the label goes above. Max width `size-form-measure`.
+Settings is centred in the content area: a section index (icon and label rows, like the sidebar, with a dot for unsaved changes or errors) beside one section at a time. Each section is a `headline` title and one-line description, then one or more panels. A panel may open with its own heading ("Sign-in methods"), holds rows, and ends in a `bg-sunken` footer: on the left, when a change takes effect ("Applies to new sign-ups from the moment you save."); on the right, the setting's API name in mono (`signup.*`, with `PUT /api/admin/settings/<key>` in its tooltip), because nothing is dashboard-only. A row is the label (14px 550) and description (`callout`, `ink-3`) on the left and the control on the right (up to 320px); when the panel is too narrow the control drops under the label. A setting that only applies for some value of another (the SMTP server under SMTP) is shown only then, not disabled; when the other setting is chosen from cards, the dependent setting opens inside a `bg-sunken` well under the cards (allowed domains under "Allowed email domains"). Where two settings meet (sign-in links on while email only goes to the log) the row carries a short notice in the `warning-soft` or `info-soft` ground with a link to the other section. Max width `size-form-measure`.
 
-- **Text and select**: 32px, `bg-sunken` well, 0.5px edge; focus moves to `bg-raised` with the accent ring. Selects use the native element styled as a field (accessibility and mobile for free).
+- **Text and select**: `bg-raised` with a 1px `line-strong` edge and `shadow-xs`, `radius-sm`; hover darkens the edge to `ink-4`; focus turns the edge graphite with a 3px `accent-soft` ring. 32px everywhere (`size-control`), 36px on the Settings page (`--size-field`). Selects use the native element styled as a field (accessibility and mobile for free).
+- **Choosing one of a few**: up to four short options use the segmented control (how email is sent). Options that each need a sentence use **choice cards**, two across (one across in narrow panels): an icon drawn bare, the option in 550 with a one-line description, and a radio dot; the chosen card takes a 1.5px graphite edge and a filled dot. Arrow keys move the choice. Long lists, or places without room for cards, use a select.
+- **Units and prefixes** sit inside the field in a `bg-sunken` add-on inset 1px from the edge: `https://` before a web address (typed without it; another scheme shows in full) and the unit after a number (`days`). Whole numbers get − and + steppers that stop at the limits.
+- **Lists** (allowed email domains) are tags in the field, added with Enter, a comma or a space, removed with their × or Backspace. A tag that isn't valid turns `danger-soft` and the message under the field names it.
 - **Validation**: on blur and on save, not on every keystroke. Error state is a `danger` edge and halo plus a message under the field with an icon. The save bar counts errors and focuses the first.
 - **Toggle**: the app's switch, labelled by the row's text. A toggle that can't be used yet stays visible, disabled, with the reason in its description ("Add a client ID and secret first.").
 - **Secret field** (provider keys, SMTP passwords, OAuth secrets):
-  - A stored secret is **write-only**. It shows as `••••3f9a` with "Added 4 Nov by owner@example.com · Encrypted at rest" and a **Replace** button. There is no Reveal for a stored value, because the server should never send a secret back to a browser.
+  - A stored secret is **write-only**. It shows as a `bg-sunken` card with the key icon and `••••3f9a` with "Added 4 Nov by owner@example.com · Encrypted at rest" and a **Replace** button. There is no Reveal for a stored value, because the server should never send a secret back to a browser.
   - **Reveal** (the eye button) only shows what you are typing now, before it's saved. The field is `autocomplete="off"` and `spellcheck="false"`.
   - Replacing shows "Unsaved · Replaces the key ending in 3f9a". Saving a secret asks for step-up identity.
   - Secrets the server generates itself (webhook signing secrets, API keys) are **rotated**, not replaced: see Key shown once.
@@ -341,20 +358,26 @@ Settings forms are grouped (`headline` title, one-line description, then a panel
 
 ### Badges
 
-See [Badge families](#badge-families). Height 22px (20px inline in text). One status badge per row; when an account has two states (suspended and unverified), the more serious one wins in the table and both show in the drawer.
+See [Badge families](#badge-families). Height 22px (20px inline in text). One status badge per row; when an account has two states (suspended and unverified), the more serious one wins in the table and both show in the card.
 
 ### Buttons
 
-| Kind | Look | Use |
-| --- | --- | --- |
-| Primary | Graphite fill, `on-accent` text | The one main action on a surface: Create account, Save changes, Done. |
-| Secondary | `bg-raised`, 0.5px edge, lifts 1px on hover | Other actions: Export, Sign out everywhere, Retry. |
-| Quiet | No chrome until hover | Cancel, Discard, Clear filters, inline links to another page. |
-| Destructive | `danger-soft` → solid `danger` on hover | Suspend, Delete, Revoke, Remove. Label names the loss. |
-| Destructive, confirming | Solid `danger` | Only inside a confirm dialog. |
-| Icon | Glyph only, wash on hover, `aria-label` and tooltip | Row actions, close, copy. |
+| Kind                    | Look                                                | Use                                                                   |
+| ----------------------- | --------------------------------------------------- | --------------------------------------------------------------------- |
+| Primary                 | Graphite fill, `on-accent` text                     | The one main action on a surface: Create account, Save changes, Done. |
+| Secondary               | `bg-raised`, 0.5px edge, lifts 1px on hover         | Other actions: Export, Sign out everywhere, Retry.                    |
+| Quiet                   | No chrome until hover                               | Cancel, Discard, Clear filters, inline links to another page.         |
+| Destructive             | `danger-soft` → solid `danger` on hover             | Suspend, Delete, Revoke, Remove. Label names the loss.                |
+| Destructive, confirming | Solid `danger`                                      | Inside a confirm dialog, and a Two-click confirm button while armed.  |
+| Icon                    | Glyph only, wash on hover, `aria-label` and tooltip | Row actions, close, copy.                                             |
 
-Sizes: 28px (`btn-sm`) in tables, toolbars and drawers; 32px default; 40px on sign-in and setup. Loading keeps the width and swaps the icon for a 14px spinner with a present-participle label ("Saving"). Disabled buttons explain themselves in a tooltip or are hidden.
+A button with a key shows it as a keycap after its label (`Sign out everywhere O`), in mono at 60% of the label's colour, and pressing the key anywhere on the page presses the button (not while typing, not with a modifier, not under another dialog).
+
+### Two-click confirm
+
+For destructive actions that can be undone or redone: revoke a link, sign out everywhere, remove a member, bulk suspend. The first click turns the button into its confirming state **in place**: solid `danger`, the label replaced by what will happen ("Yes, revoke the link"). Both labels share one grid cell, so the button never changes size and its text never moves; the swap is a 6px slide on snappy. A second click runs it; four seconds, `Esc` or moving focus away settle it back. A screen reader hears "Press again to confirm". Menu items confirm the same way (the menu stays open while the item is armed). Permanent deletes (account, organisation, admin role, API key) use Confirm with identity instead.
+
+Sizes: 28px (`btn-sm`) in tables, toolbars and cards; 32px default; 40px on sign-in and setup. Loading keeps the width and swaps the icon for a 14px spinner with a present-participle label ("Saving"). Disabled buttons explain themselves in a tooltip or are hidden.
 
 ### Menus
 
@@ -362,7 +385,7 @@ Glass (`glass-fill-strong`), `radius-lg`, open from the trigger on snappy. Items
 
 ### Confirm with identity (step-up)
 
-Used for: deleting an account or organisation, removing an admin or changing an admin's role, rotating or deleting secrets and API keys, changing sign-in methods, and bulk destructive actions over 10 items.
+Used for permanent or security-sensitive changes only: deleting an account or organisation, removing an admin or changing an admin's role, rotating or deleting secrets and API keys, changing sign-in methods, and bulk destructive actions over 10 items. Everything else destructive uses Two-click confirm (the server still asks for the passkey whenever it needs a fresh sign-in).
 
 1. **Title** names the action and the object: "Delete ana.r@example.com?", "Suspend 12 accounts?".
 2. **Body** says when it happens and whether it can be undone, then lists concrete consequences with numbers.
@@ -376,7 +399,7 @@ A successful step-up is remembered for 5 minutes for **non-destructive** sensiti
 
 - **Toasts** (bottom right, glass, bouncy in, 120ms fade out, stack of three): what happened in past tense, an optional detail line, and Undo when it can be undone. Errors stay until dismissed; others leave after 5 s (paused on hover and focus).
 - **Inline alerts** (inside the page, above what they're about): full `-soft` tint with the status icon, a title that says what is happening, a body that says what to do, and at most one action. No coloured side stripes.
-- **Sealed notice** (`a-sealed`): `bg-sunken` with a hairline and a lock icon. Used wherever content would otherwise be expected: account drawer, shared link detail, report detail, export dialog.
+- **Sealed notice** (`a-sealed`): `bg-sunken` with a hairline and a lock icon. Used wherever content would otherwise be expected: account drawer, shared link detail, export dialog.
 
 ### Charts
 
@@ -418,6 +441,8 @@ On `bg-window` with the Ridgeline drawn quietly at the foot (three ridges in `fi
 4. "or", then Email and **Continue with email** (secondary). Email sign-in always continues to a second factor (TOTP), and an admin account without a passkey or two-factor can't sign in here at all.
 5. Fine print: "Admin sessions end after 30 minutes without activity."
 
+The card reads centred: the brand line, heading and lead, form errors, text links and the fine print. Field labels, alerts and other blocks keep left-aligned text, as on the public pages.
+
 Errors are inline under the field ("That passkey isn't registered for an admin on this server. Use another passkey, or sign in with email."). Rate-limited attempts say how long to wait. Nothing reveals whether an email has an account.
 
 ### First-run setup page
@@ -427,11 +452,21 @@ Shown only on a fresh self-hosted server until an owner exists. Same backdrop an
 1. **Enter the setup code**: explains where it comes from, shows an example of the log line, eight cells for the code (`code` type, auto-advance, paste fills all). "Lost the log? Restart the server to print a new code. The old one stops working."
 2. **Create the owner account**: email, then a password or straight to a passkey.
 3. **Add a passkey**: required for the owner. Explains why ("Admins sign in with a passkey or two-factor. A passkey is quicker and can't be phished.") with a fallback to an authenticator app.
-4. **Name this server**: server name, public URL (often locked by environment already, shown in the locked style), then "Open the dashboard". The overview opens with an info alert listing what to set up next (email, transcription, AI), each with a link.
+4. **Name this server**: server name, public URL (often locked by environment already, shown in the locked style), then "Open the dashboard". Home opens with "Your server is ready" and its inbox lists what to set up next (email, transcription, AI), each with a link.
+
+### Keyboard
+
+`⌘K` jumps anywhere, `/` searches the page, `?` opens the shortcut sheet (also Keyboard shortcuts in the account menu), `G` then a letter goes to a page (`H` Home, `P` People, `O` Organisations, `M` Moderation, `S` Services, `A` Activity, `Y` System). In tables: `J`/`K` move, `Space` selects, `Shift`+arrows extend, `Enter` opens the card, `Esc` closes it or clears the selection. Every other key belongs to a button and is shown on it. The sheet is a dialog listing these by where they work.
 
 ### Command palette (jump)
 
-The app's palette (glass-strong, `radius-xl`, 52px input) restyled for admin results: groups for Accounts, Organisations, Keys, Webhooks and Pages; each result shows its identifier, status badge and ID in mono. Searches by email, name, ID prefix (`acc_`, `org_`, `key_`) and page name. Enter opens the object's drawer on its page.
+The app's command palette on the opaque overlay sheet (`bg-raised`, `shadow-overlay`, `radius-xl`), placed near the top of the window rather than centred: a 52px input with an `Esc` keycap, a row of scope chips (Everything, Pages, Accounts, Organisations, Keys and webhooks; only the ones the role can use), grouped 36px rows (48px with a second line), and a footer of key hints with the result count.
+
+- **Rows**: icon, label with the matched characters in bold, an optional quieter second line (name, slug, description), a status badge (`Suspended`, `Unverified`, `Disabled`, `Paused`), and the ID in mono on the right. UUIDs show their last eight characters (`…a1b2c3d4`) unless the query is part of the ID; the full ID is in the tooltip.
+- **Groups**, in order: Recent, Pages ("Go to" with nothing typed), Accounts, Organisations, API keys, Webhooks, Actions. With nothing typed it shows the last five places opened from the palette (kept for the tab only), every page, and the actions (theme, Stay signed in, Sign out).
+- **Matching**: pages by title, or by the start of a word in their group and keywords ("web" finds Integrations); accounts on the server by email, name or ID from two characters; organisations, API keys (by name, description or key prefix) and webhooks (by URL, description, event or ID) from lists loaded once per opening.
+- **States**: a spinner in the input while a search runs (earlier rows stay until the new ones arrive), "Nothing matches “…”" with what to try, and a danger-icon note per group that couldn't be searched; the other groups still show.
+- **Keys**: `↑`/`↓` move (wrapping), `Home`/`End` jump, `Enter` opens, `⌘`/`Ctrl` `Enter` (or click) opens in a new tab, `Tab`/`Shift Tab` change scope, `Backspace` in an empty field returns to Everything, `Esc` or a click outside closes.
 
 ---
 
@@ -440,10 +475,10 @@ The app's palette (glass-strong, `radius-xl`, 52px input) restyled for admin res
 1. **Panels come back, one level only.** The app has no cards; the dashboard groups data in `bg-raised` panels and never nests them. Stat tiles are one strip, not cards.
 2. **Graphite stays the only accent**; charts get their own validated four-hue palette derived from the speaker colours, and status colours are reserved for status.
 3. **Stored secrets are write-only.** No Reveal for saved values, ever; Reveal only for what is being typed. Server-generated secrets are rotated with an overlap window and shown once.
-4. **Step-up on every destructive action**, typed confirmation for deletes and large bulk actions, with a 5-minute grace only for non-destructive sensitive saves.
+4. **Two-click confirm for routine destructive actions; step-up and typed confirmation for permanent ones** and large bulk actions, with a 5-minute grace only for non-destructive sensitive saves.
 5. **Locked-by-environment settings look set, not disabled**, and name the variable.
 6. **The sealed notice** is a first-class component that appears wherever content would be.
-7. **Drawer docks from 1440px** and overlays below; tablets get a 60px icon rail.
+7. **Cards float** over the right of the page and stack for drill-downs; tablets get a 60px icon rail.
 8. **Placeholders at `ink-3`** (a deliberate change from the app's `ink-4`) and **sentence-case sidebar groups**.
 9. **Role-hidden pages, role-locked actions**: pages a role can't open disappear; actions it can't take inside a visible page show the role that can.
-10. **Bouncy only on toasts and switches; data never animates in.**
+10. **Bouncy only on toasts, switches, cards and the tray; data never animates in.**

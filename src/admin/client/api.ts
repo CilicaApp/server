@@ -44,8 +44,10 @@ export interface Me {
   /** Until when destructive actions go through without signing in again. */
   freshUntil: string;
   signIn: { passkeys: number; twoFactor: boolean; password: boolean };
-  /** The server's name, for the sidebar. */
+  /** The server's name, version and the address apps connect to, for the sidebar's server menu. */
   serverName: string;
+  serverVersion: string;
+  publicUrl: string;
 }
 
 /** Whether an admin has a passkey or two-factor, which the admin API requires. */

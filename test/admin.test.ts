@@ -168,6 +168,8 @@ describe("the signed-in admin", () => {
     expect(me.status).toBe(200);
     const data = await body(me);
     expect(data.role).toBe("owner");
+    expect(data.serverVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(data.publicUrl).toBe(new URL(data.publicUrl).origin);
     expect(data.signIn).toEqual({
       passkeys: 0,
       twoFactor: false,
@@ -342,25 +344,25 @@ describe("what each role sees", () => {
     const ids = (role: ConstructorParameters<typeof Access>[0]) =>
       new Access(role).pages().map((page) => page.id);
     expect(ids("owner")).toEqual(PAGES.map((page) => page.id));
-    expect(ids("admin")).not.toContain("admins");
+    expect(ids("admin")).toEqual(PAGES.map((page) => page.id));
     expect(ids("support")).toEqual([
-      "overview",
-      "accounts",
+      "home",
+      "people",
       "organizations",
+      "moderation",
       "plans",
-      "usage",
-      "sharing",
-      "jobs",
-      "audit",
+      "insights",
+      "activity",
       "system",
+      "services",
       "settings",
     ]);
     expect(ids("billing")).toEqual([
-      "overview",
-      "accounts",
+      "home",
+      "people",
       "organizations",
       "plans",
-      "usage",
+      "insights",
     ]);
   });
 

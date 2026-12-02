@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./icons.tsx";
 import { Meter } from "./controls.tsx";
+import type { Overview } from "../pages/types.ts";
 
 /** Title, one line of context, and the page's actions (at most one primary). */
 export function PageHeader({
@@ -177,16 +178,12 @@ function Sparkline({ points }: { points: number[] }) {
 
 // ---------- Health ---------- //
 
-/** One service's state: icon, name, one key measure. */
-export interface HealthCell {
-  name: string;
-  status: "healthy" | "degraded" | "down" | "not_set_up";
-  measure: string;
-}
+/** A service's health state, as the server reports it. */
+export type HealthStatus = "healthy" | "degraded" | "down" | "not_set_up";
 
 /** The icon and colour for each health state, so status never relies on colour alone. */
 export const HEALTH: Record<
-  HealthCell["status"],
+  HealthStatus,
   { icon: IconName; className: string; word: string }
 > = {
   healthy: { icon: "ok", className: "ok", word: "Healthy" },
@@ -195,39 +192,67 @@ export const HEALTH: Record<
   not_set_up: { icon: "pause", className: "neu", word: "Not set up" },
 };
 
-/** One panel, one cell per service. Cells open the service in System. */
-export function HealthRow({
-  cells,
-  onOpen,
-}: {
-  cells: HealthCell[];
-  onOpen?: (cell: HealthCell) => void;
-}) {
+/** Names for the services the overview reports on. */
+export const SERVICE_NAMES: Record<
+  Overview["health"][number]["service"],
+  string
+> = {
+  api: "API",
+  realtime: "Realtime",
+  workers: "Workers",
+  database: "Database",
+  storage: "Storage",
+  transcription: "Transcription",
+  ai: "AI gateway",
+};
+
+/**
+ * The worst state among the services that are set up, in words: names the service when only one
+ * is unwell ("Storage is degraded"), counts them otherwise.
+ */
+export function healthSummary(overview: Overview): {
+  status: HealthStatus;
+  text: string;
+} {
+  for (const status of ["down", "degraded"] as const) {
+    const unwell = overview.health.filter((cell) => cell.status === status);
+    const verb = status === "down" ? "down" : "degraded";
+    if (unwell.length === 1)
+      return {
+        status,
+        text: `${SERVICE_NAMES[unwell[0]!.service]} is ${verb}`,
+      };
+    if (unwell.length > 1)
+      return { status, text: `${unwell.length} services are ${verb}` };
+  }
+  return { status: "healthy", text: "All services healthy" };
+}
+
+/**
+ * The three ridges drawn quietly along the foot of a surface: the sign-in ground and Home's
+ * masthead.
+ */
+export function Ridges() {
   return (
-    <section className="panel c12 panel-clip" aria-label="Service health">
-      <ul className="health">
-        {cells.map((cell) => {
-          const look = HEALTH[cell.status];
-          return (
-            <li key={cell.name}>
-              <button
-                type="button"
-                className="hcell"
-                onClick={() => onOpen?.(cell)}
-              >
-                <Icon
-                  name={look.icon}
-                  className={look.className}
-                  label={look.word}
-                />
-                <span className="n">{cell.name}</span>
-                <span className="m">{cell.measure}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+    <svg
+      className="ridges"
+      viewBox="0 0 600 180"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      <path
+        className="r1"
+        d="M0 120 L80 92 L160 110 L250 78 L340 104 L430 82 L520 100 L600 86 V180 H0Z"
+      />
+      <path
+        className="r2"
+        d="M0 146 L100 122 L190 138 L280 116 L380 136 L470 118 L600 132 V180 H0Z"
+      />
+      <path
+        className="r3"
+        d="M0 170 L120 152 L220 164 L330 148 L440 162 L540 150 L600 158 V180 H0Z"
+      />
+    </svg>
   );
 }
 

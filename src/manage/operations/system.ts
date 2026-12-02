@@ -14,10 +14,11 @@ export const systemOperations = [
     method: "GET",
     path: "/settings",
     summary:
-      "Every runtime setting. Secrets show only whether they're set; settings fixed by an environment variable say which.",
+      "Every runtime setting. Secrets show only whether they're set; settings fixed by an environment variable say which. `webEditorInstalled` says whether the server has a web editor build to serve, which the `webEditor.enabled` setting needs.",
     scope: "settings:read",
     handler: async ({ services }) => ({
       settings: await services.settings.list(),
+      webEditorInstalled: await services.webEditor.files.available(),
     }),
   }),
 
