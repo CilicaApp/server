@@ -45,10 +45,10 @@ async function serve(config: Config): Promise<void> {
   const services = await Services.create(config);
   const { logger } = services;
   logger.info("starting cilica server", config.describe());
-  logger.info("web editor build", services.webEditor.files.describe());
 
   // Self-hosted servers migrate on start; Cilica Cloud runs `migrate` as its own deploy step
   if (config.env.CILICA_MIGRATE_ON_START) await services.db.migrate(logger);
+  logger.info("web editor build", await services.webEditor.files.describe());
 
   // API and realtime roles share one listener: HTTP for the API, WebSocket upgrades for realtime
   // and transcription streams
@@ -122,6 +122,8 @@ async function serve(config: Config): Promise<void> {
     services.outbox.registerWorker(services.mailer);
     await new Housekeeping(services).register();
     services.webhooks.registerWorker();
+    // Installing the web editor from GitHub, and its updates
+    await services.webEditorUpdates.registerWorker();
     services.purge.registerWorker((userId) =>
       services.webhooks.emit("account.deleted", { accountId: userId }),
     );
@@ -221,7 +223,9 @@ try {
       // anyone who can run this already controls the server, so it needs no sign-in
       const email = process.argv[3];
       if (!email) {
-        console.error("Give the account's email: cilica-server reset-two-factor <email>");
+        console.error(
+          "Give the account's email: cilica-server reset-two-factor <email>",
+        );
         process.exit(2);
       }
       const services = await Services.create(Config.load());

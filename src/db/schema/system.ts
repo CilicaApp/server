@@ -122,3 +122,29 @@ export const schedule = pgTable("schedule", {
   payload: jsonb().notNull().default({}),
   nextRunAt: timestamp({ withTimezone: true }).notNull(),
 });
+
+// ---------- Web editor ---------- //
+
+/**
+ * The web editor this server installed from the app's GitHub releases (`WebEditorUpdates`), one
+ * row with id `current`. The archive itself is in blob storage under `web-editor/<sha256>`, where
+ * every node finds it; nodes serve the version this row names.
+ *
+ * `task` is a claim held while one node installs or checks, so two never do it at once (a claim
+ * older than ten minutes is taken over). `result` is the last attempt's outcome, with a message for
+ * the admin when it failed.
+ */
+export const webEditorInstall = pgTable("web_editor_install", {
+  id: text().primaryKey(),
+  version: text(),
+  sha256: text(),
+  size: integer(),
+  installedAt: timestamp({ withTimezone: true }),
+  checkedAt: timestamp({ withTimezone: true }),
+  latestVersion: text(),
+  task: text({ enum: ["install", "check"] }),
+  taskId: text(),
+  taskStartedAt: timestamp({ withTimezone: true }),
+  result: jsonb(),
+  updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+});

@@ -17,7 +17,7 @@ const DOWNLOAD_URL = "https://cilica.si";
  * `/app` when the web editor can't open: the server serves this page instead of the editor and
  * it says why (turned off, not installed, or not in the person's plan, with the operator's
  * upgrade link when there is one). When the editor is open after all, it reloads into it. Admins
- * also see what to fix: a server with the setting on but no build says it's on and what's missing.
+ * also see where to fix it: the web editor's settings, which say how its download went.
  */
 export function WebEditorPage() {
   const server = useServer();
@@ -91,7 +91,7 @@ export function WebEditorPage() {
       lead={
         status.state === "off"
           ? `${server.name} has the web editor turned off. Use Cilica on your computer, or ask whoever runs the server.`
-          : `The web editor is turned on for ${server.name}, but the server doesn't have it installed. Use Cilica on your computer, or ask whoever runs the server.`
+          : `The web editor is turned on for ${server.name}, but it isn't installed yet. Try again in a minute, use Cilica on your computer, or ask whoever runs the server.`
       }
       art="browserOff"
     >
@@ -126,20 +126,20 @@ function AdminHint({
   state: WebEditorStatus["state"];
   dashboardUrl: string;
 }) {
-  const settings = `${dashboardUrl.replace(/\/$/, "")}/settings#webeditor`;
+  // The web editor's section is on the dashboard's Services page
+  const settings = `${dashboardUrl.replace(/\/$/, "")}/services#webeditor`;
   return (
     <Notice tone="warning">
       {state === "off" ? (
         <>
-          You're an admin here. Turn on the web editor in{" "}
-          <a href={settings}>the dashboard's settings</a>.
+          You're an admin here. Turn on the web editor in the dashboard, under{" "}
+          <a href={settings}>Services › Web editor</a>.
         </>
       ) : (
         <>
-          You're an admin here. The setting is on, but there's no build to
-          serve: set <code>CILICA_WEB_EDITOR_DIR</code> to a folder with the web
-          editor's build (one with <code>index.html</code>), or run a binary
-          built with it, then restart the server.
+          You're an admin here. The web editor is on, but the server hasn't
+          installed it from GitHub yet. See how the download went in the
+          dashboard, under <a href={settings}>Services › Web editor</a>.
         </>
       )}
     </Notice>

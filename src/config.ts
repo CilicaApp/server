@@ -63,9 +63,15 @@ const EnvSchema = z.object({
 
   /**
    * A folder holding the web editor's build (the app repo's `apps/desktop/dist-web`), served at
-   * `/app`. Without it, a compiled binary serves the build embedded in it, if any.
+   * `/app` instead of the release the server installs from GitHub. For development, or a server
+   * that can't reach GitHub.
    */
   CILICA_WEB_EDITOR_DIR: z.string().min(1).optional(),
+  /**
+   * Where the server finds the web editor's releases: GitHub's API by default. For a mirror, or the
+   * fake release server in `scripts/fake-web-editor-release.ts` when testing.
+   */
+  CILICA_WEB_EDITOR_RELEASES_URL: z.url({ protocol: /^https?$/ }).optional(),
 
   CILICA_MASTER_KEY: key32,
   CILICA_MASTER_KEY_PREVIOUS: key32.optional(),
@@ -250,7 +256,10 @@ export class Config {
         ? (this.env.CILICA_ADMIN_PORT ?? "same port")
         : "off",
       storage: this.env.CILICA_STORAGE,
-      webEditorDir: this.env.CILICA_WEB_EDITOR_DIR ?? "embedded",
+      webEditor: this.env.CILICA_WEB_EDITOR_DIR ? "folder" : "releases",
+      webEditorReleases: this.env.CILICA_WEB_EDITOR_RELEASES_URL
+        ? new URL(this.env.CILICA_WEB_EDITOR_RELEASES_URL).origin
+        : "github",
       clustered: this.isClustered,
       replica: this.env.DATABASE_REPLICA_URL !== undefined,
     };

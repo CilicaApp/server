@@ -103,10 +103,17 @@ export const SETTINGS = {
 
   "webEditor.enabled": setting({
     schema: z.boolean(),
-    default: true,
+    default: false,
     env: "CILICA_WEB_EDITOR",
     description:
-      "Let people whose plan includes it use Cilica in their browser at /app. Turning it off stops browsers that are already signed in, too.",
+      "Let people whose plan includes it use Cilica in their browser at /app. Turning it on downloads the latest release from GitHub; turning it off stops browsers that are already signed in, too.",
+  }),
+  "webEditor.autoUpdate": setting({
+    schema: z.boolean(),
+    default: true,
+    env: "CILICA_WEB_EDITOR_AUTO_UPDATE",
+    description:
+      "While the web editor is on, check GitHub for a new release every 6 hours and install it.",
   }),
 
   "sharing.enabled": setting({

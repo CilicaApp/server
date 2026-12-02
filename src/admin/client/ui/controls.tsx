@@ -438,19 +438,27 @@ export function SecretInput({
   );
 }
 
-/** The app's switch, labelled by its row's text. */
+/**
+ * The app's switch, labelled by its row's text. While `busy` (a change the server is still carrying
+ * out, such as turning the web editor on) it shows a spinner in its knob, says so to assistive
+ * technology, and ignores presses.
+ */
 export function Switch({
   checked,
   onChange,
   labelledBy,
   label,
   disabled,
+  busy,
+  describedBy,
 }: {
   checked: boolean;
   onChange(checked: boolean): void;
   labelledBy?: string;
   label?: string;
   disabled?: boolean;
+  busy?: boolean;
+  describedBy?: string;
 }) {
   return (
     <button
@@ -459,9 +467,12 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
       aria-label={label}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
       disabled={disabled}
-      onClick={() => onChange(!checked)}
+      onClick={() => !busy && onChange(!checked)}
     />
   );
 }

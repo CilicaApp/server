@@ -570,6 +570,29 @@ p {
 .switch[disabled] {
   opacity: 0.45;
 }
+/* Busy: the server is still carrying the change out. The knob waits on the on side with a spinner */
+.switch[aria-busy="true"] {
+  background: var(--accent);
+  cursor: progress;
+}
+.switch[aria-busy="true"]::after {
+  transform: translateX(16px);
+}
+.switch[aria-busy="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: 22px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  border-right-color: transparent;
+  animation:
+    fade-in var(--dur-base) var(--ease-out) both,
+    spin 0.7s linear infinite;
+}
 .check {
   width: 16px;
   height: 16px;
@@ -2728,6 +2751,62 @@ span.num,
 }
 .snotice-info > .ico {
   color: var(--info);
+}
+.snotice-danger {
+  background: var(--danger-soft);
+  animation: fade-in var(--dur-base) var(--ease-out) both;
+}
+.snotice-danger > .ico {
+  color: var(--danger);
+}
+.snotice > span {
+  flex: 1;
+  min-width: 0;
+}
+.snotice b {
+  font-weight: 600;
+}
+.snotice code {
+  font: 450 12px/16px var(--font-mono);
+}
+.snotice .act {
+  flex: none;
+  align-self: center;
+}
+/* What the server is doing about a row's change (turning the web editor on), read out as it changes */
+.srow-status {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-2);
+  margin-top: 6px;
+}
+.srow-status:empty {
+  margin: 0;
+}
+/* How the last check went, under its button */
+.srow-result {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+.srow-result:empty {
+  margin: 0;
+}
+.srow-result .ico {
+  width: 14px;
+  height: 14px;
+  color: var(--success);
+}
+.srow-version .srow-control {
+  flex: none;
+}
+.srow-version .lbl-row .mono {
+  font: 450 12.5px/18px var(--font-mono);
+  color: var(--ink-2);
 }
 .srow .seg {
   height: var(--size-field);

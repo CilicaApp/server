@@ -24,6 +24,8 @@ import { KeyReset } from "./keys/reset.ts";
 import { Entitlements } from "./plans/entitlements.ts";
 import { WebEditorAccess } from "./web-editor/access.ts";
 import { WebEditorFiles } from "./web-editor/files.ts";
+import { WebEditorReleases } from "./web-editor/release.ts";
+import { WebEditorUpdates } from "./web-editor/updates.ts";
 import { Settings } from "./settings/settings.ts";
 import { type BlobStore, createBlobStore } from "./storage/blob-store.ts";
 import { SpaceEraser } from "./sync/erase.ts";
@@ -87,6 +89,7 @@ export interface ServiceParts {
   jobTokens: JobTokens;
   remoteTasks: RemoteTasks;
   webEditor: WebEditorAccess;
+  webEditorUpdates: WebEditorUpdates;
   sharing: Sharing;
   links: LinkAccess;
   moderation: Moderation;
@@ -137,6 +140,7 @@ export class Services implements ServiceParts {
   declare readonly jobTokens: JobTokens;
   declare readonly remoteTasks: RemoteTasks;
   declare readonly webEditor: WebEditorAccess;
+  declare readonly webEditorUpdates: WebEditorUpdates;
   declare readonly sharing: Sharing;
   declare readonly links: LinkAccess;
   declare readonly moderation: Moderation;
@@ -217,21 +221,44 @@ export class Services implements ServiceParts {
     });
     const capabilities = new Capabilities(settings);
     const entitlements = new Entitlements(db);
-    const webEditor = new WebEditorAccess(
-      settings,
-      entitlements,
-      WebEditorFiles.fromConfig(config),
-    );
-    capabilities.register("webEditor", async () =>
-      (await webEditor.serverState()) === "ready" ? {} : null,
-    );
     const accounts = new Accounts(db, auth, audit);
 
     // Encryption keys and devices
     const keys = await Keys.create(db, auth, audit, passkeys, config.masterKey);
 
-    // Encrypted sync data
+    // Blob storage, shared by encrypted sync data and the installed web editor
     const blobStore = await createBlobStore(config);
+
+    // The web editor: a folder, or the release the server installs from GitHub and keeps up to date
+    const webEditorLogger = logger.child({ component: "web-editor" });
+    const webEditorFiles = WebEditorFiles.create(config, {
+      db,
+      blobs: blobStore,
+      logger: webEditorLogger,
+    });
+    const webEditor = new WebEditorAccess(
+      settings,
+      entitlements,
+      webEditorFiles,
+    );
+    const webEditorUpdates = new WebEditorUpdates({
+      db,
+      settings,
+      queue,
+      blobs: blobStore,
+      audit,
+      files: webEditorFiles,
+      releases: new WebEditorReleases({
+        api: config.env.CILICA_WEB_EDITOR_RELEASES_URL,
+      }),
+      logger: webEditorLogger,
+    });
+    webEditorUpdates.watchSettings();
+    capabilities.register("webEditor", async () =>
+      (await webEditor.serverState()) === "ready" ? {} : null,
+    );
+
+    // Encrypted sync data
     const sync = new Sync(db, entitlements, blobStore);
     const spaces = new SpaceEraser(db, blobStore);
 
@@ -423,6 +450,7 @@ export class Services implements ServiceParts {
       hub,
       realtime,
       webEditor,
+      webEditorUpdates,
       sharing,
       links,
       moderation,

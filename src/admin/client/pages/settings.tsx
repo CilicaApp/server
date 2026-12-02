@@ -19,7 +19,6 @@ import { api } from "../api.ts";
 import { useLoad } from "../hooks.ts";
 import { useAdmin } from "../session.tsx";
 import {
-  Alert,
   Badge,
   Button,
   LockedField,
@@ -31,12 +30,14 @@ import {
   TextField,
 } from "../ui/controls.tsx";
 import { Icon, type IconName } from "../ui/icons.tsx";
-import { Code, PageHeader } from "../ui/layout.tsx";
+import { PageHeader } from "../ui/layout.tsx";
 import { useToast } from "../ui/overlays.tsx";
 import type { Scope } from "../../../manage/scopes.ts";
 import { TeamSection } from "./admins.tsx";
+import { Notice } from "./common.tsx";
 import { AiSection, TranscriptionSection } from "./providers.tsx";
 import { RemoteTasksSection } from "./remote-tasks.tsx";
+import { WebEditorSection } from "./web-editor.tsx";
 import type { SettingView } from "./types.ts";
 
 // ---------- What each setting looks like ---------- //
@@ -155,10 +156,6 @@ const FIELDS: Record<
       "Create one in your provider's dashboard with permission to send.",
     kind: { type: "secret" },
   },
-  "webEditor.enabled": {
-    label: "Web editor",
-    kind: { type: "switch" },
-  },
   "sharing.enabled": { label: "Sharing notes", kind: { type: "switch" } },
   "sharing.links": { label: "Shared links", kind: { type: "switch" } },
   "sharing.collaboration": {
@@ -218,7 +215,7 @@ type Group = {
 export type SectionPage = "settings" | "services";
 
 /** Sections that draw themselves rather than listing settings. */
-type Custom = "ai" | "transcription" | "tasks" | "team";
+type Custom = "ai" | "transcription" | "webeditor" | "tasks" | "team";
 
 /**
  * One entry in a page's section index. Groups list settings by key; a `custom` section draws its
@@ -301,8 +298,7 @@ const SECTIONS: Section[] = [
     icon: "app-window",
     description:
       "Cilica in the browser at /app, for people whose plan includes it. Notes stay end-to-end encrypted: browsers unlock with another device or the recovery key.",
-    prefix: ["webEditor."],
-    groups: [{ keys: ["webEditor.enabled"] }],
+    custom: "webeditor",
   },
   {
     id: "sharing",
@@ -467,10 +463,7 @@ export function SettingsPage({ page }: { page: SectionPage }) {
   const copy = PAGE_COPY[page];
   const toast = useToast();
   const settings = useLoad(
-    () =>
-      api.get<{ settings: SettingView[]; webEditorInstalled: boolean }>(
-        "/settings",
-      ),
+    () => api.get<{ settings: SettingView[] }>("/settings"),
     [],
   );
   const [draft, setDraft] = useState<Draft>({});
@@ -661,6 +654,8 @@ export function SettingsPage({ page }: { page: SectionPage }) {
               <TranscriptionSection writable={writable} />
             ) : current.custom === "ai" ? (
               <AiSection writable={writable} />
+            ) : current.custom === "webeditor" ? (
+              <WebEditorSection writable={writable} />
             ) : current.custom === "tasks" ? (
               <RemoteTasksSection />
             ) : current.custom === "team" ? (
@@ -676,20 +671,6 @@ export function SettingsPage({ page }: { page: SectionPage }) {
               </div>
             ) : panels.length ? (
               <div className="spanels">
-                {current.id === "webeditor" &&
-                  !settings.data.webEditorInstalled &&
-                  valueOf("webEditor.enabled") === true && (
-                    <Alert
-                      tone="warning"
-                      title="The web editor is on, but it isn't installed"
-                    >
-                      This server has no build of the web editor to serve, so
-                      /app explains that instead of opening. Set{" "}
-                      <Code>CILICA_WEB_EDITOR_DIR</Code> to a folder with the
-                      build (one with index.html), or run a binary built with
-                      it, then restart the server.
-                    </Alert>
-                  )}
                 {panels.map((panel) => (
                   <SettingsPanel
                     key={panel.keys.join()}
@@ -1007,24 +988,6 @@ function SettingRow({
       </div>
       {notice}
       {view.lockedBy && nested}
-    </div>
-  );
-}
-
-/** A short note across a row, about how this setting meets another. */
-function Notice({
-  tone,
-  icon,
-  children,
-}: {
-  tone: "warning" | "info";
-  icon: IconName;
-  children: ReactNode;
-}) {
-  return (
-    <div className={`snotice snotice-${tone}`}>
-      <Icon name={icon} />
-      <span>{children}</span>
     </div>
   );
 }

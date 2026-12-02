@@ -282,3 +282,30 @@ export function SectionError({
     </Alert>
   );
 }
+
+/**
+ * A short note across a settings row, about how this setting meets another or what happened to
+ * it, with at most one action at its end. Danger notes are announced.
+ */
+export function Notice({
+  tone,
+  icon,
+  action,
+  children,
+}: {
+  tone: "warning" | "info" | "danger";
+  icon: IconName;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={`snotice snotice-${tone}`}
+      role={tone === "danger" ? "alert" : undefined}
+    >
+      <Icon name={icon} />
+      <span>{children}</span>
+      {action && <span className="act">{action}</span>}
+    </div>
+  );
+}

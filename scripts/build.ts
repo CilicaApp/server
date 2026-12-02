@@ -1,144 +1,28 @@
 /**
- * Builds the single `cilica-server` binary (`bun run build`), with the web editor embedded when
- * its build is at hand.
+ * Builds the single `cilica-server` binary (`bun run build`) into `dist/cilica-server`.
  *
- * The web editor is built in the app repository (`bun run build:web` there, into
- * `apps/desktop/dist-web`). The build embeds, in order: the folder in `CILICA_WEB_EDITOR_BUILD`, a
- * copy in `web-editor/` here (the Docker image's `web-editor` context), or the app release pinned
- * in `web-editor.lock.json` (downloaded and checked by `scripts/web-editor-release.ts`).
- * `bun run build:release` (`--release`) first pins the app's latest release, then embeds it, and
- * fails without one.
- *
- * This writes `dist/.build/web-editor.ts`, which imports every file of that build with
- * `{ type: "file" }` so `bun build --compile` embeds them and registers them
- * (`src/web-editor/embedded.ts`), and an entry that imports it before the server. Without a build
- * the binary is the same server without the web editor, and `/app` says it isn't installed.
+ * The binary carries the server, its migrations, the account pages and the dashboard. It doesn't
+ * carry the web editor: a server downloads that from the Cilica app's GitHub releases when an
+ * admin turns it on, and keeps it up to date (`src/web-editor/updates.ts`). To serve a local build
+ * instead, set `CILICA_WEB_EDITOR_DIR` to its folder when the server runs.
  */
-import { existsSync } from "node:fs";
-import { mkdir, readdir } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
-import { WebEditorRelease } from "./web-editor-release.ts";
+import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
-const ENTRY_DIR = join(ROOT, "dist/.build");
-const ENTRY = join(ENTRY_DIR, "entry.ts");
-const REGISTER = join(ENTRY_DIR, "web-editor.ts");
 
-/** Every file under `dir` but hidden ones, as paths relative to it, sorted. */
-async function filesUnder(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
-    .map((entry) =>
-      relative(dir, join(entry.parentPath, entry.name)).split("\\").join("/"),
-    )
-    .sort();
-}
-
-/** Whether a folder holds a web editor build. */
-function isBuild(dir: string): boolean {
-  return existsSync(join(dir, "index.html"));
-}
-
-/** Waits for `step`, or prints why it failed (written for people) and stops the build. */
-async function orExit<T>(step: Promise<T>): Promise<T> {
-  try {
-    return await step;
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
-  }
-}
-
-// ---------- The web editor's build ---------- //
-
-// A release build pins the app's latest release first, and must embed it
-const release = process.argv.includes("--release");
-const fetcher = new WebEditorRelease({ token: process.env.GITHUB_TOKEN });
-if (release) {
-  if (process.env.CILICA_WEB_EDITOR_BUILD) {
-    console.error(
-      "--release embeds the app's latest release, so unset CILICA_WEB_EDITOR_BUILD (or build without --release).",
-    );
-    process.exit(1);
-  }
-  const pinned = await orExit(fetcher.pin("latest"));
-  await WebEditorRelease.writeLock(pinned);
-  console.log(
-    `Pinned the web editor ${pinned.version} in web-editor.lock.json (commit it with the release)`,
+// The web editor used to be embedded at build time; say where that moved
+if (process.env.CILICA_WEB_EDITOR_BUILD) {
+  console.warn(
+    "CILICA_WEB_EDITOR_BUILD is no longer used: the binary doesn't embed the web editor. To serve a local build, set CILICA_WEB_EDITOR_DIR to its folder when you run the server.",
   );
 }
 
-// Pick the source: a folder given on purpose, a copy in web-editor/, then the pinned release
-const local = resolve(
-  ROOT,
-  process.env.CILICA_WEB_EDITOR_BUILD ?? "web-editor",
-);
-const lock = await orExit(WebEditorRelease.readLock());
-let source: string | null = null;
-let version: string | null = null;
-if (process.env.CILICA_WEB_EDITOR_BUILD || (!release && isBuild(local))) {
-  if (isBuild(local)) source = local;
-} else if (lock) {
-  source = await orExit(
-    fetcher.unpack(lock, join(ENTRY_DIR, "web-editor-release")),
-  );
-  version = lock.version;
-}
-const files = source ? await filesUnder(source) : [];
-if (source && files.length) {
-  console.log(
-    `Embedding the web editor ${version ?? "build"} from ${relative(ROOT, source) || source} (${files.length} files)`,
-  );
-} else if (release) {
-  console.error("The pinned web editor release has no files to embed.");
-  process.exit(1);
-} else {
-  console.log(
-    "No web editor build found: the binary won't serve /app. Pin a release (bun scripts/web-editor-release.ts pin latest) or set CILICA_WEB_EDITOR_BUILD.",
-  );
-}
-
-// ---------- The entry ---------- //
-
-const imports = files.map(
-  (path, i) =>
-    `import f${i} from ${JSON.stringify(join(source!, path))} with { type: "file" };`,
-);
-const entries = files.map(
-  (path, i) => `  ${JSON.stringify(path)}: f${i} as unknown as string,`,
-);
-const register = [
-  "// Generated by scripts/build.ts for `bun build --compile`. Don't edit.",
-  ...imports,
-  `import { embedWebEditor } from ${JSON.stringify(join(ROOT, "src/web-editor/embedded.ts"))};`,
-  "",
-  "embedWebEditor(",
-  "  {",
-  ...entries,
-  "  },",
-  `  ${JSON.stringify(version)},`,
-  ");",
-  "",
-].join("\n");
-// Static imports run in order: the build is registered before the server module starts
-const entry = [
-  "// Generated by scripts/build.ts for `bun build --compile`. Don't edit.",
-  'import "./web-editor.ts";',
-  `import ${JSON.stringify(join(ROOT, "src/main.ts"))};`,
-  "",
-].join("\n");
-await mkdir(ENTRY_DIR, { recursive: true });
-await Bun.write(REGISTER, register);
-await Bun.write(ENTRY, entry);
-
-// ---------- Compile ---------- //
-
+// Compile
 const built = Bun.spawnSync(
   [
     "bun",
     "build",
-    ENTRY,
+    join(ROOT, "src/main.ts"),
     "--compile",
     "--production",
     "--outfile",

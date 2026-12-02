@@ -277,6 +277,29 @@ export interface SettingView {
   lockedBy?: string;
 }
 
+/** What the last web editor install or check came to (`WebEditorResult` on the server). */
+export interface WebEditorResult {
+  kind: "install" | "check";
+  outcome: "installed" | "updated" | "up_to_date" | "failed";
+  version?: string;
+  message?: string;
+  at: string;
+}
+
+/** Where the web editor stands (`GET /api/admin/web-editor`, `WebEditorStatus` on the server). */
+export interface WebEditorStatus {
+  source: "folder" | "releases";
+  enabled: boolean;
+  enabledLockedBy?: string;
+  autoUpdate: boolean;
+  autoUpdateLockedBy?: string;
+  installed: { version: string; installedAt: string | null } | null;
+  checkedAt: string | null;
+  latestVersion: string | null;
+  working: { task: "install" | "check" | "waiting"; since: string } | null;
+  result: WebEditorResult | null;
+}
+
 export interface AiProvider {
   id: string;
   kind: "anthropic" | "openai_compat" | "ollama";

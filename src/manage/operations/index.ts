@@ -8,6 +8,7 @@ import { providerOperations } from "./providers.ts";
 import { systemOperations } from "./system.ts";
 import { sharingOperations } from "./sharing.ts";
 import { taskOperations } from "./tasks.ts";
+import { webEditorOperations } from "./web-editor.ts";
 
 /** Every administrative operation, served by both the management API and the admin dashboard. */
 export const OPERATIONS: AnyOperation[] = [
@@ -20,4 +21,5 @@ export const OPERATIONS: AnyOperation[] = [
   ...insightOperations,
   ...taskOperations,
   ...sharingOperations,
+  ...webEditorOperations,
 ];

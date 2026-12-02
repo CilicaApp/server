@@ -294,6 +294,22 @@ describe("when it can't open", () => {
   });
 });
 
+describe("a build in a folder", () => {
+  test("is never downloaded or updated: turning it on queues nothing, and checks are refused", async () => {
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    await services.settings.set("webEditor.enabled", true, SYSTEM);
+    const queued = await services.db
+      .sql`SELECT id FROM job WHERE queue = 'web-editor.sync'`;
+    expect(queued).toHaveLength(0);
+    expect(await services.webEditorUpdates.run("check")).toBeNull();
+    const status = await services.webEditorUpdates.status();
+    expect(status).toMatchObject({ source: "folder", installed: null });
+    await expect(
+      services.webEditorUpdates.checkNow(SYSTEM),
+    ).rejects.toMatchObject({ code: "web_editor_folder" });
+  });
+});
+
 describe("cookie sessions", () => {
   test("changes with a browser's cookie must come from this origin", async () => {
     const { cookie } = await signIn();

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import type { SecretBox } from "../crypto/secret-box.ts";
-import type { Database } from "../db/database.ts";
+import type { Database, Db } from "../db/database.ts";
 import { serverSetting } from "../db/schema/index.ts";
 import { SETTINGS, type SettingKey, type SettingValue } from "./catalog.ts";
 
@@ -18,6 +18,18 @@ export interface SettingView {
   /** Set when an environment variable fixes the value; it can't be changed here. */
   lockedBy?: string;
 }
+
+/** A transaction on the primary, as `Settings.onChange` listeners get it. */
+export type SettingTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * Runs inside the transaction that changes a setting, so whatever it writes (a job to queue, say)
+ * lands with the change or not at all.
+ */
+export type SettingListener = (
+  change: { key: SettingKey; value: unknown; actor: Actor },
+  tx: SettingTx,
+) => Promise<void>;
 
 /** Raised when a setting can't be changed. The message is written for the admin. */
 export class SettingError extends Error {
@@ -36,6 +48,7 @@ export class SettingError extends Error {
  */
 export class Settings {
   private cache = new Map<SettingKey, { value: unknown; at: number }>();
+  private readonly listeners: SettingListener[] = [];
 
   constructor(
     private readonly db: Database,
@@ -44,15 +57,21 @@ export class Settings {
     private readonly env: Record<string, string | undefined> = process.env,
   ) {}
 
-  /** The current value of a setting, falling back to its default. */
-  async get<K extends SettingKey>(key: K): Promise<SettingValue<K>> {
+  /**
+   * The current value of a setting, falling back to its default. `fresh` skips this node's cached
+   * copy, for work that must act on a change another node just made.
+   */
+  async get<K extends SettingKey>(
+    key: K,
+    { fresh = false }: { fresh?: boolean } = {},
+  ): Promise<SettingValue<K>> {
     // Environment always wins
     const fromEnv = this.fromEnv(key);
     if (fromEnv !== undefined) return fromEnv as SettingValue<K>;
 
     // Then a fresh cached copy
     const cached = this.cache.get(key);
-    if (cached && Date.now() - cached.at < CACHE_MS)
+    if (!fresh && cached && Date.now() - cached.at < CACHE_MS)
       return cached.value as SettingValue<K>;
 
     // Then the database, then the default
@@ -126,8 +145,25 @@ export class Settings {
         },
         tx,
       );
+
+      // Whatever follows from the change, in the same transaction
+      for (const listener of this.listeners)
+        await listener({ key, value: parsed.data, actor }, tx);
     });
     this.cache.delete(key);
+  }
+
+  /** Calls `listener` inside the transaction of every later change (see `SettingListener`). */
+  onChange(listener: SettingListener): void {
+    this.listeners.push(listener);
+  }
+
+  /** Whether an environment variable fixes this setting, and which one. */
+  lockedBy(key: SettingKey): string | undefined {
+    const definition: (typeof SETTINGS)[SettingKey] = SETTINGS[key];
+    return definition.env && this.env[definition.env] !== undefined
+      ? definition.env
+      : undefined;
   }
 
   /** Every setting as the dashboard shows it, with secrets reduced to whether they're set. */
