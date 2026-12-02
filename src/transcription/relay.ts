@@ -8,6 +8,7 @@ import {
   UpstreamAddressError,
   type UpstreamPolicy,
 } from "../providers/upstream.ts";
+import type { PinnedHost } from "../net/pinned-host.ts";
 import type { Admission, Metering } from "../usage/metering.ts";
 import {
   FILE_FIELDS,
@@ -171,12 +172,13 @@ export class TranscriptionRelay {
 
       // Connect upstream, then join the client to it
       const dialect = STREAM_DIALECTS[active.provider.kind]!;
-      const base = await this.checkedAddress(active);
+      const host = await this.checkedAddress(active);
       const opened = await this.connect(
         active,
+        host,
         streamTarget(
           dialect,
-          base,
+          host.url,
           url.searchParams,
           active.apiKey!,
           active.model,
@@ -307,11 +309,11 @@ export class TranscriptionRelay {
       }
 
       // Send it with the server's key
-      const base = await this.checkedAddress(active);
+      const host = await this.checkedAddress(active);
       let response: Response;
       try {
-        response = await fetch(
-          `${base.href.replace(/\/+$/, "")}/audio/transcriptions`,
+        response = await host.fetch(
+          `${host.url.href.replace(/\/+$/, "")}/audio/transcriptions`,
           {
             method: "POST",
             redirect: "manual",
@@ -443,7 +445,7 @@ export class TranscriptionRelay {
   }
 
   /** The provider's address, checked again at call time since DNS can change. */
-  private async checkedAddress(active: ActiveProvider): Promise<URL> {
+  private async checkedAddress(active: ActiveProvider): Promise<PinnedHost> {
     try {
       return await this.policy.check(
         active.baseUrl,
@@ -463,10 +465,11 @@ export class TranscriptionRelay {
   /** Opens the provider's stream with the server's key, holding its first messages for the client. */
   private connect(
     active: ActiveProvider,
+    host: PinnedHost,
     target: { url: string; headers: Record<string, string> },
   ): Promise<OpenUpstream> {
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(target.url, { headers: target.headers });
+      const socket = host.webSocket(target.url, { headers: target.headers });
       const opened: OpenUpstream = { socket, early: [], client: undefined };
       const fail = (error: HttpError) => {
         clearTimeout(timer);

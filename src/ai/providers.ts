@@ -11,6 +11,7 @@ import {
   aiProvider,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
+import type { PinnedHost } from "../net/pinned-host.ts";
 import {
   type ConnectionTest,
   type KeyView,
@@ -319,8 +320,9 @@ export class AiProviders {
       .where(eq(aiProvider.id, id));
     if (!row) throw notFound();
     const key = await this.keys.open(row.id, row.apiKey);
+    let host: PinnedHost;
     try {
-      await this.upstream.check(row.baseUrl, "http");
+      host = await this.upstream.check(row.baseUrl, "http");
     } catch (error) {
       if (error instanceof UpstreamAddressError)
         return { ok: false, message: error.message };
@@ -328,6 +330,7 @@ export class AiProviders {
     }
     return PROTOCOL_OF[row.kind] === "anthropic"
       ? testWithGet(
+          host,
           `${row.baseUrl}/v1/models?limit=1`,
           {
             "x-api-key": key ?? "",
@@ -336,6 +339,7 @@ export class AiProviders {
           row.name,
         )
       : testWithGet(
+          host,
           `${row.baseUrl}/models`,
           key ? { authorization: `Bearer ${key}` } : {},
           row.name,
@@ -520,7 +524,7 @@ export class AiProviders {
   /** Checks an address for the dashboard, turning a refusal into a 400. */
   private async checkAddress(address: string): Promise<string> {
     try {
-      const url = await this.upstream.check(address, "http");
+      const { url } = await this.upstream.check(address, "http");
       return url.href.replace(/\/+$/, "");
     } catch (error) {
       if (error instanceof UpstreamAddressError)

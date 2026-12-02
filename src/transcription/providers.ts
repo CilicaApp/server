@@ -2,6 +2,7 @@ import { asc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import type { SecretBox } from "../crypto/secret-box.ts";
+import type { PinnedHost } from "../net/pinned-host.ts";
 import type { FeatureDescriptor } from "../capabilities/capabilities.ts";
 import type { Database } from "../db/database.ts";
 import {
@@ -282,9 +283,9 @@ export class TranscriptionProviders {
       return { ok: false, message: "Add the provider's API key first." };
 
     // The address must still be allowed
-    let base: URL;
+    let host: PinnedHost;
     try {
-      base = await this.upstream.check(
+      host = await this.upstream.check(
         active.baseUrl,
         active.transport === "stream" ? "ws" : "http",
       );
@@ -297,11 +298,12 @@ export class TranscriptionProviders {
     // File providers list their models; streaming ones open a stream and end it straight away
     if (active.transport === "file")
       return testWithGet(
+        host,
         `${active.baseUrl}/models`,
         active.apiKey ? { authorization: `Bearer ${active.apiKey}` } : {},
         row.name,
       );
-    return probeStream(row, base, active.apiKey!, active.model);
+    return probeStream(row, host, active.apiKey!, active.model);
   }
 
   // ---------- Relay lookups ---------- //
@@ -372,7 +374,7 @@ export class TranscriptionProviders {
     address: string,
   ): Promise<string> {
     try {
-      const url = await this.upstream.check(
+      const { url } = await this.upstream.check(
         address,
         transportOf(kind) === "stream" ? "ws" : "http",
       );
@@ -417,17 +419,17 @@ function assertComplete(
  */
 async function probeStream(
   row: ProviderRow,
-  base: URL,
+  host: PinnedHost,
   key: string,
   model: string | null,
 ): Promise<ConnectionTest> {
   const dialect = STREAM_DIALECTS[row.kind]!;
   const probe = dialect.probe(model);
-  const url = new URL(base.href);
+  const url = new URL(host.url.href);
   url.search = probe.query;
 
   return new Promise<ConnectionTest>((resolve) => {
-    const socket = new WebSocket(url.href, { headers: dialect.auth(key) });
+    const socket = host.webSocket(url.href, { headers: dialect.auth(key) });
     const done = (result: ConnectionTest) => {
       clearTimeout(timer);
       resolve(result);

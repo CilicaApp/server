@@ -85,13 +85,13 @@ describe("provider addresses", () => {
       "private network",
     );
     expect(
-      (await relaxed.check("http://localhost:11434/v1", "http")).port,
+      (await relaxed.check("http://localhost:11434/v1", "http")).url.port,
     ).toBe("11434");
     await expect(
       relaxed.check("http://93.184.215.14/v1", "http"),
     ).rejects.toThrow("https");
     expect(
-      (await strict.check("wss://93.184.215.14/stream", "ws")).protocol,
+      (await strict.check("wss://93.184.215.14/stream", "ws")).url.protocol,
     ).toBe("wss:");
   });
 

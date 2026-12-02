@@ -6,6 +6,7 @@ import {
   UpstreamAddressError,
   type UpstreamPolicy,
 } from "../providers/upstream.ts";
+import type { PinnedHost } from "../net/pinned-host.ts";
 import type { Admission, Metering } from "../usage/metering.ts";
 import {
   ANTHROPIC_VERSION,
@@ -154,9 +155,9 @@ export class AiGateway {
     const streaming = body.stream === true;
 
     // Check the address again at call time, since DNS can change
-    let base: URL;
+    let host: PinnedHost;
     try {
-      base = await this.policy.check(provider.baseUrl, "http");
+      host = await this.policy.check(provider.baseUrl, "http");
     } catch (error) {
       if (error instanceof UpstreamAddressError)
         throw new HttpError(
@@ -181,7 +182,7 @@ export class AiGateway {
 
     let upstream: Response;
     try {
-      upstream = await fetch(this.endpoint(resolved, base), {
+      upstream = await host.fetch(this.endpoint(resolved, host.url), {
         method: "POST",
         redirect: "manual",
         signal,

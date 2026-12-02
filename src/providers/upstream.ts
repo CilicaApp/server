@@ -1,4 +1,5 @@
-import { reachOf } from "../net/private-address.ts";
+import { PinnedHost } from "../net/pinned-host.ts";
+import { resolveHost } from "../net/private-address.ts";
 
 /** Schemes a provider address may use: encrypted ones anywhere, plain ones only on private hosts. */
 const SECURE = { http: "https:", ws: "wss:" } as const;
@@ -26,13 +27,21 @@ export class UpstreamAddressError extends Error {
  *   run Ollama or a transcription server next to Cilica. There, plain `http`/`ws` is accepted too.
  * - Addresses never carry credentials, a query or a fragment.
  *
- * Callers must also never follow redirects, so a provider can't bounce a request somewhere else.
+ * Callers must also never follow redirects, so a provider can't bounce a request somewhere else,
+ * and must make the call through the `PinnedHost` the check returns, so it goes to the address
+ * that was checked rather than wherever a second DNS lookup points.
  */
 export class UpstreamPolicy {
   constructor(private readonly allowPrivate: boolean) {}
 
-  /** Parses and checks an address. Throws `UpstreamAddressError` when it isn't allowed. */
-  async check(address: string, transport: UpstreamTransport): Promise<URL> {
+  /**
+   * Parses and checks an address, and returns it pinned to the IP the check resolved. Throws
+   * `UpstreamAddressError` when it isn't allowed.
+   */
+  async check(
+    address: string,
+    transport: UpstreamTransport,
+  ): Promise<PinnedHost> {
     // Well-formed, with nothing hidden in it
     let url: URL;
     try {
@@ -52,9 +61,10 @@ export class UpstreamPolicy {
         `This provider's address must start with ${SECURE[transport]}//.`,
       );
 
-    // Private hosts only when allowed; plain schemes only on private hosts
-    if (secure && this.allowPrivate) return url;
-    const reach = await reachOf(url);
+    // Private hosts only when allowed; plain schemes only on private hosts (any address will do
+    // for an encrypted one while private hosts are allowed, so there's nothing to pin)
+    if (secure && this.allowPrivate) return new PinnedHost(url, null);
+    const { reach, address: resolved } = await resolveHost(url);
     if (reach === "unresolved")
       throw new UpstreamAddressError(
         "That provider address doesn't resolve. Check the host name.",
@@ -67,6 +77,6 @@ export class UpstreamPolicy {
       throw new UpstreamAddressError(
         `Providers on the internet must use ${SECURE[transport]}//. Plain addresses are only for servers on this machine or a private network.`,
       );
-    return url;
+    return new PinnedHost(url, resolved);
   }
 }

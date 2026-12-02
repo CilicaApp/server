@@ -1,4 +1,5 @@
 import type { SecretBox } from "../crypto/secret-box.ts";
+import type { PinnedHost } from "../net/pinned-host.ts";
 
 /** Keys shorter than this show no hint, so the hint never gives away much of the key. */
 const HINT_MIN_LENGTH = 12;
@@ -56,12 +57,13 @@ export interface ConnectionTest {
  * redirects, and says in plain words what went wrong.
  */
 export async function testWithGet(
+  host: PinnedHost,
   url: string,
   headers: Record<string, string>,
   name: string,
 ): Promise<ConnectionTest> {
   try {
-    const response = await fetch(url, {
+    const response = await host.fetch(url, {
       headers,
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),
