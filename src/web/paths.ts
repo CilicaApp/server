@@ -8,6 +8,7 @@ export const PAGE_PATHS = [
   "/signin",
   "/signup",
   "/device",
+  "/desktop-sign-in",
   "/forgot-password",
   "/reset-password",
   "/signed-in",
@@ -21,6 +22,7 @@ export type PagePath = (typeof PAGE_PATHS)[number];
  */
 const RETURN_PATHS: ReadonlySet<string> = new Set([
   "/device",
+  "/desktop-sign-in",
   "/app",
   "/unlock",
 ]);

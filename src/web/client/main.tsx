@@ -4,6 +4,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, type Capabilities, getCapabilities } from "./api.ts";
+import { DesktopSignInPage } from "./pages/DesktopSignIn.tsx";
 import { DevicePage } from "./pages/Device.tsx";
 import { GetTheAppPage } from "./pages/GetTheApp.tsx";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/Password.tsx";
@@ -21,6 +22,7 @@ const TITLES: Record<string, (server: string) => string> = {
   "/signin": (server) => `Sign in to ${server}`,
   "/signup": (server) => `Create an account on ${server}`,
   "/device": () => "Sign in to Cilica",
+  "/desktop-sign-in": () => "Sign in to Cilica",
   "/forgot-password": () => "Reset your password",
   "/reset-password": () => "Choose a new password",
   "/signed-in": (server) => `Signing in to ${server}`,
@@ -38,6 +40,8 @@ function Page({ path, params }: { path: string; params: URLSearchParams }) {
       return <SignUpPage params={params} />;
     case "/device":
       return <DevicePage params={params} />;
+    case "/desktop-sign-in":
+      return <DesktopSignInPage params={params} />;
     case "/forgot-password":
       return <ForgotPasswordPage />;
     case "/reset-password":

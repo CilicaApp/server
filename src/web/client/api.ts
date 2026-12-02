@@ -398,3 +398,27 @@ export async function answerDeviceCode(
 ): Promise<void> {
   await auth(`/device/${answer}`, { method: "POST", body: { userCode } });
 }
+
+/** The parameters the desktop app puts in a `/desktop-sign-in` link. */
+export interface DesktopSignInRequest {
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: string;
+  state: string;
+}
+
+/**
+ * Answers a sign-in request from the desktop app. Returns where to send the browser next: the
+ * app's own loopback address, which the server has checked.
+ */
+export async function answerDesktopSignIn(
+  request: DesktopSignInRequest,
+  answer: "allow" | "deny",
+): Promise<string> {
+  const data = await auth<{ redirect: string }>("/desktop/authorize", {
+    method: "POST",
+    body: { ...request, answer },
+  });
+  return data.redirect;
+}

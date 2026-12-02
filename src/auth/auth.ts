@@ -23,10 +23,11 @@ import type { EmailTemplates } from "../email/templates.ts";
 import type { PasskeyUnlock } from "../keys/passkeys.ts";
 import type { Settings } from "../settings/settings.ts";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
+import { desktopSignIn } from "./desktop-sign-in.ts";
 import { ADMIN_ROLES } from "./roles.ts";
 import { SignupPolicy } from "./signup-policy.ts";
 
-/** The OAuth client id the desktop app uses for device authorization. */
+/** The OAuth client id the desktop app uses for device authorization and redirect sign-in. */
 export const DESKTOP_CLIENT_ID = "cilica-desktop";
 
 export { ADMIN_ROLES, type AdminRole } from "./roles.ts";
@@ -87,7 +88,8 @@ export interface AuthDependencies {
  *
  * - Passwords are hashed with `Bun.password` (Argon2id).
  * - Email verification is required before a password sign-in works.
- * - The desktop app signs in through device authorization and gets a bearer token.
+ * - The desktop app signs in by redirect to a loopback address (`desktopSignIn`) and gets a
+ *   bearer token. Device authorization is still configured, but the app no longer uses it.
  * - Admin roles come from the admin plugin; its HTTP endpoints are disabled because the dashboard
  *   and management API go through the server's own service layer, and impersonation is never offered.
  * - Telemetry is off. The server never phones home.
@@ -175,6 +177,9 @@ export async function createAuth(deps: AuthDependencies) {
         // Claiming a code; overrides the plugin's 5 per 10 minutes, which stalls an office behind one address
         "/device": { window: 60, max: 30 },
         "/device/*": { window: 60, max: 30 },
+        // Redirect sign-in: one answer and one swap per sign-in
+        "/desktop/authorize": { window: 60, max: 30 },
+        "/desktop/token": { window: 60, max: 10 },
       },
     },
 
@@ -214,6 +219,8 @@ export async function createAuth(deps: AuthDependencies) {
         interval: "5s",
         validateClient: (clientId) => clientId === DESKTOP_CLIENT_ID,
       }),
+      // How the desktop app signs in
+      desktopSignIn({ clientId: DESKTOP_CLIENT_ID, codeLifetimeSeconds: 60 }),
       magicLink({
         expiresIn: 10 * 60,
         disableSignUp: true,
