@@ -17,8 +17,24 @@ import { TaskRunnerWorker } from "./tasks/task-runner-worker.ts";
 
 // ---------- Commands ---------- //
 
+/**
+ * The server this process is running, kept across `bun --hot` reloads (which run this file again)
+ * so a reload stops the previous one, with its database pools and workers, before starting anew.
+ */
+const running = globalThis as {
+  cilicaServer?: { stop(): Promise<void>; signals(): void };
+};
+
 /** Runs the configured roles until the process is told to stop. */
 async function serve(config: Config): Promise<void> {
+  // A hot reload replaces the server it left running
+  const previous = running.cilicaServer;
+  if (previous) {
+    running.cilicaServer = undefined;
+    previous.signals();
+    await previous.stop();
+  }
+
   const services = await Services.create(config);
   const { logger } = services;
   logger.info("starting cilica server", config.describe());
@@ -67,8 +83,8 @@ async function serve(config: Config): Promise<void> {
       stoppers.push(() => adminServer.stop());
     }
 
-    // A fresh server prints a one-time code for creating its owner
-    const setupCode = await new Setup(services).issueCode();
+    // A fresh server prints a one-time code for creating its owner (only nodes that serve the dashboard)
+    const setupCode = app ? await new Setup(services).issueCode() : null;
     if (setupCode)
       logger.warn(
         "this server has no owner yet; open the dashboard and use this setup code",
@@ -84,6 +100,7 @@ async function serve(config: Config): Promise<void> {
     // On shutdown, hand sockets off to other nodes first, then stop taking requests
     stoppers.push(async () => {
       await sockets.drain();
+      app?.stop();
       await server.stop();
     });
   }
@@ -115,18 +132,30 @@ async function serve(config: Config): Promise<void> {
     stoppers.push(() => services.queue.stop());
   }
 
-  // Stop gracefully on SIGTERM / SIGINT: finish in-flight work, then close connections
-  let stopping = false;
-  const shutdown = async (signal: string) => {
-    if (stopping) return;
-    stopping = true;
+  // Stopping finishes in-flight work, then closes connections (once, however often it's asked)
+  let stopped: Promise<void> | undefined;
+  const stop = () =>
+    (stopped ??= (async () => {
+      await Promise.allSettled(stoppers.map((stopper) => stopper()));
+      await services.close();
+    })());
+
+  // SIGTERM / SIGINT stop gracefully and exit
+  const onSignal = (signal: string) => {
     logger.info("stopping", { signal });
-    await Promise.allSettled(stoppers.map((stop) => stop()));
-    await services.close();
-    process.exit(0);
+    void stop().then(() => process.exit(0));
   };
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  const onTerm = () => onSignal("SIGTERM");
+  const onInt = () => onSignal("SIGINT");
+  process.on("SIGTERM", onTerm);
+  process.on("SIGINT", onInt);
+  running.cilicaServer = {
+    stop,
+    signals: () => {
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onInt);
+    },
+  };
 }
 
 /** Applies migrations and exits. */
@@ -177,7 +206,7 @@ try {
     }
     default:
       console.error(
-        `Unknown command "${command}". Use serve, migrate or keygen.`,
+        `Unknown command "${command}". Use serve, migrate, keygen, setup-code or healthcheck.`,
       );
       process.exit(2);
   }

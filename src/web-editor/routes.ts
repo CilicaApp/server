@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import type { DevReload } from "../http/dev-reload.ts";
 import type { Config } from "../config.ts";
 import type { AppEnv } from "../http/app.ts";
 import { HttpError } from "../http/errors.ts";
@@ -92,6 +93,8 @@ export class WebEditor {
   constructor(
     private readonly services: Services,
     private readonly pages: WebPages,
+    /** Development: the live reload whose script the editor's page loads. */
+    private readonly reload?: DevReload,
   ) {}
 
   /** The access rules, shared with the device middleware. */
@@ -201,10 +204,13 @@ export class WebEditor {
     const nonce = Buffer.from(
       crypto.getRandomValues(new Uint8Array(18)),
     ).toString("base64");
-    const html = (await file.body.text()).replace(
+    let html = (await file.body.text()).replace(
       "<head>",
       `<head><meta name="cilica-style-nonce" content="${nonce}">`,
     );
+
+    // In development the page also loads the live reload script (same-origin, so the CSP holds)
+    if (this.reload) html = this.reload.inject(html);
     return new Response(html, {
       headers: {
         ...isolationHeaders(),

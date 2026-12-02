@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
@@ -20,6 +21,7 @@ import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
 import { linkRoutes, shareRoutes } from "../sharing/routes.ts";
 import { CLIENT_IP_HEADER, ClientAddress } from "./client-ip.ts";
 import { sameOriginWrites } from "./origin.ts";
+import { DevReload } from "./dev-reload.ts";
 import { type ErrorBody, HttpError } from "./errors.ts";
 
 /** Per-request values shared by middleware and handlers. */
@@ -37,11 +39,16 @@ const DEFAULT_BODY_LIMIT = 1024 * 1024;
  * errors, Better Auth, the capabilities document and health checks. Feature modules add their
  * routes through `mount`.
  */
+/** The server's source folder, where the browser apps' sources live. */
+const SOURCE_DIR = join(import.meta.dir, "..");
+
 export class HttpApp {
   readonly hono = new Hono<AppEnv>();
   readonly pages: WebPages;
   /** The admin dashboard's pages, unless `CILICA_ADMIN_ENABLED=false` turned it off. */
   readonly adminPages: AdminPages | undefined;
+  /** Development: the live reload whose open streams `stop` closes. */
+  private readonly reload: DevReload | undefined;
 
   constructor(private readonly services: Services) {
     const { config, logger } = services;
@@ -132,6 +139,26 @@ export class HttpApp {
       return c.json({ ok }, ok ? 200 : 503);
     });
 
+    // Development (not tests): open pages reload when their sources or the web editor's build change
+    const reload =
+      config.env.NODE_ENV === "development"
+        ? DevReload.start([
+            { dir: join(SOURCE_DIR, "web/client") },
+            { dir: join(SOURCE_DIR, "admin/client") },
+            // Vite writes index.html last, so a rebuild is complete once it changes
+            ...(config.env.CILICA_WEB_EDITOR_DIR
+              ? [
+                  {
+                    dir: config.env.CILICA_WEB_EDITOR_DIR,
+                    only: (path: string) => path === "index.html",
+                  },
+                ]
+              : []),
+          ])
+        : undefined;
+    this.reload = reload;
+    if (reload) app.route("/", reload.routes());
+
     // Public description of this server
     app.get("/.well-known/cilica", async (c) => {
       c.header("cache-control", "public, max-age=60");
@@ -194,20 +221,32 @@ export class HttpApp {
     app.route("/api/manage/v1", management.apiKeyRoutes());
     if (config.adminOrigin) {
       app.route("/api/admin", management.adminRoutes());
-      this.adminPages = new AdminPages({ development: config.isDevelopment });
+      this.adminPages = new AdminPages({
+        development: config.isDevelopment,
+        reload,
+      });
       app.route("/", this.adminPages.routes());
     }
 
     // Account pages people see in a browser: sign in, device approval, password reset, welcome
-    this.pages = new WebPages({ development: config.isDevelopment });
+    this.pages = new WebPages({ development: config.isDevelopment, reload });
 
     // The web editor at /app, for plan holders (it explains itself through the account pages)
-    app.route("/", new WebEditor(services, this.pages).routes());
+    app.route("/", new WebEditor(services, this.pages, reload).routes());
     app.route("/", this.pages.routes());
   }
 
   /** Mounts a feature module's routes under `path`. */
   mount(path: string, routes: Hono<AppEnv>): void {
     this.hono.route(path, routes);
+  }
+
+  /**
+   * Ends what would keep a graceful stop waiting: development's live reload streams never finish
+   * on their own, so `server.stop()` would wait on them forever (a `bun --hot` reload hung with a
+   * page open). Call before stopping the server; the pages reconnect to whatever runs next.
+   */
+  stop(): void {
+    this.reload?.stop();
   }
 }

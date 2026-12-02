@@ -1,4 +1,5 @@
 import type { HTMLBundle, Server } from "bun";
+import type { DevReload } from "../http/dev-reload.ts";
 import { HttpError } from "../http/errors.ts";
 
 // ---------- Headers ---------- //
@@ -50,7 +51,8 @@ interface BundledFile {
  * so an app served under another path (`/admin`) has those links rewritten to sit under it.
  *
  * In production each file is fetched once and kept in memory; in development the bundle is
- * rebuilt on every load so edits show up on refresh.
+ * rebuilt on every load and the document loads `DevReload`'s script, so edits show up by
+ * themselves.
  */
 export class HtmlBundle {
   private internal: Server<undefined> | undefined;
@@ -62,6 +64,8 @@ export class HtmlBundle {
       development: boolean;
       /** Path the app and its assets are served under, without a trailing slash. Empty for the root. */
       base: string;
+      /** Development: the live reload whose script the document loads. */
+      reload?: DevReload;
     },
   ) {}
 
@@ -69,7 +73,13 @@ export class HtmlBundle {
   async document(): Promise<Response> {
     const file = await this.file("/");
     if (!file) throw pageUnavailable();
-    return new Response(file.body, {
+
+    // In development the page also loads the live reload script
+    const reload = this.options.reload;
+    const body = reload
+      ? reload.inject(new TextDecoder().decode(file.body))
+      : file.body;
+    return new Response(body, {
       headers: {
         "content-type": file.type,
         "content-security-policy": PAGE_CSP,
@@ -136,9 +146,14 @@ export class HtmlBundle {
   private server(): Server<undefined> {
     if (!this.internal) {
       this.internal = Bun.serve({
+        // Under `bun --hot`, servers with the same id are reloaded in place, and the generated id
+        // comes from this line, so every bundle would share one server and the last page loaded
+        // would win (`/admin` serving the account pages). Each app gets its own id instead
+        id: `html-bundle:${this.options.base || "/"}`,
         hostname: "127.0.0.1",
         port: 0,
-        // No hot reloading: it would inject an inline script and a WebSocket the CSP doesn't allow
+        // No hot reloading: it would inject an inline script and a WebSocket the CSP doesn't allow.
+        // Live reload (`DevReload`) reloads the page instead
         development: this.options.development ? { hmr: false } : false,
         routes: { "/": this.page },
         fetch: () => new Response(null, { status: 404 }),

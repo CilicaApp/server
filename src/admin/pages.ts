@@ -2,6 +2,7 @@ import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import type { Config } from "../config.ts";
 import type { AppEnv } from "../http/app.ts";
+import { DEV_RELOAD_BASE, type DevReload } from "../http/dev-reload.ts";
 import { HttpError } from "../http/errors.ts";
 import { ASSET_ROUTE, HtmlBundle } from "../web/bundle.ts";
 import page from "./client/index.html";
@@ -23,7 +24,7 @@ const SUPPORT_PATHS = ["/api/auth", "/api/setup", "/healthz"];
 export class AdminPages {
   private readonly bundle: HtmlBundle;
 
-  constructor(options: { development: boolean }) {
+  constructor(options: { development: boolean; reload?: DevReload }) {
     this.bundle = new HtmlBundle(page, { ...options, base: ADMIN_BASE });
   }
 
@@ -62,8 +63,12 @@ export function adminExposure(config: Config): MiddlewareHandler<AppEnv> {
       (c.env as { port?: number } | undefined)?.port === adminPort;
     const path = c.req.path;
     const adminPath = ADMIN_PATHS.some((prefix) => within(path, prefix));
+    // Live reload answers on both ports, and only exists in development
+    const devPath = within(path, DEV_RELOAD_BASE);
     const allowed = onAdminPort
-      ? adminPath || SUPPORT_PATHS.some((prefix) => within(path, prefix))
+      ? adminPath ||
+        devPath ||
+        SUPPORT_PATHS.some((prefix) => within(path, prefix))
       : !adminPath;
     if (!allowed)
       throw new HttpError(404, "not_found", "There's nothing at this address.");

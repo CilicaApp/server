@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import type { DevReload } from "../http/dev-reload.ts";
 import type { AppEnv } from "../http/app.ts";
 import { ASSET_ROUTE, HtmlBundle } from "./bundle.ts";
 import page from "./client/index.html";
@@ -14,7 +15,7 @@ export { PAGE_CSP } from "./bundle.ts";
 export class WebPages {
   private readonly bundle: HtmlBundle;
 
-  constructor(options: { development: boolean }) {
+  constructor(options: { development: boolean; reload?: DevReload }) {
     this.bundle = new HtmlBundle(page, { ...options, base: "" });
   }
 

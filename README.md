@@ -15,7 +15,7 @@ bun install
 bun run dev
 ```
 
-The server listens on port 8080 and applies database migrations on start.
+The server listens on port 8080 and applies database migrations on start. With `NODE_ENV=development`, open pages reload by themselves: the account pages and the dashboard when their sources change, the web editor when its build finishes (see Web editor), and every page after a server code change. A same-origin script (`/__dev/reload.js`) listens on `/__dev/reload`, so the pages' CSPs are the same as in production; it's never served outside development.
 
 ## Configuration
 
@@ -42,7 +42,7 @@ Every server can serve Cilica in the browser at `/app` for people whose plan inc
 
 The web editor is built in the app repository (`bun run build:web` there, into `apps/desktop/dist-web`). The server finds it:
 
-- **In development, or on disk:** set `CILICA_WEB_EDITOR_DIR` to that folder. Rebuild the app (`vite build --mode web --watch` keeps it current) and reload.
+- **In development, or on disk:** set `CILICA_WEB_EDITOR_DIR` to that folder. In the app repository, `bun run watch:web` rebuilds it on every change, and open pages reload when each build finishes.
 - **In the single binary:** `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` embeds it (or copy the folder to `web-editor/` here first).
 - **In the Docker image:** `docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .`
 

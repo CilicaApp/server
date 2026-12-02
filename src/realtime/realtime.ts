@@ -280,7 +280,10 @@ export class Realtime {
     };
   }
 
-  /** Asks every connection to reconnect elsewhere, spread over a few seconds, then closes them. */
+  /**
+   * Asks every connection to reconnect elsewhere, spread over a few seconds, then closes them.
+   * The hub stays open; `Services.close` closes it.
+   */
   async drain(): Promise<void> {
     for (const ws of this.connections) {
       ws.send(
@@ -291,7 +294,6 @@ export class Realtime {
       );
       ws.close(1001, "Server restarting");
     }
-    await this.hub.close();
   }
 
   /** Handles one frame from a device. */
