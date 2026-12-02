@@ -501,7 +501,7 @@ Templates are plain text first, with an HTML version of the same words and the l
 ## 8. Security and privacy summary for this area
 
 - The server never sees note content or encryption keys; resetting a password or two-factor never touches keys (the reset email says so).
-- Passwords are Argon2id through `Bun.password`. Tokens, cookies, passwords, two-factor secrets, passkey material and setup codes are never logged, returned or audited. `Logger` redacts fields whose names contain `password`, `secret`, `token`, `authorization`, `cookie`, `key` and others, and fingerprints `email` fields (`src/logger.ts`).
+- Passwords are Argon2id through `Bun.password`. Tokens, cookies, passwords, two-factor secrets, passkey material and setup codes are never logged, returned or audited. `Logger` redacts fields whose names contain `password`, `secret`, `token`, `authorization`, `cookie`, `key` and others, and fingerprints `email` fields and any value that is an email address (`src/logger.ts`).
 - Secret settings and queued emails are sealed with `SecretBox`, each bound to its context.
 - Better Auth reads the client address only from `x-cilica-client-ip`, which the server sets itself.
 - Admin endpoints of the Better Auth admin plugin stay disabled; impersonation is never available.

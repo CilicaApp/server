@@ -39,6 +39,12 @@ const SECRET_FIELDS = [
 const EMAIL_FIELDS = ["email"];
 
 /**
+ * A string value that is an email address on its own, fingerprinted whatever its field is called
+ * (a mail's `to`, an invite's `recipient`). URLs with credentials (`user@host/…`) don't match.
+ */
+const EMAIL_VALUE = /^[^\s@/:<>]+@[^\s@/:<>]+\.[^\s@/:<>]+$/;
+
+/**
  * Structured JSON logger with redaction built in.
  *
  * Logs never contain content, keys, tokens or plain email addresses (plan §16). Redaction is by
@@ -127,6 +133,9 @@ export function redact(
   // Errors keep their name and message, never their attached properties
   if (value instanceof Error)
     return { name: value.name, message: value.message };
+  // Addresses are fingerprinted by what they look like, not only by field name
+  if (key && typeof value === "string" && EMAIL_VALUE.test(value.trim()))
+    return fingerprint(value, key);
   if (depth > 6 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value))
     return value.map((item) => redact(item, key, depth + 1));

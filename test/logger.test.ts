@@ -20,6 +20,9 @@ test("secrets, content and plain emails never reach a log line", () => {
     recoveryWrap: "MARKER-8",
     wrapped: "MARKER-9",
     sealedKeys: "MARKER-10",
+    to: "marker11@example.com",
+    recipients: ["marker12@example.com"],
+    url: "https://example.com/path",
   });
 
   const output = lines.join("\n");
@@ -34,10 +37,13 @@ test("secrets, content and plain emails never reach a log line", () => {
     "MARKER-8",
     "MARKER-9",
     "MARKER-10",
+    "marker11@example.com",
+    "marker12@example.com",
   ]) {
     expect(output).not.toContain(marker);
   }
   expect(output).toContain("email:");
+  expect(output).toContain("https://example.com/path");
 });
 
 test("levels below the threshold are dropped", () => {
