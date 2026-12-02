@@ -25,6 +25,12 @@ const running = globalThis as {
   cilicaServer?: { stop(): Promise<void>; signals(): void };
 };
 
+/**
+ * Paths whose requests wait on an AI or transcription provider. Bun's idle timeout is lifted for
+ * them; the gateway's and relay's own timeouts end a provider that never answers.
+ */
+const WAITS_ON_PROVIDER = ["/api/v1/ai/", "/api/v1/transcribe/"];
+
 /** Runs the configured roles until the process is told to stop. */
 async function serve(config: Config): Promise<void> {
   // A hot reload replaces the server it left running
@@ -61,6 +67,10 @@ async function serve(config: Config): Promise<void> {
           ? sockets.upgrade(request, server)
           : null;
         if (upgraded !== null) return upgraded;
+        // AI replies and file transcriptions can go quiet for longer than Bun's 10 s idle timeout
+        // (a slow first token); their own upstream timeouts bound them instead
+        if (WAITS_ON_PROVIDER.some((prefix) => pathname.startsWith(prefix)))
+          server.timeout(request, 0);
         if (app) return app.hono.fetch(request, server);
         return pathname === "/healthz"
           ? Response.json({ ok: true })

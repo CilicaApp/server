@@ -51,7 +51,7 @@ There is **no failover between providers**. Each model belongs to exactly one pr
    - 2xx: the body is relayed through a `ReadableStream` that feeds every chunk to a `UsageMeter`. When the stream ends, is cancelled by the client, or errors, `settle()` runs once: it updates the breaker, releases the slot, and records usage with `Metering.record`.
 6. Response headers: only `content-type`, `retry-after` and `request-id` from upstream, plus `cache-control: no-store` and, when the account is at 80% or more of its quota, `x-cilica-usage-warning: <percent>`.
 
-Timeouts: 60 s for a streamed reply to start (`STREAM_HEADERS_TIMEOUT_MS`), 10 minutes for a non-streamed reply to start, 15 minutes for the whole request. The upstream request is also aborted when the client disconnects (`request.signal`).
+Timeouts: 60 s for a streamed reply to start (`STREAM_HEADERS_TIMEOUT_MS`), 10 minutes for a non-streamed reply to start, 15 minutes for the whole request. The upstream request is also aborted when the client disconnects (`request.signal`). Bun's 10 s idle timeout is lifted for requests under `/api/v1/ai/` and `/api/v1/transcribe/` (`WAITS_ON_PROVIDER` in `src/main.ts`), so a slow first token or a long pause doesn't cut the reply off; these timeouts bound them instead.
 
 ### Metering a reply
 
