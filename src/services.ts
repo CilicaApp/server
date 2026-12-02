@@ -24,6 +24,7 @@ import { WebEditorAccess } from "./web-editor/access.ts";
 import { WebEditorFiles } from "./web-editor/files.ts";
 import { Settings } from "./settings/settings.ts";
 import { type BlobStore, createBlobStore } from "./storage/blob-store.ts";
+import { SpaceEraser } from "./sync/erase.ts";
 import { Sync } from "./sync/sync.ts";
 import { type Hub, LocalHub, ValkeyHub } from "./realtime/hub.ts";
 import { Realtime } from "./realtime/realtime.ts";
@@ -226,6 +227,7 @@ export class Services implements ServiceParts {
     // Encrypted sync data
     const blobStore = await createBlobStore(config);
     const sync = new Sync(db, entitlements, blobStore);
+    const spaces = new SpaceEraser(db, blobStore);
 
     // Links people open without an account
     const links = await LinkAccess.create(
@@ -262,7 +264,7 @@ export class Services implements ServiceParts {
     const apiKeys = new ApiKeys(db, box, audit);
     const planAdmin = new PlanAdmin(db, audit);
     const organizations = new Organizations(db, entitlements, audit);
-    const purge = new AccountPurge(db, auth, blobStore, queue, audit);
+    const purge = new AccountPurge(db, auth, spaces, queue, audit);
 
     // Entitlement changes reach the affected devices at once, and subscribed services
     planAdmin.onChange(async (userIds, change) => {

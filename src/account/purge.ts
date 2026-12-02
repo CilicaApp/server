@@ -1,20 +1,11 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import type { Auth } from "../auth/auth.ts";
 import type { Database } from "../db/database.ts";
-import {
-  entitlement,
-  space,
-  syncBlob,
-  syncDoc,
-  syncDocUpdate,
-  syncRecord,
-  user,
-} from "../db/schema/index.ts";
+import { entitlement, space, user } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { JobQueue } from "../jobs/queue.ts";
-import type { BlobStore } from "../storage/blob-store.ts";
-import { blobKey } from "../sync/sync.ts";
+import type { SpaceEraser } from "../sync/erase.ts";
 
 /** Queue for account deletion. */
 const QUEUE = "account.purge";
@@ -32,7 +23,7 @@ export class AccountPurge {
   constructor(
     private readonly db: Database,
     private readonly auth: Auth,
-    private readonly blobs: BlobStore,
+    private readonly spaces: SpaceEraser,
     private readonly queue: JobQueue,
     private readonly audit: AuditLog,
   ) {}
@@ -81,29 +72,7 @@ export class AccountPurge {
         .where(eq(space.ownerId, userId))
     ).map((row) => row.id);
 
-    if (spaces.length > 0) {
-      // Files and large snapshots in blob storage
-      const blobs = await this.db.primary
-        .select({ id: syncBlob.id, spaceId: syncBlob.spaceId })
-        .from(syncBlob)
-        .where(inArray(syncBlob.spaceId, spaces));
-      for (const blob of blobs)
-        await this.blobs.delete(blobKey(blob.spaceId, blob.id));
-      const snapshots = await this.db.primary
-        .select({ key: syncDoc.snapshotBlob })
-        .from(syncDoc)
-        .where(inArray(syncDoc.spaceId, spaces));
-      for (const snapshot of snapshots)
-        if (snapshot.key) await this.blobs.delete(snapshot.key);
-
-      // Partitioned tables have no foreign keys, so clear them by space
-      await this.db.primary
-        .delete(syncDocUpdate)
-        .where(inArray(syncDocUpdate.spaceId, spaces));
-      await this.db.primary
-        .delete(syncRecord)
-        .where(inArray(syncRecord.spaceId, spaces));
-    }
+    await this.spaces.erase(spaces);
 
     // Entitlements point at the account by id only; everything else cascades from the account
     await this.db.primary
