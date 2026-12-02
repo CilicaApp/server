@@ -390,6 +390,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
   // Removing a device
   routes.delete("/devices/:id", device, async (c) => {
     await keys.revoke(c.get("user").id, c.get("deviceId"), c.req.param("id"));
+    await services.realtime.revoke({ deviceId: c.req.param("id") });
     return c.json({ ok: true });
   });
 

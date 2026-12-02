@@ -525,6 +525,7 @@ export class Keys {
         "keys_missing",
       );
     await this.assertCertificate(userId, keys.signPk, input);
+    await this.assertNewDevice(input.id);
 
     await this.db.primary.transaction(async (tx) => {
       await tx.insert(device).values({

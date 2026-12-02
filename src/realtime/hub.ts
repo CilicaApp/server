@@ -29,10 +29,12 @@ export interface Hub {
 
 /**
  * Access that ended, for every node to apply to its own sockets: a member left a space (or the
- * space went), or a link was turned off.
+ * space went), a link was turned off, or a device was removed.
  */
 export type Revocation =
-  { spaceId: string; userId?: string } | { linkId: string };
+  | { spaceId: string; userId?: string }
+  | { linkId: string }
+  | { deviceId: string };
 
 /** In-process fan-out for a single node. */
 export class LocalHub implements Hub {

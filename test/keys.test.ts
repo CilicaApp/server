@@ -242,6 +242,14 @@ describe("recovery", () => {
     expect(
       (await api("/spaces", tokenC, { device: deviceC.json.id })).status,
     ).toBe(200);
+
+    // Registering the same device id again is a clear conflict
+    const again = await api("/devices/recovered", tokenC, {
+      method: "POST",
+      json: deviceC.json,
+    });
+    expect(again.status).toBe(409);
+    expect((await body(again)).error.code).toBe("device_exists");
   });
 });
 

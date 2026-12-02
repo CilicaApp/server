@@ -155,7 +155,7 @@ export class Realtime {
 
   /**
    * Ends live access that was taken away, on every node: a member's (or everyone's) in a space,
-   * or every session through a link. The server's own checks already refuse them; this stops what
+   * every session through a link, or every connection of a removed device. The server's own checks already refuse them; this stops what
    * is still subscribed.
    */
   async revoke(message: Revocation): Promise<void> {
@@ -169,6 +169,13 @@ export class Realtime {
       if ("linkId" in message) {
         if (ws.data.linkId === message.linkId)
           ws.close(ACCESS_ENDED, "This link was turned off");
+        continue;
+      }
+
+      // A removed device loses every connection it has
+      if ("deviceId" in message) {
+        if (!ws.data.linkId && ws.data.deviceId === message.deviceId)
+          ws.close(ACCESS_ENDED, "This device was removed from the account");
         continue;
       }
 

@@ -224,4 +224,29 @@ describe("realtime", () => {
     );
     c.socket.close();
   });
+
+  test("removing a device closes its open connections", async () => {
+    // A second account, so removing its device leaves the shared one alone
+    const other = await readyAccount(server);
+    const { ticket } = await body(
+      await other.api("/realtime/ticket", { method: "POST" }),
+    );
+    const socket = new WebSocket(
+      `ws://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
+    );
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    const closed = new Promise<number>((resolve) => {
+      socket.onclose = (event) => resolve(event.code);
+    });
+
+    // Removing it ends the connection rather than waiting for it to drop
+    const removed = await other.api(`/devices/${other.deviceId}`, {
+      method: "DELETE",
+    });
+    expect(removed.status).toBe(200);
+    expect(await closed).toBe(4403);
+  });
 });
