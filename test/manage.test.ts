@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SYSTEM } from "../src/audit/audit-log.ts";
+import { eq } from "drizzle-orm";
 import { hmacHex, sha256Hex } from "../src/crypto/secret-box.ts";
+import { webhookDelivery } from "../src/db/schema/index.ts";
+import type { Scope } from "../src/manage/scopes.ts";
+import { entitlementInputSchema } from "../src/plans/plan-admin.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 
 const server = await createTestServer({
@@ -323,19 +327,81 @@ describe("webhooks", () => {
     await services.queue.stop();
     receiver.stop(true);
 
-    // Verify the signature as a receiver would
+    // Verify the signature as a receiver would: Standard Webhooks libraries decode the secret
+    // after `whsec_` as standard base64, which `atob` does strictly
     const delivery = received[0]!;
     const signed = `${delivery.headers.get("webhook-id")}.${delivery.headers.get("webhook-timestamp")}.${delivery.body}`;
-    const expected = new Bun.CryptoHasher(
-      "sha256",
-      Buffer.from(secret.slice(6), "base64url"),
-    )
+    const expected = new Bun.CryptoHasher("sha256", standardKey(secret))
       .update(signed)
       .digest("base64");
     expect(delivery.headers.get("webhook-signature")).toBe(`v1,${expected}`);
     expect(JSON.parse(delivery.body).data.accountId).toBe("a1");
     await services.webhooks.remove(id, SYSTEM);
   }, 15_000);
+
+  test("account.created is sent once for every new account, however it was made", async () => {
+    const { id } = await services.webhooks.create(
+      {
+        url: "https://hooks.example.com/accounts",
+        events: ["account.created"],
+      },
+      SYSTEM,
+    );
+    /** The account.created payloads queued for this endpoint for `email`. */
+    const sentFor = async (email: string) =>
+      (
+        await services.db.primary
+          .select({ payload: webhookDelivery.payload })
+          .from(webhookDelivery)
+          .where(eq(webhookDelivery.endpointId, id))
+      )
+        .map((row) => row.payload as { type: string; data: { email: string } })
+        .filter((payload) => payload.data.email === email);
+
+    // Someone signing up themselves
+    await services.settings.set("signup.policy", "open", SYSTEM);
+    const selfEmail = uniqueEmail("self");
+    const signedUp = await request("/api/auth/sign-up/email", {
+      method: "POST",
+      json: {
+        email: selfEmail,
+        password: "correct horse battery",
+        name: "Self",
+      },
+    });
+    await services.settings.set("signup.policy", "invite", SYSTEM);
+    expect(signedUp.status).toBe(200);
+
+    // An account made through the API
+    const apiEmail = uniqueEmail("api");
+    const made = await manage("/accounts", {
+      method: "POST",
+      json: { email: apiEmail, name: "Api", sendSignInLink: false },
+    });
+    expect(made.status).toBe(201);
+
+    for (const email of [selfEmail, apiEmail]) {
+      const sent = await sentFor(email);
+      expect(sent.length).toBe(1);
+      expect(sent[0]!.type).toBe("account.created");
+    }
+    await services.webhooks.remove(id, SYSTEM);
+  });
+
+  test("every signing secret decodes as standard base64", async () => {
+    const { id, secret } = await services.webhooks.create(
+      { url: "https://hooks.example.com/cilica", events: ["account.created"] },
+      SYSTEM,
+    );
+    const secrets = [secret];
+    for (let i = 0; i < 40; i++)
+      secrets.push((await services.webhooks.rotateSecret(id, SYSTEM)).secret);
+    for (const each of secrets) {
+      expect(each).toMatch(/^whsec_[A-Za-z0-9+/]{32}$/);
+      expect(standardKey(each).length).toBe(24);
+    }
+    await services.webhooks.remove(id, SYSTEM);
+  });
 });
 
 describe("first-run setup", () => {
