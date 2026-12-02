@@ -2,7 +2,7 @@ import { and, asc, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import { SignupPolicy } from "../auth/signup-policy.ts";
 import { ROLE, verifyLinkCertificate } from "../crypto/signatures.ts";
-import type { Database } from "../db/database.ts";
+import type { Database, Db } from "../db/database.ts";
 import {
   accountKey,
   accountRotation,
@@ -742,6 +742,7 @@ export class Sharing {
       );
     if (found) {
       const added = await db.transaction(async (tx) => {
+        await this.assertRoom(spaceId, tx);
         const rows = await tx
           .insert(spaceMember)
           .values({
@@ -863,14 +864,20 @@ export class Sharing {
     role: number,
   ) {
     const db = this.deps.db.primary;
-    const open = await db
-      .select({ id: spaceInvite.id })
-      .from(spaceInvite)
-      .where(and(eq(spaceInvite.spaceId, spaceId), openInvite()));
     const days = await this.deps.settings.get("sharing.inviteDays");
     const expiresAt = new Date(Date.now() + days * DAY);
 
     const [row] = await db.transaction(async (tx) => {
+      // Lock the space so invites sent at the same time are counted one after another
+      await tx
+        .select({ id: space.id })
+        .from(space)
+        .where(eq(space.id, spaceId))
+        .for("update");
+      const open = await tx
+        .select({ id: spaceInvite.id })
+        .from(spaceInvite)
+        .where(and(eq(spaceInvite.spaceId, spaceId), openInvite()));
       const existing = await tx
         .update(spaceInvite)
         .set({ role, expiresAt })
@@ -984,8 +991,29 @@ export class Sharing {
         "The key's role doesn't match theirs.",
         "bad_grant",
       );
+    await this.assertSignedGrant(ownerId, deviceId, spaceId, input);
+    await this.saveGrant(db, deviceId, spaceId, input);
+    await this.deps.realtime.sharesChanged(input.userId);
+  }
+
+  /** Checks a grant is signed by the owner's current device for this space and epoch. */
+  private async assertSignedGrant(
+    ownerId: string,
+    deviceId: string,
+    spaceId: string,
+    input: GrantInput & { epoch: number },
+  ): Promise<void> {
     const actor = await this.deps.keys.currentDevice(ownerId, deviceId);
     await this.deps.keys.assertGrant(spaceId, input.epoch, input, actor);
+  }
+
+  /** Stores a checked grant, replacing any for the same person and epoch. */
+  private async saveGrant(
+    db: Db,
+    deviceId: string,
+    spaceId: string,
+    input: GrantInput & { epoch: number },
+  ): Promise<void> {
     await db
       .insert(spaceGrant)
       .values({
@@ -1006,10 +1034,12 @@ export class Sharing {
           signature: input.signature,
         },
       });
-    await this.deps.realtime.sharesChanged(input.userId);
   }
 
-  /** The owner changes someone's role, with a grant signed for the new role. */
+  /**
+   * The owner changes someone's role, with a grant signed for the new role. The grant is checked
+   * first, and the role and grant change together.
+   */
   async setRole(
     ownerId: string,
     deviceId: string,
@@ -1020,6 +1050,12 @@ export class Sharing {
     assertShareable(input.role);
     if (input.userId === shared.ownerId)
       throw HttpError.badRequest("Transfer ownership to change your own role.");
+    if (input.epoch !== shared.epoch)
+      throw HttpError.conflict(
+        "This note's key changed at the same time. Sync and try again.",
+        "epoch_conflict",
+      );
+    await this.assertSignedGrant(ownerId, deviceId, spaceId, input);
     const db = this.deps.db.primary;
     await db.transaction(async (tx) => {
       const [before] = await tx
@@ -1053,8 +1089,9 @@ export class Sharing {
         },
         tx,
       );
+      await this.saveGrant(tx, deviceId, spaceId, input);
     });
-    await this.grant(ownerId, deviceId, spaceId, input);
+    await this.deps.realtime.sharesChanged(input.userId);
   }
 
   /**
@@ -1582,13 +1619,18 @@ export class Sharing {
     for (const row of rows) await this.accept([row.invite], row.userId);
   }
 
-  /** Makes `userId` a member of each invite's space, and closes the invites. */
+  /**
+   * Makes `userId` a member of each invite's space, and closes the invites. A note that's full is
+   * skipped, and its invite stays open.
+   */
   private async accept(
     invites: Array<typeof spaceInvite.$inferSelect>,
     userId: string,
   ): Promise<void> {
     for (const invite of invites) {
-      await this.deps.db.primary.transaction(async (tx) => {
+      const joined = await this.deps.db.primary.transaction(async (tx) => {
+        // A full note leaves the invite open until someone leaves
+        if (!(await this.hasRoom(invite.spaceId, tx))) return false;
         await tx
           .insert(spaceMember)
           .values({
@@ -1602,8 +1644,9 @@ export class Sharing {
           .update(spaceInvite)
           .set({ acceptedBy: userId, acceptedAt: new Date() })
           .where(eq(spaceInvite.id, invite.id));
+        return true;
       });
-      await this.deps.realtime.sharesChanged(invite.invitedBy);
+      if (joined) await this.deps.realtime.sharesChanged(invite.invitedBy);
     }
   }
 
@@ -1651,13 +1694,32 @@ export class Sharing {
     return rows.map((row) => row.userId);
   }
 
-  /** Refuses a new person once a note has as many as it can. */
-  private async assertRoom(spaceId: string): Promise<void> {
-    const [row] = await this.deps.db.primary
+  /**
+   * Whether a note has room for one more person. Inside a transaction it locks the space row, so
+   * people added at the same time are counted one after another.
+   */
+  private async hasRoom(
+    spaceId: string,
+    db: Db = this.deps.db.primary,
+  ): Promise<boolean> {
+    await db
+      .select({ id: space.id })
+      .from(space)
+      .where(eq(space.id, spaceId))
+      .for("update");
+    const [row] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(spaceMember)
       .where(eq(spaceMember.spaceId, spaceId));
-    if ((row?.count ?? 0) >= MAX_MEMBERS)
+    return (row?.count ?? 0) < MAX_MEMBERS;
+  }
+
+  /** Refuses a new person once a note has as many as it can. */
+  private async assertRoom(
+    spaceId: string,
+    db: Db = this.deps.db.primary,
+  ): Promise<void> {
+    if (!(await this.hasRoom(spaceId, db)))
       throw HttpError.conflict(
         `A note can be shared with up to ${MAX_MEMBERS} people.`,
         "too_many_people",
