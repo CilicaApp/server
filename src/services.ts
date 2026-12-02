@@ -9,6 +9,7 @@ import { type Auth, createAuth } from "./auth/auth.ts";
 import { AuthRateLimitStore } from "./auth/rate-limit-store.ts";
 import { Capabilities } from "./capabilities/capabilities.ts";
 import type { Config } from "./config.ts";
+import { Reseal } from "./crypto/reseal.ts";
 import { deriveKey, SecretBox } from "./crypto/secret-box.ts";
 import { Database } from "./db/database.ts";
 import { Mailer } from "./email/mailer.ts";
@@ -72,6 +73,7 @@ export interface ServiceParts {
   planAdmin: PlanAdmin;
   organizations: Organizations;
   purge: AccountPurge;
+  reseal: Reseal;
   limiter: Limiter;
   metering: Metering;
   aiProviders: AiProviders;
@@ -120,6 +122,7 @@ export class Services implements ServiceParts {
   declare readonly planAdmin: PlanAdmin;
   declare readonly organizations: Organizations;
   declare readonly purge: AccountPurge;
+  declare readonly reseal: Reseal;
   declare readonly limiter: Limiter;
   declare readonly metering: Metering;
   declare readonly aiProviders: AiProviders;
@@ -265,6 +268,12 @@ export class Services implements ServiceParts {
     const planAdmin = new PlanAdmin(db, audit);
     const organizations = new Organizations(db, entitlements, audit);
     const purge = new AccountPurge(db, auth, spaces, queue, audit);
+    const reseal = new Reseal(
+      db,
+      box,
+      auth,
+      logger.child({ component: "reseal" }),
+    );
 
     // Entitlement changes reach the affected devices at once, and subscribed services
     planAdmin.onChange(async (userIds, change) => {
@@ -382,6 +391,7 @@ export class Services implements ServiceParts {
       planAdmin,
       organizations,
       purge,
+      reseal,
       config,
       logger,
       db,

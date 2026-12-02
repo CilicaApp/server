@@ -21,7 +21,7 @@ The server listens on port 8080 and applies database migrations on start.
 
 Settings needed at start-up come from environment variables (see `src/config.ts` and `.env.example`). Everything else is managed in the admin dashboard, and any of those settings can be fixed by an environment variable instead.
 
-`CILICA_MASTER_KEY` protects the server's own secrets (provider keys, email credentials). Keep it safe and back it up: without it those settings can't be read. To rotate it, set the new key as `CILICA_MASTER_KEY` and the old one as `CILICA_MASTER_KEY_PREVIOUS` until the server has re-sealed everything.
+`CILICA_MASTER_KEY` protects the server's own secrets (provider keys, email credentials). Keep it safe and back it up: without it those settings can't be read. To rotate it, set the new key as `CILICA_MASTER_KEY` and the old one as `CILICA_MASTER_KEY_PREVIOUS`, and restart every node together rather than one at a time (a node still on the old key can't read secrets sealed with the new one). Worker nodes then re-seal every secret with the new key (on start, then hourly) and log when nothing is left under the old one; remove `CILICA_MASTER_KEY_PREVIOUS` after that. Browsers signed in with a session cookie sign in again after a rotation.
 
 ## Admin dashboard
 

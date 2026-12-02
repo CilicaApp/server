@@ -64,5 +64,41 @@ export class Housekeeping {
       "41 3 * * *",
       "housekeeping.usagePartitions",
     );
+
+    // Secrets not sealed with the current key are sealed again: on start during a master key
+    // rotation, then hourly (which also moves Better Auth values an earlier build labelled
+    // differently onto the current key's version, rotation or not)
+    queue.register(RESEAL_QUEUE, () => this.reseal(), {
+      concurrency: 1,
+      leaseMs: 30 * 60_000,
+    });
+    await queue.schedule(RESEAL_QUEUE, "53 * * * *", RESEAL_QUEUE);
+    if (this.services.config.previousMasterKey)
+      await queue.enqueue(RESEAL_QUEUE, {}, { dedupeKey: "startup" });
+  }
+
+  /** Re-seals everything not sealed with the current key, and says when a rotation is done. */
+  private async reseal(): Promise<void> {
+    const { config, reseal, logger } = this.services;
+    const result = await reseal.run();
+    if (!config.previousMasterKey) {
+      if (result.failed > 0)
+        logger.warn("some secrets can't be opened with the master key", {
+          failed: result.failed,
+        });
+      return;
+    }
+    if (result.failed === 0)
+      logger.info(
+        "every secret is sealed with the current master key; CILICA_MASTER_KEY_PREVIOUS can be removed once every node runs with the new key",
+      );
+    else
+      logger.warn(
+        "some secrets couldn't be re-sealed; keep CILICA_MASTER_KEY_PREVIOUS until they're fixed or removed",
+        { failed: result.failed },
+      );
   }
 }
+
+/** The queue that re-seals secrets after a master key rotation. */
+const RESEAL_QUEUE = "housekeeping.reseal";

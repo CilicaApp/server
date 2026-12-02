@@ -107,27 +107,16 @@ export async function createAuth(deps: AuthDependencies) {
     ]),
   ];
 
-  // Better Auth's signing secret is derived from the master key, so operators manage one secret
-  const secret = Buffer.from(
-    await deriveKey(config.masterKey, "better-auth"),
-  ).toString("base64");
-  const previousSecret = config.previousMasterKey
-    ? Buffer.from(
-        await deriveKey(config.previousMasterKey, "better-auth"),
-      ).toString("base64")
-    : undefined;
+  // Better Auth's secrets are derived from the master key, so operators manage one secret
+  const secrets = await authSecrets(config.masterKey, config.previousMasterKey);
 
   const options = {
     appName: "Cilica",
     baseURL: publicUrl.origin,
     basePath: "/api/auth",
-    secret,
-    secrets: previousSecret
-      ? [
-          { version: 2, value: secret },
-          { version: 1, value: previousSecret },
-        ]
-      : undefined,
+    // Bare values from before versions were used open with the key current then
+    secret: secrets.legacy,
+    secrets: secrets.versions,
     database: drizzleAdapter(db.primary, { provider: "pg", schema }),
     trustedOrigins: origins,
     telemetry: { enabled: false },
@@ -365,6 +354,51 @@ export async function inAuthTransaction<T>(
   }
   if (failure !== undefined) throw failure;
   return result;
+}
+
+// ---------- Secrets ---------- //
+
+/** The version number Better Auth gave the current key before versions came from the key itself. */
+const OLD_CURRENT_VERSION = 2;
+
+/**
+ * Better Auth's secrets: one per master key, each with a version number taken from the key itself,
+ * so what Better Auth encrypts (two-factor secrets, backup codes) names the key that opens it across
+ * any number of rotations. The current key comes first. Values sealed before versions existed are
+ * bare; they open with `legacy`, the key that was current when they were made (the previous key
+ * during a rotation).
+ */
+export async function authSecrets(
+  masterKey: Uint8Array<ArrayBuffer>,
+  previousMasterKey?: Uint8Array<ArrayBuffer>,
+): Promise<{
+  versions: Array<{ version: number; value: string }>;
+  legacy: string;
+  current: number;
+}> {
+  // One derived secret and version per master key
+  const derive = async (key: Uint8Array<ArrayBuffer>) => {
+    const raw = await deriveKey(key, "better-auth");
+    const digest = new Bun.CryptoHasher("sha256").update(raw).digest("hex");
+    return {
+      version: 1000 + Number.parseInt(digest.slice(0, 7), 16),
+      value: Buffer.from(raw).toString("base64"),
+    };
+  };
+  const current = await derive(masterKey);
+  const previous = previousMasterKey
+    ? await derive(previousMasterKey)
+    : undefined;
+
+  // Values an earlier build labelled with a fixed version were sealed with the key current then;
+  // housekeeping moves them onto this key's own version within the hour, so upgrade before rotating
+  const versions = [current, ...(previous ? [previous] : [])];
+  versions.push({ version: OLD_CURRENT_VERSION, value: current.value });
+  return {
+    versions,
+    legacy: (previous ?? current).value,
+    current: current.version,
+  };
 }
 
 /** Throws a Better Auth error when the server's sign-up policy doesn't let this email sign up. */

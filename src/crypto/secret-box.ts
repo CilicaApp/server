@@ -139,6 +139,11 @@ export class SecretBox {
     return decoder.decode(plaintext);
   }
 
+  /** How every value sealed with the current key starts, for finding the ones that aren't. */
+  get currentPrefix(): string {
+    return `${FORMAT}.${this.current.id}.`;
+  }
+
   /** True when `sealed` was made with an older key and should be sealed again. */
   needsReseal(sealed: string): boolean {
     return sealed.split(".")[1] !== this.current.id;

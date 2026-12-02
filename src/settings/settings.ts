@@ -151,26 +151,6 @@ export class Settings {
     return views;
   }
 
-  /** Re-seals every secret setting under the current master key, after a key rotation. */
-  async resealAll(): Promise<number> {
-    const rows = await this.db.primary.select().from(serverSetting);
-    let count = 0;
-    for (const row of rows) {
-      if (!row.sealed || !this.box.needsReseal(row.sealed)) continue;
-      const context = `setting:${row.key}`;
-      const sealed = await this.box.seal(
-        await this.box.open(row.sealed, context),
-        context,
-      );
-      await this.db.primary
-        .update(serverSetting)
-        .set({ sealed })
-        .where(eq(serverSetting.key, row.key));
-      count++;
-    }
-    return count;
-  }
-
   // ---------- Sources ---------- //
 
   /** Reads and validates a value from the environment, or `undefined` when it isn't set there. */
