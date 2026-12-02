@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   create,
   fromBinary,
@@ -23,7 +26,7 @@ import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { envelope, random } from "./support/client-keys.ts";
 
 const server = await createTestServer({
-  CILICA_STORAGE_DIR: `/tmp/claude-501/cilica-test-blobs-${process.pid}`,
+  CILICA_STORAGE_DIR: mkdtempSync(join(tmpdir(), "cilica-test-blobs-")),
 });
 const { services } = server;
 afterAll(() => services.close());
@@ -277,6 +280,33 @@ describe("documents", () => {
     expect(
       changes.body!.docs.find((doc) => doc.docId === docId)?.deleted,
     ).toBeTrue();
+  });
+
+  test("a deleted and revived note reads back without its old snapshot", async () => {
+    // Snapshot a note, then delete it
+    const docId = Bun.randomUUIDv7();
+    const push = (envelopes: Uint8Array[]) =>
+      call(
+        "/push",
+        PushRequestSchema,
+        { spaceId: me.spaceId, docs: [{ docId, envelopes }] },
+        PushResponseSchema,
+      );
+    await push([sealed(KIND.docUpdate, docId), sealed(KIND.docUpdate, docId)]);
+    await call(
+      `/docs/${docId}/snapshot`,
+      SnapshotSchema,
+      { docId, seq: 2n, envelope: sealed(KIND.snapshot, docId) },
+      SnapshotAckSchema,
+    );
+    await me.api(`/sync/docs/${docId}`, { method: "DELETE" });
+
+    // Reviving it and reading from the start gives the new updates, no empty snapshot
+    await push([sealed(KIND.docUpdate, docId)]);
+    const log = await get(`/docs/${docId}?after=0`, DocLogSchema);
+    expect(log.status).toBe(200);
+    expect(log.body!.snapshot).toBeUndefined();
+    expect(log.body!.updates.length).toBe(1);
   });
 });
 

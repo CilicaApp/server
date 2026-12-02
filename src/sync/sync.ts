@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lte, ne, or, sql } from "drizzle-orm";
 import { checkEnvelope, KIND } from "../crypto/envelope.ts";
 import { ROLE } from "../crypto/signatures.ts";
 import type { Database } from "../db/database.ts";
@@ -545,6 +545,7 @@ export class Sync {
         .set({
           deleted: true,
           snapshot: null,
+          snapshotSeq: 0,
           snapshotBlob: null,
           snapshotBytes: 0,
           logBytes: 0,
@@ -623,11 +624,14 @@ export class Sync {
       );
     }
 
+    // Only the confirmation that flips it to stored counts its bytes
     await this.db.primary.transaction(async (tx) => {
-      await tx
+      const flipped = await tx
         .update(syncBlob)
         .set({ status: "stored", size: stored })
-        .where(eq(syncBlob.id, blobId));
+        .where(and(eq(syncBlob.id, blobId), ne(syncBlob.status, "stored")))
+        .returning({ id: syncBlob.id });
+      if (flipped.length === 0) return;
       await tx
         .update(spaceSync)
         .set({ bytes: sql`${spaceSync.bytes} + ${stored}` })
