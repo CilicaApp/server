@@ -1,10 +1,9 @@
 import { Hono } from "hono";
 import { createMiddleware } from "hono/factory";
-import type { z } from "zod";
 import type { AppEnv } from "../http/app.ts";
 import { HttpError } from "../http/errors.ts";
 import { requireSession } from "../http/session.ts";
-import { type DeviceEnv, requireDevice } from "../keys/routes.ts";
+import { type DeviceEnv, parse, requireDevice } from "../keys/routes.ts";
 import type { Services } from "../services.ts";
 import {
   ChangesSchema,
@@ -20,21 +19,6 @@ import {
 import { type JobClaims, JobTokens } from "./job-tokens.ts";
 import { registerSchema, rescheduleSchema } from "./remote-tasks.ts";
 import { RUN_ATTEMPTS, RUN_QUEUE } from "./task-runner-worker.ts";
-
-/** Parses a JSON body or throws a 400 that says which field is wrong. */
-async function parse<T extends z.ZodType>(
-  schema: T,
-  request: Request,
-): Promise<z.output<T>> {
-  const result = schema.safeParse(await request.json().catch(() => undefined));
-  if (!result.success) {
-    const issue = result.error.issues[0];
-    throw HttpError.badRequest(
-      `${issue?.path.join(".") || "The request"}: ${issue?.message ?? "isn't valid"}.`,
-    );
-  }
-  return result.data;
-}
 
 /** The bearer token on a request, if any. */
 function bearer(request: Request): string | undefined {
