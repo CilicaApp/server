@@ -178,12 +178,33 @@ export class Config {
         "CILICA_ADMIN_PORT: must differ from CILICA_PORT (leave it unset to serve the dashboard on the main port)",
       );
     }
+    // Passkeys belong to the public host, so the dashboard must be on it or under it
+    if (env.CILICA_ADMIN_URL) {
+      const rp = new URL(env.CILICA_PUBLIC_URL).hostname;
+      const admin = new URL(env.CILICA_ADMIN_URL).hostname;
+      if (admin !== rp && !admin.endsWith(`.${rp}`))
+        problems.push(
+          `CILICA_ADMIN_URL: must be on ${rp} or one of its subdomains, or passkeys won't work in the dashboard`,
+        );
+    }
+
+    // Task runners call the API; a node without it has no listener on its own port
+    const roles = env.CILICA_ROLES.includes("all") ? ROLES : env.CILICA_ROLES;
+    if (
+      roles.includes("tasks") &&
+      !roles.includes("api") &&
+      !env.CILICA_RUNNER_API_URL
+    ) {
+      problems.push(
+        "CILICA_RUNNER_API_URL: required on a node that runs tasks without the api role (set it to an api node's internal address)",
+      );
+    }
     if (problems.length > 0) throw new ConfigError(problems);
 
     return new Config(env);
   }
 
-  /** True outside production; enables dev-only conveniences such as HMR and verbose errors. */
+  /** True outside production; enables dev-only conveniences such as rebuilding pages on load and verbose errors. */
   get isDevelopment(): boolean {
     return this.env.NODE_ENV !== "production";
   }
