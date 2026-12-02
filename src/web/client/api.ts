@@ -284,7 +284,16 @@ export async function signInWithPasskey(
     response = await startAuthentication({ optionsJSON });
   } catch (error) {
     const code = error instanceof WebAuthnError ? error.code : "AUTH_CANCELLED";
-    throw new ApiError(MESSAGES.AUTH_CANCELLED!, 400, code);
+    // A page served at an address other than the server's public one can't use its passkeys
+    const wrongAddress =
+      code === "ERROR_INVALID_RP_ID" || code === "ERROR_INVALID_DOMAIN";
+    throw new ApiError(
+      wrongAddress
+        ? `Passkeys for this server only work at ${options.rpId ?? "its public address"}, and this page is at ${location.hostname}. Open the server's public address and sign in there.`
+        : MESSAGES.AUTH_CANCELLED!,
+      400,
+      code,
+    );
   }
 
   // The PRF output stays in this browser; the server gets the assertion alone

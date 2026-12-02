@@ -197,6 +197,20 @@ export async function sessionToken(): Promise<string | undefined> {
 
 // ---------- Strong sign-in setup ---------- //
 
+/** What to tell an admin when the browser's passkey prompt fails with `code`. */
+function passkeyErrorMessage(code: string, rpId: string | undefined): string {
+  switch (code) {
+    case "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED":
+      return "This passkey is already registered for your account.";
+    // The page's address doesn't match the server's public address (CILICA_PUBLIC_URL)
+    case "ERROR_INVALID_RP_ID":
+    case "ERROR_INVALID_DOMAIN":
+      return `Passkeys for this server only work at ${rpId ?? "its public address"}, and this page is at ${location.hostname}. Open the dashboard at the server's public address, or set CILICA_PUBLIC_URL to the address you use, then try again.`;
+    default:
+      return "Adding a passkey was cancelled. Try again when you're ready.";
+  }
+}
+
 /** Registers a passkey for the signed-in admin through the browser's prompt. */
 export async function addPasskey(name: string): Promise<void> {
   const options = await request<
@@ -209,13 +223,7 @@ export async function addPasskey(name: string): Promise<void> {
     response = await startRegistration({ optionsJSON: options });
   } catch (error) {
     const code = error instanceof WebAuthnError ? error.code : "AUTH_CANCELLED";
-    throw new ApiError(
-      code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED"
-        ? "This passkey is already registered for your account."
-        : "Adding a passkey was cancelled. Try again when you're ready.",
-      400,
-      code,
-    );
+    throw new ApiError(passkeyErrorMessage(code, options.rp.id), 400, code);
   }
   const { clientExtensionResults: _, ...body } = response;
   await request("/api/auth/passkey/verify-registration", {
