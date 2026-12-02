@@ -1,6 +1,6 @@
 # Cilica Server License 1.0.0
 
-<https://github.com/Benzo-Fury/cilica/blob/main/licenses/SERVER-LICENSE.md>
+<https://github.com/CilicaApp/client/blob/main/licenses/SERVER-LICENSE.md>
 
 Required Notice: Copyright (C) 2026 Neo Haggard (https://cilica.app)
 
@@ -64,11 +64,11 @@ Some features of the software may check for a license key. You may not remove, a
 
 ## Trademarks
 
-These terms do not grant any rights in the licensor's trademarks, including the name "Cilica" and the Cilica logo. Use of them is covered by the licensor's trademark policy: <https://github.com/Benzo-Fury/cilica/blob/main/TRADEMARKS.md>.
+These terms do not grant any rights in the licensor's trademarks, including the name "Cilica" and the Cilica logo. Use of them is covered by the licensor's trademark policy: <https://github.com/CilicaApp/client/blob/main/TRADEMARKS.md>.
 
 ## Commercial Licenses
 
-If your use is not a permitted purpose, you may be able to get a commercial license from the licensor. See <https://github.com/Benzo-Fury/cilica/blob/main/licenses/COMMERCIAL-LICENSE.md> or contact the licensor through <https://cilica.app>.
+If your use is not a permitted purpose, you may be able to get a commercial license from the licensor. See <https://github.com/CilicaApp/client/blob/main/licenses/COMMERCIAL-LICENSE.md> or contact the licensor through <https://cilica.app>.
 
 ## Fair Use
 

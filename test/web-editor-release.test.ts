@@ -22,11 +22,11 @@ const github = Bun.serve({
       path: pathname,
       authorization: request.headers.get("authorization"),
     });
-    if (pathname === "/repos/Benzo-Fury/cilica/releases/latest") {
+    if (pathname === "/repos/CilicaApp/client/releases/latest") {
       return Response.json({ tag_name: latest });
     }
     const download = pathname.match(
-      /^\/Benzo-Fury\/cilica\/releases\/download\/v([^/]+)\/cilica-web-([^/]+)\.tar\.gz$/,
+      /^\/CilicaApp\/client\/releases\/download\/v([^/]+)\/cilica-web-([^/]+)\.tar\.gz$/,
     );
     const archive = download && archives.get(download[1]!);
     if (archive && download[1] === download[2]) return new Response(archive);
@@ -79,11 +79,11 @@ describe("pinning a release", () => {
   test("latest pins the newest release with its hash, after its attestation", async () => {
     const lock = await release().pin("latest");
     expect(lock).toEqual({
-      repository: "Benzo-Fury/cilica",
+      repository: "CilicaApp/client",
       version: "0.11.0",
       sha256: WebEditorRelease.sha256(archives.get("0.11.0")!),
     });
-    expect(attested).toEqual(["Benzo-Fury/cilica"]);
+    expect(attested).toEqual(["CilicaApp/client"]);
   });
 
   test("a named version pins that one, with or without its v", async () => {

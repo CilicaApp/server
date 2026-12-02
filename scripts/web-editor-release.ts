@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 /** The app repository whose releases carry the web editor. */
-export const APP_REPOSITORY = "Benzo-Fury/cilica";
+export const APP_REPOSITORY = "CilicaApp/client";
 
 /** Where the pin is kept, at this repository's root. */
 export const LOCK_FILE = resolve(import.meta.dir, "..", "web-editor.lock.json");
