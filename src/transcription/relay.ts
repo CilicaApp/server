@@ -116,7 +116,7 @@ export class TranscriptionRelay {
       parts.breaker,
       parts.policy,
       parts.logger,
-      await Tickets.create(masterKey, "transcription-tickets"),
+      await Tickets.create(masterKey, "transcription-tickets", parts.limiter),
     );
   }
 
@@ -154,7 +154,7 @@ export class TranscriptionRelay {
     try {
       // The ticket comes in the header the app already sends its key in, or the query for browsers
       const url = new URL(request.url);
-      const holder = this.tickets.read(
+      const holder = await this.tickets.redeem(
         url.searchParams.get("ticket") ?? bearer(request.headers),
       );
       if (!holder)

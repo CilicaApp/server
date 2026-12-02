@@ -9,6 +9,7 @@ import { z } from "zod";
 import { KIND, readEnvelopeHeader } from "../crypto/envelope.ts";
 import { Tickets } from "../crypto/tickets.ts";
 import { HttpError } from "../http/errors.ts";
+import type { Limiter } from "../limits/limiter.ts";
 import type { Logger } from "../logger.ts";
 import {
   type ClientFrame,
@@ -128,12 +129,13 @@ export class Realtime {
     logger: Logger,
     masterKey: Uint8Array<ArrayBuffer>,
     links: LinkAccess,
+    limiter: Limiter,
   ): Promise<Realtime> {
     return new Realtime(
       sync,
       hub,
       logger,
-      await Tickets.create(masterKey, "realtime-tickets"),
+      await Tickets.create(masterKey, "realtime-tickets", limiter),
       links,
     );
   }
@@ -209,11 +211,14 @@ export class Realtime {
   }
 
   /**
-   * Upgrades a request to a WebSocket if its ticket is valid. Returns a response for refusals,
-   * or `undefined` when the upgrade happened.
+   * Upgrades a request to a WebSocket if its ticket is valid and unused. Returns a response for
+   * refusals, or `undefined` when the upgrade happened.
    */
-  upgrade(request: Request, server: Server<Connection>): Response | undefined {
-    const who = this.tickets.read(
+  async upgrade(
+    request: Request,
+    server: Server<Connection>,
+  ): Promise<Response | undefined> {
+    const who = await this.tickets.redeem(
       new URL(request.url).searchParams.get("ticket") ?? "",
     );
     if (!who)

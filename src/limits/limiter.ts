@@ -32,6 +32,9 @@ export interface Limiter {
 
 // ---------- Single node ---------- //
 
+/** How often the single-node limiter drops windows that have ended. */
+const SWEEP_MS = 60_000;
+
 /** In-memory limits for a single node. */
 export class LocalLimiter implements Limiter {
   private readonly windows = new Map<
@@ -40,10 +43,20 @@ export class LocalLimiter implements Limiter {
   >();
   private readonly slots = new Map<string, number>();
 
-  /** Fixed-window counter; expired windows are dropped as they're touched. */
+  /** When expired windows were last swept, so keys used once (tickets) don't pile up. */
+  private sweptAt = Date.now();
+
+  /** Fixed-window counter; expired windows are dropped as they're touched, and swept each minute. */
   async hit(key: string, limit: number, windowMs: number): Promise<RateResult> {
-    // Start a new window when the old one has ended
+    // Drop every ended window now and then
     const now = Date.now();
+    if (now - this.sweptAt >= SWEEP_MS) {
+      this.sweptAt = now;
+      for (const [name, entry] of this.windows)
+        if (entry.resetAt <= now) this.windows.delete(name);
+    }
+
+    // Start a new window when the old one has ended
     let window = this.windows.get(key);
     if (!window || window.resetAt <= now) {
       window = { count: 0, resetAt: now + windowMs };

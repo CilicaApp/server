@@ -1,3 +1,4 @@
+import type { Limiter } from "../limits/limiter.ts";
 import { deriveKey, hmacHex, safeEqual } from "./secret-box.ts";
 
 /** How long a ticket stays valid. */
@@ -16,14 +17,22 @@ export interface TicketHolder {
  * never opens another.
  */
 export class Tickets {
-  private constructor(private readonly key: Uint8Array<ArrayBuffer>) {}
+  private constructor(
+    private readonly key: Uint8Array<ArrayBuffer>,
+    private readonly purpose: string,
+    private readonly limiter: Limiter,
+  ) {}
 
-  /** Builds a signer whose key is derived from the master key for `purpose`. */
+  /**
+   * Builds a signer whose key is derived from the master key for `purpose`. `limiter` remembers
+   * which tickets were used, across nodes when clustered.
+   */
   static async create(
     masterKey: Uint8Array<ArrayBuffer>,
     purpose: string,
+    limiter: Limiter,
   ): Promise<Tickets> {
-    return new Tickets(await deriveKey(masterKey, purpose));
+    return new Tickets(await deriveKey(masterKey, purpose), purpose, limiter);
   }
 
   /** A ticket for this device, valid for the next minute. */
@@ -32,11 +41,32 @@ export class Tickets {
     return `${Buffer.from(body).toString("base64url")}.${hmacHex(this.key, body)}`;
   }
 
-  /** Reads a ticket, or returns `null` if it's forged or expired. */
+  /**
+   * Reads a ticket and uses it up: the first redemption gets its holder, any later one `null`,
+   * as does a forged or expired ticket. A ticket that leaked (into a log or a proxy) can't open a
+   * second connection.
+   */
+  async redeem(ticket: string): Promise<TicketHolder | null> {
+    const holder = this.read(ticket);
+    if (!holder) return null;
+    const mac = ticket.split(".")[1]!;
+    const use = await this.limiter.hit(
+      `ticket:${this.purpose}:${mac}`,
+      1,
+      TICKET_MS,
+    );
+    return use.allowed ? holder : null;
+  }
+
+  /** Reads a ticket without using it up, or returns `null` if it's forged or expired. */
   read(ticket: string): TicketHolder | null {
-    // Check the signature before trusting anything in the body
-    const [encoded, mac] = ticket.split(".");
+    // Exactly a body and its signature, so one ticket has one spelling (and one use)
+    const parts = ticket.split(".");
+    if (parts.length !== 2) return null;
+    const [encoded, mac] = parts as [string, string];
     if (!encoded || !mac) return null;
+
+    // Check the signature before trusting anything in the body
     const body = Buffer.from(encoded, "base64url").toString();
     if (!safeEqual(mac, hmacHex(this.key, body))) return null;
 

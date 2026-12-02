@@ -92,6 +92,33 @@ async function connect() {
 }
 
 describe("realtime", () => {
+  test("a ticket opens one connection, once", async () => {
+    const { ticket } = await body(
+      await me.api("/realtime/ticket", { method: "POST" }),
+    );
+    const open = (value: string) =>
+      new Promise<boolean>((resolve) => {
+        const socket = new WebSocket(
+          `ws://localhost:${listener.port}/api/v1/realtime?ticket=${value}`,
+        );
+        socket.onopen = () => {
+          socket.close();
+          resolve(true);
+        };
+        socket.onerror = () => resolve(false);
+      });
+    expect(await open(ticket)).toBeTrue();
+    expect(await open(ticket)).toBeFalse();
+
+    // Spelling it differently doesn't make it a new ticket
+    expect(await open(`${ticket}.a`)).toBeFalse();
+    expect(await open(`${ticket}.b`)).toBeFalse();
+    const reused = await fetch(
+      `http://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
+    );
+    expect(reused.status).toBe(401);
+  });
+
   test("a forged ticket can't open a connection", async () => {
     const response = await fetch(
       `http://localhost:${listener.port}/api/v1/realtime?ticket=forged.ticket`,
