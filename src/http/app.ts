@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { accountRoutes } from "../account/routes.ts";
-import { AdminPages, adminExposure } from "../admin/pages.ts";
+import { ADMIN_BASE, AdminPages, adminExposure } from "../admin/pages.ts";
 import { aiRoutes } from "../ai/routes.ts";
 import { Setup } from "../account/setup.ts";
 import { keyRoutes } from "../keys/routes.ts";
@@ -16,6 +16,7 @@ import { diskBlobRoutes, syncRoutes } from "../sync/routes.ts";
 import type { Services } from "../services.ts";
 import { transcriptionRoutes } from "../transcription/routes.ts";
 import { WebEditor } from "../web-editor/routes.ts";
+import { Home } from "../web/home.ts";
 import { WebPages } from "../web/pages.ts";
 import { runnerRoutes, taskRoutes } from "../tasks/routes.ts";
 import { linkRoutes, shareRoutes } from "../sharing/routes.ts";
@@ -228,8 +229,23 @@ export class HttpApp {
       app.route("/", this.adminPages.routes());
     }
 
-    // Account pages people see in a browser: sign in, device approval, password reset, welcome
-    this.pages = new WebPages({ development: config.isDevelopment, reload });
+    // Account pages people see in a browser: sign in, device approval, password reset, link landing
+    // While the server has no owner, its root leads to first-run setup on the dashboard
+    const adminOrigin = config.adminOrigin;
+    const setup = new Setup(services);
+    const home = new Home(services);
+    app.route("/", home.routes());
+    this.pages = new WebPages({
+      development: config.isDevelopment,
+      reload,
+      setupUrl: adminOrigin
+        ? async () =>
+            (await setup.needed())
+              ? setupLocation(adminOrigin, config.publicUrl)
+              : null
+        : undefined,
+      home: (headers) => home.destination(headers),
+    });
 
     // The web editor at /app, for plan holders (it explains itself through the account pages)
     app.route("/", new WebEditor(services, this.pages, reload).routes());
@@ -249,4 +265,15 @@ export class HttpApp {
   stop(): void {
     this.reload?.stop();
   }
+}
+
+/**
+ * The dashboard's first-run setup page as a redirect target: a path when the dashboard shares the
+ * public origin, a full URL when it has its own port or address.
+ */
+function setupLocation(adminOrigin: URL, publicUrl: URL): string {
+  const path = `${ADMIN_BASE}/setup`;
+  return adminOrigin.origin === publicUrl.origin
+    ? path
+    : new URL(path, adminOrigin).href;
 }

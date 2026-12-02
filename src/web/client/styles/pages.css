@@ -1,7 +1,7 @@
 /*
  * The account pages. Built from Cilica's tokens and the component styles in the app's
  * docs/design-system/components/bundle.css (buttons, fields, focus ring), arranged like the
- * setup window: one column on the canvas, Newsreader headings, the ridgeline at the bottom.
+ * setup window: one column on the canvas, Newsreader headings, the pixel ridgeline scene behind.
  * No glass, no inner light, springs for everything that moves.
  */
 @import "./fonts.css";
@@ -135,7 +135,10 @@ strong {
   flex: 1;
   display: flex;
   justify-content: center;
-  padding: clamp(24px, 9vh, 96px) var(--space-4) clamp(160px, 28vh, 260px);
+  /* Centred in the sky above the ridgeline; the bottom padding keeps it clear of the ridges, and a
+     page taller than the window grows the shell instead of being cut off */
+  align-items: center;
+  padding: clamp(24px, 6vh, 64px) var(--space-4) clamp(120px, 22vh, 220px);
 }
 .page {
   width: min(384px, 100%);
@@ -154,58 +157,56 @@ strong {
   font-weight: 450;
 }
 
-/* The ridgeline: Cilica's icon, stretched across the bottom of the page. Far ridges take the
-   canvas tinted with the scene colour; near ones darken towards ink (or night, in dark). */
-.ridgeline {
-  --ridge-far: color-mix(in oklab, var(--scene-tint) 16%, var(--bg-canvas));
-  --ridge-near: var(--ink);
-  position: absolute;
+/* The scene: Cilica's dithered ridgeline (scene.tsx), fixed behind the page and scaled up without
+   smoothing. A veil keeps the top of the page clear for the content, as in the setup window. */
+.scene {
+  position: fixed;
   z-index: 0;
-  inset: auto 0 0;
-  height: clamp(130px, 24vh, 240px);
+  inset: 0;
   pointer-events: none;
-  opacity: 0.4;
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 55%);
-  mask-image: linear-gradient(to bottom, transparent, black 55%);
-  animation: ridge-rise 1400ms var(--ease-out) 200ms both;
 }
-.ridgeline svg {
-  display: block;
+.scene canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
+  image-rendering: pixelated;
+  opacity: 0;
+  transform: translateY(40px);
+  transition:
+    opacity 1600ms var(--ease-out) 300ms,
+    transform 1800ms var(--ease-out) 300ms;
 }
-.ridge-1 {
-  fill: color-mix(in oklab, var(--ridge-near) 4%, var(--ridge-far));
+.scene canvas[data-ready] {
+  opacity: 1;
+  transform: none;
 }
-.ridge-2 {
-  fill: color-mix(in oklab, var(--ridge-near) 14%, var(--ridge-far));
+.scene-veil-blur {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 78%;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0,
+    black 46%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, black 0, black 46%, transparent 100%);
 }
-.ridge-3 {
-  fill: color-mix(in oklab, var(--ridge-near) 28%, var(--ridge-far));
+.scene-veil {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 90%;
+  background: linear-gradient(
+    to bottom,
+    var(--bg-canvas) 0,
+    var(--bg-canvas) 48%,
+    color-mix(in srgb, var(--bg-canvas) 80%, transparent) 72%,
+    transparent 100%
+  );
 }
-.ridge-4 {
-  fill: color-mix(in oklab, var(--ridge-near) 44%, var(--ridge-far));
-}
-.ridge-5 {
-  fill: color-mix(in oklab, var(--ridge-near) 64%, var(--ridge-far));
-}
-.ridge-6 {
-  fill: color-mix(in oklab, var(--ridge-near) 86%, var(--ridge-far));
-}
-@media (prefers-color-scheme: dark) {
-  .ridgeline {
-    --ridge-far: color-mix(in oklab, var(--scene-tint) 22%, var(--bg-raised));
-    --ridge-near: #0b0a09;
-    opacity: 0.7;
-  }
-}
-@keyframes ridge-rise {
-  from {
-    opacity: 0;
-    transform: translateY(32px);
-  }
-}
-
 /* ───────── Steps ───────── */
 
 .step {
@@ -305,54 +306,273 @@ strong {
   background: var(--line-strong);
 }
 
-/* Finished steps: a soft success disc with a tick that draws itself */
-.done-mark {
-  width: 44px;
-  height: 44px;
-  margin-bottom: var(--space-5);
-  display: grid;
-  place-items: center;
+/* Pixel illustrations above headings (art.tsx): 24×20 art pixels, scaled up without smoothing */
+.art {
+  display: block;
+  flex: none;
+  image-rendering: pixelated;
+}
+.art-md {
+  width: 96px;
+  height: 80px;
+  margin: 0 auto var(--space-5);
+}
+
+/* Each step reads centred, like a card: the illustration, heading and lead, and the quiet lines
+   and links under the form. Fields, cards, notices and lists keep left-aligned text. */
+.step > h1,
+.step > .lead,
+.step > .aside,
+.step > .fine,
+.account-line {
+  text-align: center;
+}
+.step > .chip {
+  align-self: center;
+}
+.step > .row,
+.step > .rail {
+  justify-content: center;
+}
+.step > .browser-off {
+  justify-content: center;
+  grid-template-columns: 16px auto;
+}
+.art-sm {
+  width: 48px;
+  height: 40px;
+}
+
+/* Sign-up progress: Account, Confirm email, Get the app */
+.rail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-6);
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--ink-4);
+}
+.rail li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.rail li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
   border-radius: 50%;
-  background: var(--success-soft);
-  color: var(--success);
-  animation: done-pop var(--spring-bouncy-dur) var(--spring-bouncy) both;
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
 }
-@keyframes done-pop {
+.rail li + li::after {
+  order: -1;
+  content: "";
+  width: clamp(12px, 6vw, 40px);
+  height: 1px;
+  margin-right: var(--space-1);
+  background: var(--line-strong);
+}
+.rail li + li {
+  gap: 6px;
+}
+.rail [data-state="done"] {
+  color: var(--ink-3);
+}
+.rail [data-state="done"]::before {
+  background: var(--ink-3);
+  box-shadow: none;
+}
+.rail [data-state="now"] {
+  color: var(--ink);
+  font-weight: 560;
+}
+.rail [data-state="now"]::before {
+  background: var(--scene-tint);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--scene-tint) 22%, transparent);
+}
+
+/* What happens next: a quiet sunken card */
+.next-card {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-5);
+  padding: 14px var(--space-4);
+  border-radius: calc(var(--radius-md) * var(--sq));
+  background: var(--bg-sunken);
+  font-size: 13.5px;
+  line-height: 19px;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.next-card p {
+  margin: 0;
+}
+.next-card .with-icon .icon {
+  margin-top: 2px;
+}
+.form-after {
+  margin-top: var(--space-6);
+}
+.form-after .next-card {
+  margin: 0;
+}
+
+/* A page that moves on by itself */
+.countdown {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.countdown-bar {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.countdown-bar::after {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--ink-3);
+  transform-origin: left;
+  animation: countdown 1500ms linear both;
+}
+.step > .after-countdown {
+  margin-top: var(--space-5);
+}
+@keyframes countdown {
   from {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-}
-.done-tick path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.25;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: tick-draw 420ms var(--ease-out) 180ms forwards;
-}
-@keyframes tick-draw {
-  to {
-    stroke-dashoffset: 0;
+    transform: scaleX(0);
   }
 }
 
-/* Numbered next steps on the welcome page */
+/* The address a later step is for, with a way to change it */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin: 0 0 var(--space-6);
+  padding: 4px 4px 4px var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--shadow-xs);
+  font-size: 13.5px;
+}
+.chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip button {
+  flex: none;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.chip button:hover {
+  color: var(--ink);
+}
+
+/* A raised card, like the sign-in request on /device */
+.card {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-radius: calc(var(--radius-lg) * var(--sq));
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--shadow-sm);
+}
+.setup-card {
+  margin-top: var(--space-5);
+}
+.setup-card + .button {
+  margin-top: var(--space-4);
+}
+.request {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+.request-what {
+  font-weight: 560;
+}
+.request-when {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+/* Numbered next steps on the "get the app" page */
+/* Why notes don't open in the browser here: one quiet line under the lead */
+.lead:has(+ .browser-off) {
+  margin-bottom: var(--space-3);
+}
+.browser-off {
+  margin: 0 0 var(--space-6);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.browser-off .icon {
+  margin-top: 1px;
+}
 .steps {
-  margin: 0 0 var(--space-3);
-  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
   color: var(--ink-2);
   font-size: 14px;
-  line-height: 22px;
+  line-height: 20px;
 }
-.steps li + li {
-  margin-top: var(--space-1);
+.steps li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  counter-increment: step;
 }
-.steps li::marker {
-  color: var(--ink-3);
+.steps li::before {
+  content: counter(step);
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.steps .address {
+  margin-top: var(--space-2);
+}
+.eyebrow {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 /* ───────── Fields ───────── */
@@ -445,6 +665,103 @@ strong {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum", "case";
 }
+/* A checkbox with its sentence beside it */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* One-time codes: one real input laid over a box per character */
+.code {
+  position: relative;
+  display: flex;
+}
+.code-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 16px;
+  opacity: 0;
+}
+.code-boxes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.code-group-item {
+  display: contents;
+}
+.code-gap {
+  width: 10px;
+  height: 2px;
+  margin: 0 2px;
+  border-radius: 1px;
+  background: var(--ink-4);
+}
+.code-box {
+  width: 42px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--radius-md) * var(--sq));
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum", "case";
+  transition:
+    box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+.code:focus-within .code-box[data-current] {
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-text),
+    0 0 0 3px var(--accent-soft);
+}
+.code-error .code-box {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+/* Password strength: four parts over the hint */
+.meter-hint {
+  display: grid;
+  gap: 6px;
+}
+.meter {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.meter span {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  transition: background-color var(--dur-base) var(--ease-out);
+}
+.meter [data-on] {
+  background: var(--ink-3);
+}
+.meter[data-ok] [data-on] {
+  background: var(--success);
+}
+
 .field-hint,
 .field-error {
   font-size: 12.5px;
@@ -575,6 +892,9 @@ strong {
   align-self: stretch;
   margin-top: var(--space-2);
 }
+.step > .button + .button {
+  margin-top: var(--space-2);
+}
 
 .icon-button {
   display: inline-grid;
@@ -664,6 +984,18 @@ strong {
 .notice-danger .icon {
   color: var(--danger);
 }
+.notice-warning {
+  background: var(--warning-soft);
+  color: var(--ink);
+}
+.notice-warning .icon {
+  color: var(--warning);
+}
+.notice code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
 .notice-info {
   grid-template-columns: minmax(0, 1fr);
   background: var(--success-soft);
@@ -690,6 +1022,17 @@ strong {
   white-space: nowrap;
 }
 .step h1 + .user-code {
+  margin-top: var(--space-4);
+}
+.card .user-code {
+  margin: 0;
+  padding: var(--space-4) 0 var(--space-1);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  border-top: 0.5px solid var(--line-strong);
+}
+.card + .next-card {
   margin-top: var(--space-4);
 }
 .user-code + .lead {
@@ -723,7 +1066,10 @@ strong {
   .icon-button,
   .notice,
   .user-code,
-  .address {
+  .address,
+  .code-box,
+  .next-card,
+  .card {
     corner-shape: squircle;
   }
 }
@@ -745,23 +1091,29 @@ strong {
     font-size: 28px;
     letter-spacing: 0.06em;
   }
+  .code-box {
+    width: 36px;
+    height: 46px;
+    font-size: 19px;
+  }
 }
 
 /* ───────── Reduce motion: keep feedback, drop travel ───────── */
 
 @media (prefers-reduced-motion: reduce) {
   .step,
-  .notice,
-  .done-mark,
-  .ridgeline {
+  .notice {
     animation: fade-in var(--dur-fast) linear both;
+  }
+  .scene canvas {
+    transform: none;
+    transition: opacity 120ms linear;
   }
   .input-error {
     animation: none;
   }
-  .done-tick path {
+  .countdown-bar::after {
     animation: none;
-    stroke-dashoffset: 0;
   }
   .button,
   .icon-button {

@@ -6,10 +6,14 @@ import {
   Button,
   Field,
   Form,
+  NextCard,
   Notice,
+  OpenInbox,
   PageLink,
   PasswordField,
+  PasswordMeter,
   passwordHint,
+  Rail,
   Step,
   useServer,
 } from "../ui.tsx";
@@ -38,13 +42,21 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
 
-  const callbackURL = withNext("/welcome", next);
+  const callbackURL = withNext("/signed-in", next);
 
   // Servers that only take invited people say so instead of showing a form that can't work
   const closed = CLOSED[server.signUp];
   if (closed) {
     return (
-      <Step title="You need an invite" lead={closed}>
+      <Step title="You need an invite" lead={closed} art="ticket">
+        {server.signUp === "invite" && (
+          <NextCard>
+            <p>
+              <strong>Already invited?</strong> Open the link in your invite
+              email. It signs you up with the address it was sent to.
+            </p>
+          </NextCard>
+        )}
         <p className="aside">
           Already have an account?{" "}
           <PageLink href={withNext("/signin", next)}>Sign in</PageLink>
@@ -92,6 +104,8 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
   return (
     <Step
       title={`Create your ${server.name} account`}
+      above={<Rail at={0} />}
+      art="person"
       lead={
         server.signUp === "domains"
           ? "This server takes people with certain email addresses, so use your work or school email."
@@ -124,7 +138,7 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
           value={password}
           onChange={setPassword}
           error={errors.password}
-          hint={<span data-ok={strength.ok || undefined}>{strength.text}</span>}
+          hint={<PasswordMeter password={password} />}
         />
         <p className="fine">
           This password signs you in. Your notes are locked separately, with
@@ -167,24 +181,37 @@ function CheckEmail({
 
   return (
     <Step
-      title="Check your email"
+      title="Confirm your email"
       lead={
         <>
           We sent a link to <strong>{email}</strong>. Open it to confirm your
           address and finish setting up your account. It expires in 24 hours.
         </>
       }
+      above={<Rail at={1} />}
+      art="mail"
     >
       <Notice>{error}</Notice>
-      <Button
-        variant="ghost"
-        loading={state === "sending"}
-        disabled={state === "sent"}
-        icon={<MailIcon size={16} />}
-        onClick={() => void resend()}
-      >
-        {state === "sent" ? "Sent again" : "Didn't get it? Send it again"}
-      </Button>
+      <NextCard>
+        <p>
+          <strong>Next:</strong> the link signs you in and takes you on to your
+          notes, in the browser or in the Cilica app.
+        </p>
+      </NextCard>
+      <div className="stack">
+        <OpenInbox email={email} />
+        <Button
+          loading={state === "sending"}
+          disabled={state === "sent"}
+          icon={<MailIcon size={16} />}
+          onClick={() => void resend()}
+        >
+          {state === "sent" ? "Sent again" : "Didn't get it? Send it again"}
+        </Button>
+      </div>
+      <p className="fine">
+        Can't find it? Look in your spam or promotions folder.
+      </p>
     </Step>
   );
 }

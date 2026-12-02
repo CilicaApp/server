@@ -5,12 +5,14 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, type Capabilities, getCapabilities } from "./api.ts";
 import { DevicePage } from "./pages/Device.tsx";
+import { GetTheAppPage } from "./pages/GetTheApp.tsx";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/Password.tsx";
+import { SharedLinkPage } from "./pages/Shared.tsx";
+import { SignedInPage } from "./pages/SignedIn.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
 import { SignUpPage } from "./pages/SignUp.tsx";
 import { UnlockPage } from "./pages/Unlock.tsx";
 import { WebEditorPage } from "./pages/WebEditor.tsx";
-import { WelcomePage } from "./pages/Welcome.tsx";
 import { useLocation } from "./router.ts";
 import { Button, Loading, Notice, ServerContext, Shell, Step } from "./ui.tsx";
 
@@ -21,13 +23,16 @@ const TITLES: Record<string, (server: string) => string> = {
   "/device": () => "Sign in to Cilica",
   "/forgot-password": () => "Reset your password",
   "/reset-password": () => "Choose a new password",
-  "/welcome": (server) => `Welcome to ${server}`,
+  "/signed-in": (server) => `Signing in to ${server}`,
+  "/get-the-app": () => "Open Cilica",
   "/app": () => "Cilica",
   "/unlock": () => "Unlock Cilica",
+  "/shared": () => "Shared note",
 };
 
 /** Picks the page for the current path. Unknown paths show sign in. */
 function Page({ path, params }: { path: string; params: URLSearchParams }) {
+  if (path.startsWith("/shared/")) return <SharedLinkPage />;
   switch (path) {
     case "/signup":
       return <SignUpPage params={params} />;
@@ -37,8 +42,10 @@ function Page({ path, params }: { path: string; params: URLSearchParams }) {
       return <ForgotPasswordPage />;
     case "/reset-password":
       return <ResetPasswordPage params={params} />;
-    case "/welcome":
-      return <WelcomePage params={params} />;
+    case "/signed-in":
+      return <SignedInPage params={params} />;
+    case "/get-the-app":
+      return <GetTheAppPage />;
     case "/app":
       return <WebEditorPage />;
     case "/unlock":
@@ -66,7 +73,8 @@ function App() {
 
   // The tab says where you are
   useEffect(() => {
-    document.title = (TITLES[path] ?? TITLES["/signin"]!)(
+    const titled = path.startsWith("/shared/") ? "/shared" : path;
+    document.title = (TITLES[titled] ?? TITLES["/signin"]!)(
       server?.name ?? "Cilica",
     );
   }, [path, server]);

@@ -38,12 +38,33 @@ async function signIn(
   return { id, email, cookie };
 }
 
+describe("the dashboard link on the account pages", () => {
+  test("admins get the dashboard's address", async () => {
+    for (const role of ["owner", "support"] as const) {
+      const { cookie } = await signIn(role, { strong: false });
+      const response = await request("/api/v1/home", { headers: { cookie } });
+      expect(response.status).toBe(200);
+      const { dashboardUrl } = (await response.json()) as {
+        dashboardUrl: string | null;
+      };
+      expect(new URL(dashboardUrl!).pathname).toBe("/admin");
+    }
+  });
+
+  test("everyone else gets none, and signed out gets nothing at all", async () => {
+    const { cookie } = await signIn("user");
+    const response = await request("/api/v1/home", { headers: { cookie } });
+    expect(await response.json()).toEqual({ dashboardUrl: null });
+    expect((await request("/api/v1/home")).status).toBe(401);
+  });
+});
+
 describe("dashboard pages", () => {
   test("every dashboard path gets the document with a strict CSP, no caching and no framing", async () => {
     for (const path of [
       "/admin",
-      "/admin/accounts",
-      "/admin/accounts/some-id",
+      "/admin/people",
+      "/admin/people/some-id",
       "/admin/setup",
     ]) {
       const response = await request(path);
@@ -113,7 +134,7 @@ describe("where the dashboard is served", () => {
       expect((await on(9091, "/api/admin/me")).status).toBe(401);
       expect((await on(9091, "/api/setup")).status).toBe(200);
       expect((await on(9091, "/api/v1/me")).status).toBe(404);
-      expect((await on(9091, "/welcome")).status).toBe(404);
+      expect((await on(9091, "/signed-in")).status).toBe(404);
     } finally {
       separate.app.pages.stop();
       separate.app.adminPages?.stop();

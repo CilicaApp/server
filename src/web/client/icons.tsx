@@ -69,6 +69,14 @@ export const AlertIcon = (p: IconProps) => (
   </Icon>
 );
 
+export const WarnIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+    <line x1="12" x2="12" y1="9" y2="13" />
+    <line x1="12" x2="12.01" y1="17" y2="17" />
+  </Icon>
+);
+
 export const LockIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
@@ -92,16 +100,20 @@ export const EyeOffIcon = (p: IconProps) => (
   </Icon>
 );
 
-/** A tick that draws itself once, for finished steps (one of Cilica's small delights). */
-export const DoneTick = () => (
-  <svg
-    className="done-tick"
-    viewBox="0 0 24 24"
-    width="22"
-    height="22"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <path d="M20 6 9 17l-5-5" pathLength={1} />
-  </svg>
+export const DownloadIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 15V3" />
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <path d="m7 10 5 5 5-5" />
+  </Icon>
+);
+
+export const MonitorOffIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M17 17H4a2 2 0 0 1-2-2V5c0-1.5 1-2 1-2" />
+    <path d="M22 15V5a2 2 0 0 0-2-2H9" />
+    <path d="M8 21h8" />
+    <path d="M12 17v4" />
+    <path d="m2 2 20 20" />
+  </Icon>
 );

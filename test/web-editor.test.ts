@@ -1,4 +1,11 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -310,6 +317,37 @@ describe("cookie sessions", () => {
     const { safeNextPath } = await import("../src/web/paths.ts");
     expect(safeNextPath("/app")).toBe("/app");
     expect(safeNextPath("//evil.example/app")).toBeNull();
+  });
+});
+
+describe("the server's root", () => {
+  // Past first-run setup, which the root leads to while the server has no owner
+  beforeAll(async () => {
+    await services.accounts.provision(
+      { email: uniqueEmail("owner"), name: "Owner", role: "owner" },
+      SYSTEM,
+    );
+  });
+
+  test("sends someone who can use the web editor to it", async () => {
+    const { cookie } = await signIn();
+    const response = await request("/", { headers: { cookie } });
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/app");
+  });
+
+  test("sends someone whose plan lacks it to the desktop app page", async () => {
+    const { userId, cookie } = await signIn();
+    await withoutWebEditor(userId);
+    const response = await request("/", { headers: { cookie } });
+    expect(response.headers.get("location")).toBe("/get-the-app");
+  });
+
+  test("sends everyone to the desktop app page while the web editor is off", async () => {
+    const { cookie } = await signIn();
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    const response = await request("/", { headers: { cookie } });
+    expect(response.headers.get("location")).toBe("/get-the-app");
   });
 });
 

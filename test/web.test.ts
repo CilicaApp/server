@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { PAGE_CSP, WebPages } from "../src/web/pages.ts";
 import { PAGE_PATHS, safeNextPath, withNext } from "../src/web/paths.ts";
-import { createTestServer } from "./harness.ts";
+import { SYSTEM } from "../src/audit/audit-log.ts";
+import { createTestServer, uniqueEmail } from "./harness.ts";
 
 const { services, app, request } = await createTestServer();
 afterAll(async () => {
@@ -87,10 +88,20 @@ describe("account pages", () => {
     expect(response.status).toBe(404);
   });
 
-  test("the server's root leads to the welcome page", async () => {
+  test("the server's root sends someone signed out to sign in", async () => {
+    // Past first-run setup, which the root leads to while the server has no owner
+    await services.accounts.provision(
+      { email: uniqueEmail("owner"), name: "Owner", role: "owner" },
+      SYSTEM,
+    );
     const response = await request("/");
     expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe("/welcome");
+    expect(response.headers.get("location")).toBe("/signin");
+  });
+
+  test("the old welcome page is gone", async () => {
+    expect(PAGE_PATHS).not.toContain("/welcome" as never);
+    expect(safeNextPath("/welcome")).toBeNull();
   });
 });
 
@@ -100,11 +111,11 @@ describe("return paths after signing in", () => {
     expect(safeNextPath("/device?user_code=ABCD-EFGH")).toBe(
       "/device?user_code=ABCD-EFGH",
     );
-    expect(safeNextPath("/welcome")).toBe("/welcome");
+    expect(safeNextPath("/app")).toBe("/app");
   });
 
   test("drops fragments", () => {
-    expect(safeNextPath("/welcome#top")).toBe("/welcome");
+    expect(safeNextPath("/app#top")).toBe("/app");
   });
 
   test("rejects anything that could leave this origin", () => {
@@ -129,6 +140,7 @@ describe("return paths after signing in", () => {
   test("rejects same-origin paths that aren't return pages", () => {
     expect(safeNextPath("/api/auth/sign-out")).toBeNull();
     expect(safeNextPath("/signin")).toBeNull();
+    expect(safeNextPath("/signed-in")).toBeNull();
     expect(safeNextPath("/device/../api/auth/sign-out")).toBeNull();
     expect(safeNextPath(`/device?${"a".repeat(600)}`)).toBeNull();
   });

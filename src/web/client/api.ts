@@ -183,6 +183,11 @@ export function getWebEditorStatus(): Promise<WebEditorStatus> {
   return request<WebEditorStatus>("/api/v1/web-editor");
 }
 
+/** Where the signed-in person's admin dashboard is, or `null` when they aren't an admin. */
+export function getHome(): Promise<{ dashboardUrl: string | null }> {
+  return request<{ dashboardUrl: string | null }>("/api/v1/home");
+}
+
 /** The signed-in person, or `null`. */
 export async function getSession(): Promise<SessionUser | null> {
   const data = await auth<{ user: SessionUser } | null>("/get-session");

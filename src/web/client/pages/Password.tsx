@@ -1,27 +1,53 @@
 import { useState } from "react";
 import { ApiError, requestPasswordReset, resetPassword } from "../api.ts";
-import { ArrowLeftIcon } from "../icons.tsx";
+import { ArrowLeftIcon, LockIcon } from "../icons.tsx";
 import { navigate } from "../router.ts";
 import {
   Button,
   Done,
   Field,
   Form,
+  NextCard,
   Notice,
+  OpenInbox,
   PageLink,
   PasswordField,
+  PasswordMeter,
   passwordHint,
   Step,
 } from "../ui.tsx";
 
 /** What resetting a password does and doesn't touch (plan §5: signing in is not unlocking). */
-const ENCRYPTION_NOTE =
-  "Resetting your password doesn't change your notes' encryption. You'll still unlock them with one of your devices or your recovery key.";
+function EncryptionNote() {
+  return (
+    <NextCard>
+      <p className="with-icon">
+        <LockIcon size={16} />
+        <span>
+          <strong>Your notes are safe either way.</strong> Your password signs
+          you in; it doesn't unlock your notes. You'll still unlock them with
+          one of your devices or your recovery key.
+        </span>
+      </p>
+    </NextCard>
+  );
+}
 
-// ---------- Forgot password ---------- //
+// ---------- Asking for a link ---------- //
 
-/** Asks for a reset link. Says the same thing whether or not the account exists. */
-export function ForgotPasswordPage() {
+/**
+ * Asks for a reset link and says it's on its way, the same whether or not the account exists.
+ * Used on /forgot-password, and in place on /reset-password when the link there has expired.
+ */
+function RequestLink({
+  title,
+  lead,
+  art,
+}: {
+  title: string;
+  lead: string;
+  art: "key" | "hourglass";
+}) {
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +74,7 @@ export function ForgotPasswordPage() {
   if (sent) {
     return (
       <Step
+        key="sent"
         title="Check your email"
         lead={
           <>
@@ -55,23 +82,24 @@ export function ForgotPasswordPage() {
             it a link to choose a new password. The link expires in 1 hour.
           </>
         }
+        art="mail"
       >
-        <Button
-          variant="ghost"
-          icon={<ArrowLeftIcon size={16} />}
-          onClick={() => navigate("/signin")}
-        >
-          Back to sign in
-        </Button>
+        <div className="stack">
+          <OpenInbox email={email.trim()} />
+          <Button
+            variant="ghost"
+            icon={<ArrowLeftIcon size={16} />}
+            onClick={() => navigate("/signin")}
+          >
+            Back to sign in
+          </Button>
+        </div>
       </Step>
     );
   }
 
   return (
-    <Step
-      title="Reset your password"
-      lead="Enter your email and we'll send you a link to choose a new password."
-    >
+    <Step title={title} lead={lead} art={art}>
       <Notice>{error}</Notice>
       <Form onSubmit={() => void submit()}>
         <Field
@@ -92,11 +120,24 @@ export function ForgotPasswordPage() {
           Email me a link
         </Button>
       </Form>
-      <p className="fine">{ENCRYPTION_NOTE}</p>
+      <div className="form-after">
+        <EncryptionNote />
+      </div>
       <p className="aside">
         Remembered it? <PageLink href="/signin">Sign in</PageLink>
       </p>
     </Step>
+  );
+}
+
+/** Asks for a reset link. Says the same thing whether or not the account exists. */
+export function ForgotPasswordPage() {
+  return (
+    <RequestLink
+      title="Reset your password"
+      lead="Enter your email and we'll send you a link to choose a new password."
+      art="key"
+    />
   );
 }
 
@@ -114,7 +155,7 @@ function takeToken(params: URLSearchParams): string | null {
   return token;
 }
 
-/** Choose a new password with the token from an emailed link. */
+/** Choose a new password with the token from an emailed link; an expired link offers a new one in place. */
 export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
   const [token] = useState(() => takeToken(params));
   const [expired, setExpired] = useState(params.get("error") !== null);
@@ -128,11 +169,16 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
 
   if (done) {
     return (
-      <Done title="Password changed">
-        <p className="lead">
-          You've been signed out everywhere, including the Cilica app. Sign in
-          again with your new password.
-        </p>
+      <Done
+        title="Password changed"
+        lead="You've been signed out everywhere, including the Cilica app. Sign in again with your new password."
+      >
+        <NextCard>
+          <p>
+            <strong>Nothing changed for your notes.</strong> They're encrypted
+            the same way, and your devices and recovery key still unlock them.
+          </p>
+        </NextCard>
         <Button
           variant="primary"
           onClick={() => navigate("/signin", { replace: true })}
@@ -145,17 +191,11 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
 
   if (linkBroken) {
     return (
-      <Step
+      <RequestLink
         title="This link has expired"
-        lead="Reset links work once and expire after 1 hour. Ask for a new one and use it soon."
-      >
-        <Button
-          variant="primary"
-          onClick={() => navigate("/forgot-password", { replace: true })}
-        >
-          Send a new link
-        </Button>
-      </Step>
+        lead="Reset links work once and expire after 1 hour. Send yourself a new one and use it soon."
+        art="hourglass"
+      />
     );
   }
 
@@ -181,7 +221,11 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
   };
 
   return (
-    <Step title="Choose a new password" lead={ENCRYPTION_NOTE}>
+    <Step
+      title="Choose a new password"
+      lead="Changing it signs you out everywhere, so you'll sign in again with the new one."
+      art="lock"
+    >
       <Notice>{error}</Notice>
       <Form onSubmit={() => void submit()}>
         <PasswordField
@@ -194,12 +238,15 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
             setFieldError(null);
           }}
           error={fieldError}
-          hint={<span data-ok={strength.ok || undefined}>{strength.text}</span>}
+          hint={<PasswordMeter password={password} />}
         />
         <Button type="submit" variant="primary" loading={busy}>
           Change password
         </Button>
       </Form>
+      <div className="form-after">
+        <EncryptionNote />
+      </div>
     </Step>
   );
 }

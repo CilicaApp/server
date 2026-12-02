@@ -15,8 +15,16 @@ import {
   useState,
 } from "react";
 import type { Capabilities } from "./api.ts";
-import { AlertIcon, DoneTick, EyeIcon, EyeOffIcon } from "./icons.tsx";
+import { Art, type ArtName } from "./art.tsx";
+import {
+  AlertIcon,
+  EyeIcon,
+  EyeOffIcon,
+  MailIcon,
+  WarnIcon,
+} from "./icons.tsx";
 import { followLink } from "./router.ts";
+import { Scene } from "./scene.tsx";
 
 // ---------- Server context ---------- //
 
@@ -32,7 +40,7 @@ export function useServer(): Capabilities {
 
 // ---------- Layout ---------- //
 
-/** The page frame: the Cilica mark and server name, the content column and the ridgeline art. */
+/** The page frame: the Cilica mark and server name, the content column and the pixel scene. */
 export function Shell({
   server,
   children,
@@ -59,51 +67,29 @@ export function Shell({
           {links.support && <a href={links.support}>Help</a>}
         </footer>
       )}
-      <Ridgeline />
-    </div>
-  );
-}
-
-/** Six ridges fading into the distance, as in Cilica's icon and setup window. Decorative. */
-function Ridgeline() {
-  const ridges = [
-    "M-32 22 Q-16 17 0 22 T32 22 T64 22 T96 22 T128 22 T160 22 V64 H-32Z",
-    "M-9 29.5 Q7 24.9 23 29.5 T55 29.5 T87 29.5 T119 29.5 T151 29.5 V64 H-32Z",
-    "M-18 37 Q-2 32.8 14 37 T46 37 T78 37 T110 37 T142 37 V64 H-32Z",
-    "M-27 44.5 Q-11 40.7 5 44.5 T37 44.5 T69 44.5 T101 44.5 T133 44.5 V64 H-32Z",
-    "M-4 52 Q12 48.6 28 52 T60 52 T92 52 T124 52 T156 52 V64 H-32Z",
-    "M-13 59.5 Q3 56.5 19 59.5 T51 59.5 T83 59.5 T115 59.5 T147 59.5 V64 H-32Z",
-  ];
-  return (
-    <div className="ridgeline" aria-hidden="true">
-      <svg
-        viewBox="0 14 128 50"
-        preserveAspectRatio="xMidYMax slice"
-        focusable="false"
-      >
-        {ridges.map((d, index) => (
-          <path key={d} d={d} className={`ridge ridge-${index + 1}`} />
-        ))}
-      </svg>
+      <Scene />
     </div>
   );
 }
 
 /**
- * One step of a flow: a heading, a short lead and the step's content. When a step appears, focus
- * moves to its heading so screen readers announce where the person is now, unless a field in the
- * step already took focus (`autoFocus`), which is where typing should start.
+ * One step of a flow: a pixel illustration, a heading, a short lead and the step's content. When a
+ * step appears, focus moves to its heading so screen readers announce where the person is now,
+ * unless a field in the step already took focus (`autoFocus`), which is where typing should start.
  */
 export function Step({
   title,
   lead,
-  icon,
+  art,
+  above,
   children,
 }: {
   title: string;
   lead?: ReactNode;
-  /** A mark above the heading, such as the finished tick. */
-  icon?: ReactNode;
+  /** The illustration above the heading. */
+  art?: ArtName;
+  /** Something above the illustration, such as the sign-up progress rail. */
+  above?: ReactNode;
   children?: ReactNode;
 }) {
   const section = useRef<HTMLElement>(null);
@@ -116,7 +102,8 @@ export function Step({
 
   return (
     <section className="step" ref={section}>
-      {icon}
+      {above}
+      {art && <Art name={art} />}
       <h1 ref={heading} tabIndex={-1}>
         {title}
       </h1>
@@ -126,25 +113,116 @@ export function Step({
   );
 }
 
-/** A finished step: a tick that draws itself, a heading and what happens next. */
+/** A finished step: the tick illustration, a heading and what happens next. */
 export function Done({
   title,
+  lead,
+  art = "check",
   children,
 }: {
   title: string;
+  lead?: ReactNode;
+  art?: ArtName;
   children?: ReactNode;
 }) {
   return (
-    <Step
-      title={title}
-      icon={
-        <div className="done-mark">
-          <DoneTick />
-        </div>
-      }
-    >
+    <Step title={title} lead={lead} art={art}>
       {children}
     </Step>
+  );
+}
+
+/** Where a new account is up to: the steps from signing up to opening notes, the current one marked. */
+export function Rail({ at }: { at: 0 | 1 | 2 }) {
+  const steps = ["Account", "Confirm email", "Your notes"];
+  return (
+    <ol className="rail" aria-label="Setting up your account">
+      {steps.map((step, i) => (
+        <li
+          key={step}
+          data-state={i < at ? "done" : i === at ? "now" : undefined}
+          aria-current={i === at ? "step" : undefined}
+        >
+          {step}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** A quiet card that says what happens next, one short paragraph per point. */
+export function NextCard({ children }: { children: ReactNode }) {
+  return <div className="next-card">{children}</div>;
+}
+
+/** How long a page that moves on by itself waits; pages.css fills the countdown bar over the same time. */
+export const COUNTDOWN_MS = 1500;
+
+/** A line that says the page moves on by itself, with a bar that fills over `COUNTDOWN_MS`. */
+export function Countdown({ children }: { children: ReactNode }) {
+  return (
+    <div className="countdown" role="status">
+      <span>{children}</span>
+      <span className="countdown-bar" aria-hidden="true" />
+    </div>
+  );
+}
+
+/** Webmail for the address domains most people use, so "Check your email" can open the right inbox. */
+const WEBMAIL: Record<string, { name: string; url: string }> = {
+  "gmail.com": { name: "Gmail", url: "https://mail.google.com/" },
+  "googlemail.com": { name: "Gmail", url: "https://mail.google.com/" },
+  "outlook.com": { name: "Outlook", url: "https://outlook.live.com/mail/" },
+  "hotmail.com": { name: "Outlook", url: "https://outlook.live.com/mail/" },
+  "live.com": { name: "Outlook", url: "https://outlook.live.com/mail/" },
+  "icloud.com": { name: "iCloud Mail", url: "https://www.icloud.com/mail/" },
+  "me.com": { name: "iCloud Mail", url: "https://www.icloud.com/mail/" },
+  "yahoo.com": { name: "Yahoo Mail", url: "https://mail.yahoo.com/" },
+  "proton.me": { name: "Proton Mail", url: "https://mail.proton.me/" },
+  "protonmail.com": { name: "Proton Mail", url: "https://mail.proton.me/" },
+  "fastmail.com": { name: "Fastmail", url: "https://app.fastmail.com/" },
+};
+
+/** A button that opens the inbox for `email` in a new tab, when its domain is one we know. */
+export function OpenInbox({
+  email,
+  variant = "primary",
+}: {
+  email: string;
+  variant?: "primary" | "secondary";
+}) {
+  const mail = WEBMAIL[email.split("@").pop()?.toLowerCase() ?? ""];
+  if (!mail) return null;
+  return (
+    <a
+      className={`button button-${variant}`}
+      href={mail.url}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <span className="button-label">
+        <MailIcon size={16} />
+        Open {mail.name}
+      </span>
+    </a>
+  );
+}
+
+/** An email address in a pill with a button to change it, at the top of a later step. */
+export function EmailChip({
+  email,
+  onChange,
+}: {
+  email: string;
+  onChange: () => void;
+}) {
+  return (
+    <p className="chip">
+      <span>{email}</span>
+      <button type="button" onClick={onChange}>
+        Change
+      </button>
+    </p>
   );
 }
 
@@ -265,12 +343,32 @@ export function PasswordField(props: Omit<FieldProps, "type" | "trailing">) {
   );
 }
 
-/** How a password measures up, said plainly. */
-export function passwordHint(password: string): { ok: boolean; text: string } {
+/** A password's strength as a four-part meter over the plain-words hint, for a field's `hint`. */
+export function PasswordMeter({ password }: { password: string }) {
+  const { ok, text, level } = passwordHint(password);
+  return (
+    <span className="meter-hint">
+      <span className="meter" data-ok={ok || undefined} aria-hidden="true">
+        {[1, 2, 3, 4].map((part) => (
+          <span key={part} data-on={part <= level || undefined} />
+        ))}
+      </span>
+      <span data-ok={ok || undefined}>{text}</span>
+    </span>
+  );
+}
+
+/** How a password measures up, said plainly, with a level from 0 (empty) to 4 (strong). */
+export function passwordHint(password: string): {
+  ok: boolean;
+  text: string;
+  level: number;
+} {
   const length = [...password].length;
   if (length === 0) {
     return {
       ok: false,
+      level: 0,
       text: "Use at least 10 characters. A few unrelated words are easy to remember and hard to guess.",
     };
   }
@@ -278,19 +376,89 @@ export function passwordHint(password: string): { ok: boolean; text: string } {
     const left = 10 - length;
     return {
       ok: false,
+      level: length < 5 ? 1 : 2,
       text: `${left} more character${left === 1 ? "" : "s"} to go.`,
     };
   }
   if (length < 14 || new Set(password).size < 6) {
     return {
       ok: true,
+      level: 3,
       text: "Long enough. Longer is stronger: add another word if you like.",
     };
   }
   return {
     ok: true,
+    level: 4,
     text: "Strong length. Keep it somewhere safe, like a password manager.",
   };
+}
+
+/**
+ * A one-time code shown as separate boxes, one per character, split into two groups. Underneath
+ * it's one ordinary input laid over the boxes, so typing, pasting, autofill and screen readers all
+ * work as they would with a plain field.
+ */
+export function CodeInput({
+  label,
+  length,
+  value,
+  onChange,
+  error,
+  hint,
+  ...input
+}: Omit<
+  InputHTMLAttributes<HTMLInputElement>,
+  "onChange" | "value" | "maxLength"
+> & {
+  label: string;
+  length: number;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string | null;
+  hint?: ReactNode;
+}) {
+  const id = useId();
+  const note = error ?? hint;
+  const split = Math.ceil(length / 2);
+  const current = Math.min(value.length, length - 1);
+  return (
+    <div className="field">
+      <label htmlFor={id} className="visually-hidden">
+        {label}
+      </label>
+      <div className={`code${error ? " code-error" : ""}`}>
+        <input
+          id={id}
+          className="code-input"
+          value={value}
+          maxLength={length}
+          onChange={(event) => onChange(event.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={note ? `${id}-note` : undefined}
+          {...input}
+        />
+        <span className="code-boxes" aria-hidden="true">
+          {Array.from({ length }, (_, i) => (
+            <span key={i} className="code-group-item">
+              {i === split && <span className="code-gap" />}
+              <span
+                className="code-box"
+                data-current={i === current || undefined}
+              >
+                {value[i] ?? ""}
+              </span>
+            </span>
+          ))}
+        </span>
+      </div>
+      {note && (
+        <div id={`${id}-note`} className={error ? "field-error" : "field-hint"}>
+          {note}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ---------- Buttons and links ---------- //
@@ -369,7 +537,7 @@ export function Notice({
   tone = "danger",
   children,
 }: {
-  tone?: "danger" | "info";
+  tone?: "danger" | "warning" | "info";
   children?: ReactNode;
 }) {
   return (
@@ -380,6 +548,7 @@ export function Notice({
       {children && (
         <div className={`notice notice-${tone}`}>
           {tone === "danger" && <AlertIcon size={16} />}
+          {tone === "warning" && <WarnIcon size={16} />}
           <div>{children}</div>
         </div>
       )}
