@@ -309,7 +309,7 @@ Cron expressions are evaluated by `Bun.cron` in UTC. Housekeeping handlers work 
 Redaction is by field name, case-insensitive substring, applied recursively (6 levels deep) by `redact`:
 
 - Values of fields whose name contains `password`, `secret`, `token`, `authorization`, `cookie`, `apikey`, `api_key`, `key`, `signature`, `ciphertext`, `body`, `content`, `plaintext`, `wrap` or `seal` become `"[redacted]"`.
-- String fields whose name contains `email` become `email:<10 hex>`, an HMAC keyed from the master key, so a log reader can't confirm a guessed address.
+- String fields whose name contains `email`, and any string value that is an email address (a mail's `to`), become `email:<10 hex>`, an HMAC keyed from the master key, so a log reader can't confirm a guessed address.
 - `Uint8Array`/`ArrayBuffer` become `"[bytes]"`; an `Error` becomes `{ name, message }` only.
 
 The message is never redacted, so it must be a fixed string: put values in fields. Because `key` is a redacted substring, a field like `keyId` or `publicKey` is redacted too; pick another name if the value must be visible.
