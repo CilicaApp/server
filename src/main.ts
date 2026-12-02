@@ -38,6 +38,7 @@ async function serve(config: Config): Promise<void> {
   const services = await Services.create(config);
   const { logger } = services;
   logger.info("starting cilica server", config.describe());
+  logger.info("web editor build", services.webEditor.files.describe());
 
   // Self-hosted servers migrate on start; Cilica Cloud runs `migrate` as its own deploy step
   if (config.env.CILICA_MIGRATE_ON_START) await services.db.migrate(logger);

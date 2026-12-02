@@ -13,10 +13,10 @@ RUN mkdir -p /out && if [ -f Cargo.toml ]; then \
       cargo build --release --locked -p cilica-runner && cp target/release/cilica-task-runner /out/; \
     fi
 
-# The web editor comes from the app repository's build (`bun run build:web` there). Pass it as a
-# build context to embed it:
+# The web editor is the app release pinned in web-editor.lock.json, downloaded during the build and
+# checked against the lock's SHA-256. To embed a local build of it instead, pass it as a context:
 #   docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .
-# Without it the image is the same server, and /app says the web editor isn't installed.
+# With neither, the image is the same server, and /app says the web editor isn't installed.
 FROM scratch AS web-editor
 
 FROM oven/bun:1.4 AS build

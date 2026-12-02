@@ -3,48 +3,99 @@
  * its build is at hand.
  *
  * The web editor is built in the app repository (`bun run build:web` there, into
- * `apps/desktop/dist-web`). Point `CILICA_WEB_EDITOR_BUILD` at that folder, or copy it to
- * `web-editor/` here (the Docker image does). This writes `dist/.build/web-editor.ts`, which
- * imports every file of that build with `{ type: "file" }` so `bun build --compile` embeds them and
- * registers them (`src/web-editor/embedded.ts`), and an entry that imports it before the server. Without a build the binary is
- * the same server without the web editor, and `/app` says it isn't installed.
+ * `apps/desktop/dist-web`). The build embeds, in order: the folder in `CILICA_WEB_EDITOR_BUILD`, a
+ * copy in `web-editor/` here (the Docker image's `web-editor` context), or the app release pinned
+ * in `web-editor.lock.json` (downloaded and checked by `scripts/web-editor-release.ts`).
+ * `bun run build:release` (`--release`) first pins the app's latest release, then embeds it, and
+ * fails without one.
+ *
+ * This writes `dist/.build/web-editor.ts`, which imports every file of that build with
+ * `{ type: "file" }` so `bun build --compile` embeds them and registers them
+ * (`src/web-editor/embedded.ts`), and an entry that imports it before the server. Without a build
+ * the binary is the same server without the web editor, and `/app` says it isn't installed.
  */
 import { existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { WebEditorRelease } from "./web-editor-release.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const ENTRY_DIR = join(ROOT, "dist/.build");
 const ENTRY = join(ENTRY_DIR, "entry.ts");
 const REGISTER = join(ENTRY_DIR, "web-editor.ts");
 
-/** Every file under `dir`, as paths relative to it, sorted. */
+/** Every file under `dir` but hidden ones, as paths relative to it, sorted. */
 async function filesUnder(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true });
   return entries
-    .filter((entry) => entry.isFile())
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
     .map((entry) =>
       relative(dir, join(entry.parentPath, entry.name)).split("\\").join("/"),
     )
     .sort();
 }
 
+/** Whether a folder holds a web editor build. */
+function isBuild(dir: string): boolean {
+  return existsSync(join(dir, "index.html"));
+}
+
+/** Waits for `step`, or prints why it failed (written for people) and stops the build. */
+async function orExit<T>(step: Promise<T>): Promise<T> {
+  try {
+    return await step;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
 // ---------- The web editor's build ---------- //
 
-const source = resolve(
+// A release build pins the app's latest release first, and must embed it
+const release = process.argv.includes("--release");
+const fetcher = new WebEditorRelease({ token: process.env.GITHUB_TOKEN });
+if (release) {
+  if (process.env.CILICA_WEB_EDITOR_BUILD) {
+    console.error(
+      "--release embeds the app's latest release, so unset CILICA_WEB_EDITOR_BUILD (or build without --release).",
+    );
+    process.exit(1);
+  }
+  const pinned = await orExit(fetcher.pin("latest"));
+  await WebEditorRelease.writeLock(pinned);
+  console.log(
+    `Pinned the web editor ${pinned.version} in web-editor.lock.json (commit it with the release)`,
+  );
+}
+
+// Pick the source: a folder given on purpose, a copy in web-editor/, then the pinned release
+const local = resolve(
   ROOT,
   process.env.CILICA_WEB_EDITOR_BUILD ?? "web-editor",
 );
-const files = existsSync(join(source, "index.html"))
-  ? await filesUnder(source)
-  : [];
-if (files.length) {
-  console.log(
-    `Embedding the web editor from ${relative(ROOT, source) || source} (${files.length} files)`,
+const lock = await orExit(WebEditorRelease.readLock());
+let source: string | null = null;
+let version: string | null = null;
+if (process.env.CILICA_WEB_EDITOR_BUILD || (!release && isBuild(local))) {
+  if (isBuild(local)) source = local;
+} else if (lock) {
+  source = await orExit(
+    fetcher.unpack(lock, join(ENTRY_DIR, "web-editor-release")),
   );
+  version = lock.version;
+}
+const files = source ? await filesUnder(source) : [];
+if (source && files.length) {
+  console.log(
+    `Embedding the web editor ${version ?? "build"} from ${relative(ROOT, source) || source} (${files.length} files)`,
+  );
+} else if (release) {
+  console.error("The pinned web editor release has no files to embed.");
+  process.exit(1);
 } else {
   console.log(
-    "No web editor build found: the binary won't serve /app. Set CILICA_WEB_EDITOR_BUILD to include it.",
+    "No web editor build found: the binary won't serve /app. Pin a release (bun scripts/web-editor-release.ts pin latest) or set CILICA_WEB_EDITOR_BUILD.",
   );
 }
 
@@ -52,7 +103,7 @@ if (files.length) {
 
 const imports = files.map(
   (path, i) =>
-    `import f${i} from ${JSON.stringify(join(source, path))} with { type: "file" };`,
+    `import f${i} from ${JSON.stringify(join(source!, path))} with { type: "file" };`,
 );
 const entries = files.map(
   (path, i) => `  ${JSON.stringify(path)}: f${i} as unknown as string,`,
@@ -62,9 +113,12 @@ const register = [
   ...imports,
   `import { embedWebEditor } from ${JSON.stringify(join(ROOT, "src/web-editor/embedded.ts"))};`,
   "",
-  "embedWebEditor({",
+  "embedWebEditor(",
+  "  {",
   ...entries,
-  "});",
+  "  },",
+  `  ${JSON.stringify(version)},`,
+  ");",
   "",
 ].join("\n");
 // Static imports run in order: the build is registered before the server module starts

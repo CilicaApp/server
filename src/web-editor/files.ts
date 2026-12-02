@@ -1,6 +1,6 @@
 import { join, resolve, sep } from "node:path";
 import type { Config } from "../config.ts";
-import { embeddedWebEditor } from "./embedded.ts";
+import { embeddedWebEditor, embeddedWebEditorVersion } from "./embedded.ts";
 
 /** One file of the web editor's build, ready to serve. */
 export interface EditorFile {
@@ -24,7 +24,8 @@ const TYPES: Record<string, string> = {
 };
 
 /** A path inside the build: segments of safe characters, a known extension, no `..`. */
-const SAFE_PATH = /^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.([a-z0-9]+)$/;
+const SAFE_PATH =
+  /^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.([a-z0-9]+)$/;
 
 /**
  * The web editor's build: from `CILICA_WEB_EDITOR_DIR` when it's set (development, or a
@@ -37,7 +38,11 @@ export class WebEditorFiles {
   private constructor(
     private readonly source:
       | { kind: "dir"; dir: string }
-      | { kind: "embedded"; files: ReadonlyMap<string, string> }
+      | {
+          kind: "embedded";
+          files: ReadonlyMap<string, string>;
+          version: string | null;
+        }
       | { kind: "none" },
     /** Read the folder again on every request (development), so a rebuild shows on reload. */
     private readonly live: boolean,
@@ -46,10 +51,34 @@ export class WebEditorFiles {
   /** The build the configuration points at. */
   static fromConfig(config: Config): WebEditorFiles {
     const dir = config.env.CILICA_WEB_EDITOR_DIR;
-    if (dir) return new WebEditorFiles({ kind: "dir", dir: resolve(dir) }, config.isDevelopment);
+    if (dir)
+      return new WebEditorFiles(
+        { kind: "dir", dir: resolve(dir) },
+        config.isDevelopment,
+      );
     const embedded = embeddedWebEditor();
-    if (embedded.size > 0) return new WebEditorFiles({ kind: "embedded", files: embedded }, false);
+    if (embedded.size > 0) {
+      return new WebEditorFiles(
+        {
+          kind: "embedded",
+          files: embedded,
+          version: embeddedWebEditorVersion(),
+        },
+        false,
+      );
+    }
     return new WebEditorFiles({ kind: "none" }, false);
+  }
+
+  /**
+   * Where the build comes from, for the start-up log: `dir`, `embedded` (with the app release it
+   * came from, when it was pinned) or `none`.
+   */
+  describe(): { source: "dir" | "embedded" | "none"; version?: string } {
+    if (this.source.kind === "embedded" && this.source.version) {
+      return { source: "embedded", version: this.source.version };
+    }
+    return { source: this.source.kind };
   }
 
   /** Whether there's a build to serve: it has its `index.html`. */

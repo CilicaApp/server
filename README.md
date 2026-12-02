@@ -43,10 +43,11 @@ Every server can serve Cilica in the browser at `/app` for people whose plan inc
 The web editor is built in the app repository (`bun run build:web` there, into `apps/desktop/dist-web`). The server finds it:
 
 - **In development, or on disk:** set `CILICA_WEB_EDITOR_DIR` to that folder. In the app repository, `bun run watch:web` rebuilds it on every change, and open pages reload when each build finishes.
-- **In the single binary:** `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` embeds it (or copy the folder to `web-editor/` here first).
-- **In the Docker image:** `docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .`
+- **In a release:** `bun run build:release` pins the app's latest GitHub release in `web-editor.lock.json` and embeds it. Each app release publishes the web build as `cilica-web-<version>.tar.gz` with a GitHub build attestation; pinning checks the attestation (it needs the GitHub CLI, `gh`, signed in), then records the version and the archive's SHA-256. Commit the lock with the release. After that, every build of that commit (`bun run build`, the Docker image) downloads the same archive and refuses it unless the SHA-256 matches. To pin a particular release, run `bun run web-editor:pin 0.11.0`. The server logs the pinned version at start (`web editor build`).
+- **In the single binary, from a local build:** `CILICA_WEB_EDITOR_BUILD=../Cilica/apps/desktop/dist-web bun run build` embeds that folder instead of the pinned release (or copy the folder to `web-editor/` here first).
+- **In the Docker image:** the pinned release by default. `docker build --build-context web-editor=../Cilica/apps/desktop/dist-web .` embeds a local build instead.
 
-Without a build, `/app` says the web editor isn't installed. The editor's page gets its own strict Content-Security-Policy (same-origin scripts, styles and fonts; WebAssembly; a per-response style nonce; Trusted Types required, through the page's sanitising default policy; no framing), cross-origin isolation, and `no-store`; its hashed assets are cached for a year, so updates roll out on the next load. With S3 storage, the policy also allows the storage endpoint for downloading files.
+Without a build or a pinned release, `/app` says the web editor isn't installed. The editor's page gets its own strict Content-Security-Policy (same-origin scripts, styles and fonts; WebAssembly; a per-response style nonce; Trusted Types required, through the page's sanitising default policy; no framing), cross-origin isolation, and `no-store`; its hashed assets are cached for a year, so updates roll out on the next load. With S3 storage, the policy also allows the storage endpoint for downloading files.
 
 ## Self-host with Docker
 
@@ -65,7 +66,7 @@ The server listens on 127.0.0.1:8080; put a reverse proxy with TLS (Caddy, nginx
 
 ## Single binary
 
-`bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in, and the web editor when its build is given (see Web editor). It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.
+`bun run build` produces `dist/cilica-server`, a self-contained binary with the migrations and web pages built in, and the web editor from the pinned release or a local build (see Web editor). `bun run build:release` pins the app's latest release first. It needs only PostgreSQL. Run `cilica-server serve` with the same environment variables.
 
 ## Remote tasks
 
