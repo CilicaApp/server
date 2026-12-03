@@ -340,59 +340,110 @@ describe("shared spaces", () => {
     ).toBe(404);
   });
 
-  test("changing a role needs a grant signed for the new role", async () => {
-    const wrong = await grant(
-      owner.deviceKey,
-      owner.deviceId,
-      spaceId,
-      0,
-      viewer.userId,
-      ROLE.viewer,
-    );
-    const refused = await owner.api(
-      `/shares/${spaceId}/people/${viewer.userId}`,
-      { method: "PUT", json: { ...wrong, role: ROLE.editor, epoch: 0 } },
-    );
-    expect(refused.status).toBe(400);
-    const right = await grant(
-      owner.deviceKey,
-      owner.deviceId,
-      spaceId,
-      0,
-      viewer.userId,
-      ROLE.editor,
-    );
-    expect(
-      (
-        await owner.api(`/shares/${spaceId}/people/${viewer.userId}`, {
+  test("raising a role needs a grant signed for the new role; lowering a key holder needs a new key", async () => {
+    const promoted = await readyAccount(server);
+    await addMember(owner, spaceId, promoted, ROLE.viewer);
+    const setRole = (role: number, signedFor: number) =>
+      grant(
+        owner.deviceKey,
+        owner.deviceId,
+        spaceId,
+        0,
+        promoted.userId,
+        signedFor,
+      ).then((key) =>
+        owner.api(`/shares/${spaceId}/people/${promoted.userId}`, {
           method: "PUT",
-          json: { ...right, epoch: 0 },
-        })
-      ).status,
-    ).toBe(200);
+          json: { ...key, role, epoch: 0 },
+        }),
+      );
+    expect((await setRole(ROLE.editor, ROLE.viewer)).status).toBe(400);
+    expect((await setRole(ROLE.editor, ROLE.editor)).status).toBe(200);
     expect(
-      (await pushDoc(viewer.api, spaceId, docId, viewer.deviceId)).status,
+      (await pushDoc(promoted.api, spaceId, docId, promoted.deviceId)).status,
     ).toBe(200);
-    // And back
-    const back = await grant(
-      owner.deviceKey,
-      owner.deviceId,
-      spaceId,
-      0,
-      viewer.userId,
-      ROLE.viewer,
-    );
+    // A role change that brings a key and no statement drops the statement for the old role
+    const [row] = await services.db
+      .sql`select added_signature from space_member where space_id = ${spaceId} and user_id = ${promoted.userId}`;
+    expect(row.added_signature).toBeNull();
+
+    // Back down would replace the editor grant their edits at this epoch verify under
+    const lower = await setRole(ROLE.viewer, ROLE.viewer);
+    expect(lower.status).toBe(400);
+    const { error } = await body(lower);
+    expect(error.code).toBe("lower_with_new_key");
+    expect(error.message).toContain("new key");
+    const [grants] = await services.db
+      .sql`select role from space_grant where space_id = ${spaceId} and user_id = ${promoted.userId} and epoch = 0`;
+    expect(grants.role).toBe(ROLE.editor);
+  });
+
+  test("a rotation lowers someone with the new key, keeping the grant their earlier edits verify under, and never raises anyone", async () => {
+    const lead = await readyAccount(server);
+    const space = await share(lead);
+    const writer = await readyAccount(server);
+    await addMember(lead, space, writer, ROLE.editor);
+    const written = Bun.randomUUIDv7();
     expect(
-      (
-        await owner.api(`/shares/${spaceId}/people/${viewer.userId}`, {
-          method: "PUT",
-          json: { ...back, epoch: 0 },
-        })
-      ).status,
+      (await pushDoc(writer.api, space, written, writer.deviceId)).status,
     ).toBe(200);
+    const rotate = async (epoch: number, writerRole: number) =>
+      lead.api(`/shares/${space}/rotate`, {
+        method: "POST",
+        json: {
+          epoch,
+          grants: [
+            await grant(
+              lead.deviceKey,
+              lead.deviceId,
+              space,
+              epoch,
+              lead.userId,
+            ),
+            await grant(
+              lead.deviceKey,
+              lead.deviceId,
+              space,
+              epoch,
+              writer.userId,
+              writerRole,
+            ),
+          ],
+          wrappedPrevious: b64(random(72)),
+        },
+      });
+
+    // Lowered to viewer at epoch 1: the epoch-0 editor grant stays, and they can't write any more
+    expect((await rotate(1, ROLE.viewer)).status).toBe(200);
+    const roster = await body(await lead.api(`/shares/${space}`));
+    const theirs = roster.grants
+      .filter((row: { userId: string }) => row.userId === writer.userId)
+      .map((row: { epoch: number; role: number }) => [row.epoch, row.role])
+      .sort();
+    expect(theirs).toEqual([
+      [0, ROLE.editor],
+      [1, ROLE.viewer],
+    ]);
     expect(
-      (await pushDoc(viewer.api, spaceId, docId, viewer.deviceId)).status,
+      roster.people.find((p: { userId: string }) => p.userId === writer.userId)
+        .role,
+    ).toBe(ROLE.viewer);
+    expect(
+      (await pushDoc(writer.api, space, written, writer.deviceId, 1)).status,
     ).toBe(404);
+    expect((await writer.api(`/sync/docs/${written}?after=0`)).status).toBe(
+      200,
+    );
+
+    // Raising, or making someone owner, isn't something a rotation does
+    for (const role of [ROLE.editor, ROLE.owner]) {
+      const refused = await rotate(2, role);
+      expect(refused.status).toBe(400);
+      expect((await body(refused)).error.code).toBe("bad_grant");
+    }
+    const [member] = await services.db
+      .sql`select role from space_member where space_id = ${space} and user_id = ${writer.userId}`;
+    expect(member.role).toBe(ROLE.viewer);
   });
 
   test("removing someone ends their access at once and owes a new key; rotating settles it", async () => {
@@ -1015,6 +1066,28 @@ describe("the owner's signed statement that they added someone", () => {
       added,
     });
 
+    // While they wait, lowering works the same way: no key is replaced
+    const asViewer = await memberStatement(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      person.email,
+      ROLE.viewer,
+    );
+    const lowered = await owner.api(
+      `/shares/${spaceId}/people/${person.userId}`,
+      {
+        method: "PUT",
+        json: { userId: person.userId, role: ROLE.viewer, added: asViewer },
+      },
+    );
+    expect(lowered.status).toBe(200);
+    expect(await owed(owner, spaceId, person.userId)).toMatchObject({
+      role: ROLE.viewer,
+      added: asViewer,
+    });
+    expect((await setRole({ added })).status).toBe(200);
+
     // Once they hold the key, a role change brings it again, and drops the statement for the old role
     expect(
       (
@@ -1028,36 +1101,37 @@ describe("the owner's signed statement that they added someone", () => {
       `/shares/${spaceId}/people/${person.userId}`,
       {
         method: "PUT",
-        json: {
-          userId: person.userId,
-          role: ROLE.viewer,
-          added: await memberStatement(
-            owner.deviceKey,
-            owner.deviceId,
-            spaceId,
-            person.email,
-            ROLE.viewer,
-          ),
-        },
+        json: { userId: person.userId, role: ROLE.editor, added },
       },
     );
     expect((await body(statementOnly)).error.code).toBe("grant_required");
-    const viewerKey = await grant(
-      owner.deviceKey,
-      owner.deviceId,
-      spaceId,
-      0,
-      person.userId,
-      ROLE.viewer,
-    );
-    expect(
-      (
-        await owner.api(`/shares/${spaceId}/people/${person.userId}`, {
-          method: "PUT",
-          json: { ...viewerKey, epoch: 0 },
-        })
-      ).status,
-    ).toBe(200);
+
+    // Lowering them moves the note to a new key, and drops the statement for the old role
+    const rotated = await owner.api(`/shares/${spaceId}/rotate`, {
+      method: "POST",
+      json: {
+        epoch: 1,
+        grants: [
+          await grant(
+            owner.deviceKey,
+            owner.deviceId,
+            spaceId,
+            1,
+            owner.userId,
+          ),
+          await grant(
+            owner.deviceKey,
+            owner.deviceId,
+            spaceId,
+            1,
+            person.userId,
+            ROLE.viewer,
+          ),
+        ],
+        wrappedPrevious: b64(random(72)),
+      },
+    });
+    expect(rotated.status).toBe(200);
     expect(await storedStatement(spaceId, person.userId)).toEqual({
       added_device: null,
       added_at_ms: null,

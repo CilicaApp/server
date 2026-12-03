@@ -1140,9 +1140,10 @@ export class Sharing {
   }
 
   /**
-   * The owner changes someone's role. Someone who holds the key gets it again, signed for the new
-   * role; someone still waiting for it gets a fresh statement for the new role instead, and the
-   * key later through `pending`. Signatures are checked first, and the role, statement and key
+   * The owner changes someone's role. Someone who holds the key gets it again, signed for the same
+   * or a higher role (lowering them takes a rotation, `rotate`, so their grant at this epoch keeps
+   * the role they wrote under); someone still waiting for it gets a fresh statement for the new
+   * role instead, and the key later through `pending`. Signatures are checked first, and the role, statement and key
    * change together. A role change that brings a key and no statement drops the old statement,
    * which named the old role.
    */
@@ -1200,6 +1201,13 @@ export class Sharing {
         .for("update");
       if (!before)
         throw HttpError.notFound("They aren't in this note any more.");
+      // Re-granting a lower role at the same epoch would replace the grant their writes at this
+      // epoch verify under, so lowering a key holder goes through a rotation
+      if (before.hasKey && input.role < before.role)
+        throw HttpError.badRequest(
+          "Lowering someone's role moves the note to a new key. Update Cilica and try again.",
+          "lower_with_new_key",
+        );
       if (before.hasKey && !input.grant)
         throw HttpError.badRequest(
           "They already have this note's key, so send it again for their new role.",
@@ -1309,8 +1317,9 @@ export class Sharing {
 
   /**
    * Moves a shared space to its next epoch, from the owner's device: a grant for each member who
-   * keeps access (signed for their current role), the previous key chained under the new one,
-   * and the link's key re-wrapped when a link is on. Members left out wait for the key.
+   * keeps access (signed for their current role, or a lower one to lower them with the new key),
+   * the previous key chained under the new one, and the link's key re-wrapped when a link is on.
+   * Members left out wait for the key.
    */
   async rotate(
     ownerId: string,
@@ -1384,13 +1393,25 @@ export class Sharing {
     const finalOwner = newOwner ?? ownerId;
     const actor = await this.deps.keys.currentDevice(ownerId, deviceId);
     const seen = new Set<string>();
+    const lowered: Array<{ userId: string; from: number; role: number }> = [];
     for (const grant of input.grants) {
-      if (seen.has(grant.userId) || roles.get(grant.userId) !== grant.role)
+      const role = roles.get(grant.userId);
+      // A plain rotation may lower someone (never the owner): their grants at earlier epochs keep
+      // the role they wrote under, so what they wrote still verifies
+      const lowers =
+        !newOwner &&
+        role !== undefined &&
+        role !== ROLE.owner &&
+        grant.role < role &&
+        (SHAREABLE as readonly number[]).includes(grant.role);
+      if (seen.has(grant.userId) || (role !== grant.role && !lowers))
         throw HttpError.badRequest(
           "A key in this change is for someone who isn't in the note, or with the wrong role.",
           "bad_grant",
         );
       seen.add(grant.userId);
+      if (lowers)
+        lowered.push({ userId: grant.userId, from: role, role: grant.role });
       await this.deps.keys.assertGrant(shared.id, input.epoch, grant, actor);
     }
     if (!seen.has(finalOwner) || !seen.has(ownerId))
@@ -1445,6 +1466,26 @@ export class Sharing {
         epoch: input.epoch,
         wrappedPrevious: input.wrappedPrevious,
       });
+
+      // Lowered roles take effect with the new key; a statement names the old role, so it goes
+      for (const change of lowered) {
+        const [updated] = await tx
+          .update(spaceMember)
+          .set({ role: change.role, ...statementColumns(null) })
+          .where(
+            and(
+              eq(spaceMember.spaceId, shared.id),
+              eq(spaceMember.userId, change.userId),
+              eq(spaceMember.role, change.from),
+            ),
+          )
+          .returning({ userId: spaceMember.userId });
+        if (!updated)
+          throw HttpError.conflict(
+            "Someone's role in this note changed at the same time. Sync and try again.",
+            "role_conflict",
+          );
+      }
       if (link && input.link)
         await tx
           .update(shareLink)
@@ -1489,7 +1530,11 @@ export class Sharing {
               action: "share.rotate",
               targetType: "space",
               targetId: shared.id,
-              after: { epoch: input.epoch, members: input.grants.length },
+              after: {
+                epoch: input.epoch,
+                members: input.grants.length,
+                lowered: lowered.map(({ userId, role }) => ({ userId, role })),
+              },
             },
         tx,
       );
