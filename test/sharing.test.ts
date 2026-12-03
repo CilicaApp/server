@@ -1,19 +1,14 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { fromBinary } from "@bufbuild/protobuf";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { KIND } from "../src/crypto/envelope.ts";
 import { linkSessionMessage, ROLE } from "../src/crypto/signatures.ts";
 import type { Email } from "../src/email/mailer.ts";
-import type { Connection } from "../src/realtime/realtime.ts";
-import {
-  ChangesSchema,
-  ClientFrameSchema,
-  PushRequestSchema,
-  type ServerFrame,
-  ServerFrameSchema,
-} from "../src/proto/cilica/sync/v1/sync_pb.ts";
+import { ChangesSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
+import { startRealtime } from "./support/realtime.ts";
+import { addMember, pushDoc, share } from "./support/sharing.ts";
 import {
   b64,
   envelope,
@@ -37,116 +32,14 @@ services.outbox.send = async (email: Email) => {
 };
 
 // A real listener for the realtime tests, wired the way main.ts does it
-const listener = Bun.serve<Connection>({
-  port: 0,
-  websocket: services.realtime.handlers,
-  fetch(req, bun) {
-    if (new URL(req.url).pathname === "/api/v1/realtime")
-      return services.realtime.upgrade(req, bun);
-    return server.app.hono.fetch(req, bun);
-  },
-});
-services.realtime.attach(listener);
+const realtime = startRealtime(server);
+const connect = realtime.connect;
 afterAll(async () => {
-  await listener.stop(true);
+  await realtime.stop();
   await services.close();
 });
 
 // ---------- Helpers ---------- //
-
-const PROTOBUF = { "content-type": "application/x-protobuf" };
-
-/** Starts sharing a note as `owner`: a new space with its epoch-0 owner grant. */
-async function share(owner: ReadyAccount): Promise<string> {
-  const spaceId = Bun.randomUUIDv7();
-  const ownerGrant = await grant(
-    owner.deviceKey,
-    owner.deviceId,
-    spaceId,
-    0,
-    owner.userId,
-  );
-  const response = await owner.api("/shares", {
-    method: "POST",
-    json: {
-      spaceId,
-      grant: { wrapped: ownerGrant.wrapped, signature: ownerGrant.signature },
-    },
-  });
-  expect(response.status).toBe(201);
-  return spaceId;
-}
-
-/** Pushes one note-body update as `who` (a device or a link session). */
-function pushDoc(
-  call: (
-    path: string,
-    init?: RequestInit & { json?: unknown },
-  ) => Promise<Response> | Response,
-  spaceId: string,
-  docId: string,
-  author: string,
-  epoch = 0,
-) {
-  return call("/sync/push", {
-    method: "POST",
-    headers: PROTOBUF,
-    body: toBinary(
-      PushRequestSchema,
-      create(PushRequestSchema, {
-        spaceId,
-        docs: [
-          {
-            docId,
-            envelopes: [
-              envelope({
-                kind: KIND.docUpdate,
-                spaceId,
-                epoch,
-                objectId: docId,
-                deviceId: author,
-              }),
-            ],
-          },
-        ],
-      }),
-    ),
-  });
-}
-
-/** Adds `member` to the owner's space with `role`, and wraps the key for them at `epoch`. */
-async function addMember(
-  owner: ReadyAccount,
-  spaceId: string,
-  member: ReadyAccount,
-  role: number,
-  epoch = 0,
-) {
-  const added = await owner.api(`/shares/${spaceId}/people`, {
-    method: "POST",
-    json: { email: member.email, role },
-  });
-  expect(added.status).toBe(201);
-  expect((await body(added)).member.userId).toBe(member.userId);
-  const granted = await owner.api(
-    `/shares/${spaceId}/people/${member.userId}/grant`,
-    {
-      method: "POST",
-      json: {
-        ...(await grant(
-          owner.deviceKey,
-          owner.deviceId,
-          spaceId,
-          epoch,
-          member.userId,
-          role,
-        )),
-        epoch,
-      },
-    },
-  );
-  expect(granted.status).toBe(200);
-}
 
 /** The secret of every link `makeLink` made, by link id, as its URL fragment carries it. */
 const linkSecrets = new Map<string, string>();
@@ -227,45 +120,6 @@ async function openLink(
     return request(`/api/v1${path}`, { ...init, headers });
   };
   return { response, session, guest, call };
-}
-
-/** Opens a realtime socket with a ticket from `call`. */
-async function connect(
-  call: (path: string, init?: RequestInit) => Promise<Response> | Response,
-) {
-  const { ticket } = await body(
-    await call("/realtime/ticket", { method: "POST" }),
-  );
-  const socket = new WebSocket(
-    `ws://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
-  );
-  socket.binaryType = "arraybuffer";
-  const frames: ServerFrame[] = [];
-  let closed: number | null = null;
-  socket.onmessage = (event) =>
-    frames.push(
-      fromBinary(ServerFrameSchema, new Uint8Array(event.data as ArrayBuffer)),
-    );
-  socket.onclose = (event) => {
-    closed = event.code;
-  };
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
-  const send = (
-    frame: Parameters<typeof create<typeof ClientFrameSchema>>[1],
-  ) =>
-    socket.send(toBinary(ClientFrameSchema, create(ClientFrameSchema, frame)));
-  const waitFor = async (match: (frame: ServerFrame) => boolean) => {
-    for (let tries = 0; tries < 100; tries++) {
-      const found = frames.find(match);
-      if (found) return found;
-      await Bun.sleep(20);
-    }
-    throw new Error("frame never arrived");
-  };
-  return { socket, frames, send, waitFor, closed: () => closed };
 }
 
 // ---------- Members and roles ---------- //

@@ -1,33 +1,20 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, toBinary } from "@bufbuild/protobuf";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { KIND } from "../src/crypto/envelope.ts";
-import type { Connection } from "../src/realtime/realtime.ts";
-import {
-  ClientFrameSchema,
-  PushRequestSchema,
-  type ServerFrame,
-  ServerFrameSchema,
-} from "../src/proto/cilica/sync/v1/sync_pb.ts";
+import { PushRequestSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { envelope } from "./support/client-keys.ts";
+import { startRealtime } from "./support/realtime.ts";
 
 const server = await createTestServer();
 const { services } = server;
 
 // A real listener, wired the way main.ts does it
-const listener = Bun.serve<Connection>({
-  port: 0,
-  websocket: services.realtime.handlers,
-  fetch(request, bun) {
-    if (new URL(request.url).pathname === "/api/v1/realtime")
-      return services.realtime.upgrade(request, bun);
-    return server.app.hono.fetch(request, bun);
-  },
-});
-services.realtime.attach(listener);
+const realtime = startRealtime(server);
+const { listener } = realtime;
 afterAll(async () => {
-  await listener.stop(true);
+  await realtime.stop();
   await services.close();
 });
 
@@ -58,38 +45,8 @@ beforeAll(async () => {
   });
 });
 
-/** Opens a socket with a fresh ticket and collects the frames it receives. */
-async function connect() {
-  const { ticket } = await body(
-    await me.api("/realtime/ticket", { method: "POST" }),
-  );
-  const socket = new WebSocket(
-    `ws://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
-  );
-  socket.binaryType = "arraybuffer";
-  const frames: ServerFrame[] = [];
-  socket.onmessage = (event) =>
-    frames.push(
-      fromBinary(ServerFrameSchema, new Uint8Array(event.data as ArrayBuffer)),
-    );
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
-  const send = (
-    frame: Parameters<typeof create<typeof ClientFrameSchema>>[1],
-  ) =>
-    socket.send(toBinary(ClientFrameSchema, create(ClientFrameSchema, frame)));
-  const waitFor = async (match: (frame: ServerFrame) => boolean) => {
-    for (let tries = 0; tries < 100; tries++) {
-      const found = frames.find(match);
-      if (found) return found;
-      await Bun.sleep(20);
-    }
-    throw new Error("frame never arrived");
-  };
-  return { socket, frames, send, waitFor };
-}
+/** Opens a socket as `me` with a fresh ticket and collects the frames it receives. */
+const connect = () => realtime.connect(me.api);
 
 describe("realtime", () => {
   test("a ticket opens one connection, once", async () => {
@@ -98,9 +55,7 @@ describe("realtime", () => {
     );
     const open = (value: string) =>
       new Promise<boolean>((resolve) => {
-        const socket = new WebSocket(
-          `ws://localhost:${listener.port}/api/v1/realtime?ticket=${value}`,
-        );
+        const socket = new WebSocket(realtime.address(value));
         socket.onopen = () => {
           socket.close();
           resolve(true);
@@ -231,9 +186,7 @@ describe("realtime", () => {
     const { ticket } = await body(
       await other.api("/realtime/ticket", { method: "POST" }),
     );
-    const socket = new WebSocket(
-      `ws://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
-    );
+    const socket = new WebSocket(realtime.address(ticket));
     await new Promise((resolve, reject) => {
       socket.onopen = resolve;
       socket.onerror = reject;

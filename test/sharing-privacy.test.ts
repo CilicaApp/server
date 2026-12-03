@@ -5,11 +5,11 @@ import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { readyAccount } from "./support/accounts.ts";
 import {
   b64,
-  grant,
   linkCertificate,
   random,
   signingKey,
 } from "./support/client-keys.ts";
+import { share } from "./support/sharing.ts";
 
 // Capture everything the server writes, at the most verbose level
 const lines: string[] = [];
@@ -34,21 +34,7 @@ test("sealed keys, link session tokens and invitees' emails never reach a log li
 
   // Share, invite someone without an account, and turn a link on
   const owner = await readyAccount(server);
-  const spaceId = Bun.randomUUIDv7();
-  const ownerGrant = await grant(
-    owner.deviceKey,
-    owner.deviceId,
-    spaceId,
-    0,
-    owner.userId,
-  );
-  await owner.api("/shares", {
-    method: "POST",
-    json: {
-      spaceId,
-      grant: { wrapped: ownerGrant.wrapped, signature: ownerGrant.signature },
-    },
-  });
+  const spaceId = await share(owner);
   await services.settings.set("signup.policy", "open", SYSTEM);
   await owner.api(`/shares/${spaceId}/people`, {
     method: "POST",
