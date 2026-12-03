@@ -1143,9 +1143,9 @@ export class Sharing {
    * The owner changes someone's role. Someone who holds the key gets it again, signed for the same
    * or a higher role (lowering them takes a rotation, `rotate`, so their grant at this epoch keeps
    * the role they wrote under); someone still waiting for it gets a fresh statement for the new
-   * role instead, and the key later through `pending`. Signatures are checked first, and the role, statement and key
-   * change together. A role change that brings a key and no statement drops the old statement,
-   * which named the old role.
+   * role instead, and the key later through `pending`. Signatures are checked first, and the
+   * role, statement and key change together. A role change that brings a key and no statement
+   * drops the old statement, which named the old role.
    */
   async setRole(
     ownerId: string,
