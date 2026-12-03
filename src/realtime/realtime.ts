@@ -18,6 +18,7 @@ import {
 } from "../proto/cilica/sync/v1/sync_pb.ts";
 import type { LinkAccess } from "../sharing/links.ts";
 import type { SpaceAccess, Sync, SyncActor } from "../sync/sync.ts";
+import type { WebEditorAccess } from "../web-editor/access.ts";
 import type { Hub, Revocation } from "./hub.ts";
 
 // ---------- Limits ---------- //
@@ -46,6 +47,8 @@ export interface Connection {
   userId: string | null;
   /** The device, or for a link session the guest (or anonymous viewer) id. */
   deviceId: string;
+  /** The device is a browser, held to the web editor's access on every frame. */
+  browser: boolean;
   /** The link a link session came through. */
   linkId: string | null;
   /** A link session with a guest key, which may write and share presence. */
@@ -63,6 +66,9 @@ type ServerMessage = MessageInitShape<typeof ServerFrameSchema>["message"];
 
 /** Prefix of the ticket holder for a link session, which has no account. */
 const LINK_HOLDER = "link:";
+
+/** Prefix of the ticket holder for a browser, before its account id. */
+const BROWSER_HOLDER = "web:";
 
 /** Close code for a connection whose access ended. */
 const ACCESS_ENDED = 4403;
@@ -97,6 +103,7 @@ export class Realtime {
     private readonly logger: Logger,
     private readonly tickets: Tickets,
     private readonly links: LinkAccess,
+    private readonly webEditor: Pick<WebEditorAccess, "require">,
   ) {
     // Revoked access, from this node or another, ends here too
     hub.onControl((message) => this.applyRevocation(message));
@@ -122,7 +129,10 @@ export class Realtime {
     });
   }
 
-  /** Builds the realtime service, deriving the ticket key from the master key. */
+  /**
+   * Builds the realtime service, deriving the ticket key from the master key. `webEditor` decides
+   * what a browser's socket may still reach, frame by frame.
+   */
   static async create(
     sync: Sync,
     hub: Hub,
@@ -130,6 +140,7 @@ export class Realtime {
     masterKey: Uint8Array<ArrayBuffer>,
     links: LinkAccess,
     limiter: Limiter,
+    webEditor: Pick<WebEditorAccess, "require">,
   ): Promise<Realtime> {
     return new Realtime(
       sync,
@@ -137,6 +148,7 @@ export class Realtime {
       logger,
       await Tickets.create(masterKey, "realtime-tickets", limiter),
       links,
+      webEditor,
     );
   }
 
@@ -209,11 +221,16 @@ export class Realtime {
 
   // ---------- Tickets ---------- //
 
-  /** A ticket that lets this device, or link session, open one connection within the next minute. */
+  /**
+   * A ticket that lets this device, or link session, open one connection within the next minute.
+   * A browser's ticket says so, so its socket is held to the web editor's access.
+   */
   ticket(actor: SyncActor): string {
     const userId = actor.link
       ? `${LINK_HOLDER}${actor.link.id}:${actor.link.guest ? 1 : 0}`
-      : actor.userId!;
+      : actor.webScope
+        ? `${BROWSER_HOLDER}${actor.userId}`
+        : actor.userId!;
     return this.tickets.issue({ userId, deviceId: actor.deviceId });
   }
 
@@ -236,11 +253,17 @@ export class Realtime {
     const link = who.userId.startsWith(LINK_HOLDER)
       ? who.userId.slice(LINK_HOLDER.length).split(":")
       : null;
+    const browser = who.userId.startsWith(BROWSER_HOLDER);
     const upgraded = server.upgrade(request, {
       data: {
         kind: "realtime",
-        userId: link ? null : who.userId,
+        userId: link
+          ? null
+          : browser
+            ? who.userId.slice(BROWSER_HOLDER.length)
+            : who.userId,
         deviceId: who.deviceId,
+        browser,
         linkId: link?.[0] ?? null,
         guest: link?.[1] === "1",
         topics: new Set<string>(),
@@ -453,13 +476,21 @@ export class Realtime {
 
   /**
    * Who a socket acts as: its device, or its link session while the link is still on (a link
-   * turned off closes the socket).
+   * turned off closes the socket). A browser is held to the web editor's access as it is now, so
+   * turning it off or a plan that no longer includes it refuses the frame, and a plan that opens
+   * only what's shared keeps it out of the personal space.
    */
   private async actor(
     ws: ServerWebSocket<Connection>,
   ): Promise<SyncActor | null> {
     if (!ws.data.linkId)
-      return { userId: ws.data.userId, deviceId: ws.data.deviceId };
+      return {
+        userId: ws.data.userId,
+        deviceId: ws.data.deviceId,
+        webScope: ws.data.browser
+          ? await this.webEditor.require(ws.data.userId!)
+          : undefined,
+      };
     const link = await this.links.active(ws.data.linkId);
     if (!link) {
       ws.close(ACCESS_ENDED, "This link was turned off");

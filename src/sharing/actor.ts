@@ -5,6 +5,7 @@ import { requireSession } from "../http/session.ts";
 import { requireDevice } from "../keys/routes.ts";
 import type { Services } from "../services.ts";
 import type { SyncActor } from "../sync/sync.ts";
+import type { WebEditorScope } from "../web-editor/access.ts";
 import { LINK_TOKEN_PREFIX } from "./links.ts";
 
 /** Request variables after `requireActor`. */
@@ -51,12 +52,14 @@ export function requireActor(services: Services) {
     const vars = c as unknown as {
       get(name: "user"): { id: string };
       get(name: "deviceId"): string;
+      get(name: "webScope"): WebEditorScope | undefined;
     };
     await session(c as never, async () => {
       await device(c as never, async () => {
         c.set("actor", {
           userId: vars.get("user").id,
           deviceId: vars.get("deviceId"),
+          webScope: vars.get("webScope"),
         });
         await next();
       });

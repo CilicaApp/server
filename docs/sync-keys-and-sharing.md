@@ -55,7 +55,7 @@ Read this first. Every change in this area must keep it true.
 **Who is asking.** Three levels of identity, used consistently:
 
 1. A session (`requireSession`, `src/http/session.ts`): a signed-in account. Enough for key state, recovery, passkeys, relays and asking to join.
-2. A device (`requireDevice`): the `X-Cilica-Device` header names a registered, not removed device of the account **bound to this very session** (`Keys.deviceForSession`). Required for anything that writes keys, rotates, manages sharing or syncs. A device with platform `web` also needs the web editor open to that person (`services.webEditor.require`).
+2. A device (`requireDevice`): the `X-Cilica-Device` header names a registered, not removed device of the account **bound to this very session** (`Keys.deviceForSession`). Required for anything that writes keys, rotates, manages sharing or syncs. A device with platform `web` also needs the web editor open to that person (`services.webEditor.require`), and its scope is kept as `webScope`: a browser with `shared` scope (no `webEditor` feature, notes shared with it) is refused the personal space everywhere with 403 `web_editor_shared_only` (sync, realtime, its chain and rotation, account rotation, remote tasks; [web-pages.md](web-pages.md#browsers-are-devices) lists each check).
 3. A link session (`Authorization: Bearer cilica-link.…`): someone opening a shared link without an account. Accepted only by `requireActor` (sync, realtime ticket, link roster and chain).
 
 ## Keys and devices
@@ -123,7 +123,7 @@ A space is a set of content shared by the same people, with one symmetric key pe
 - `space_grant`: one member's copy of the space key at one epoch, sealed to their account key and signed by the granting device (crypto.md §4). Unique on (`space_id`, `user_id`, `epoch`). The server verifies the signature over `spaceGrantMessage` (space, epoch, member, role, granter device, SHA-256 of the wrap) with `Keys.assertGrant`.
 - `space_epoch_chain`: the previous epoch's key encrypted under the next (crypto.md §5), so the newest key opens all history.
 
-Routes (device): `GET /api/v1/spaces` (each space the person belongs to with its newest grant), `GET /api/v1/spaces/:id/chain`, and `POST /api/v1/spaces/:id/rotate`, which `Keys.rotate` only allows for **personal** spaces (shared spaces rotate through `/api/v1/shares/:space/rotate`). Every epoch move is a compare-and-set on `space.epoch = epoch - 1` (409 `epoch_conflict`), so two rotations can't race.
+Routes (device): `GET /api/v1/spaces` (each space the person belongs to with its newest grant; a browser with `shared` scope doesn't get the personal space), `GET /api/v1/spaces/:id/chain` (403 `web_editor_shared_only` for the personal space from such a browser), and `POST /api/v1/spaces/:id/rotate`, which `Keys.rotate` only allows for **personal** spaces (shared spaces rotate through `/api/v1/shares/:space/rotate`; refused to such a browser). Every epoch move is a compare-and-set on `space.epoch = epoch - 1` (409 `epoch_conflict`), so two rotations can't race.
 
 ### What the server verifies vs only stores
 
@@ -194,6 +194,7 @@ The capabilities document lists `passkeyUnlock` whenever the web build is instal
 
 - **Account device:** must have a grant at the space's **current** epoch. In a personal space the role is the grant's; in a shared space it's the `space_member` role (so someone removed loses access at once, before the key rotates). Anything short of the needed role is 404, so other people's spaces look like they don't exist.
 - **Link session:** only the link's own space, with the link's role; writing also needs a guest key (`link.guest`).
+- **A browser with `shared` scope** (`actor.webScope`): its own personal space is refused with 403 `web_editor_shared_only`, after the checks above, so every sync route and realtime frame on it is refused.
 
 Writing (`push`, `startBlobUpload`) also needs the **space owner's** plan to include `sync` (`assertCanWrite`, 402 `sync_unavailable`). Reading never does, so a lapsed account can still download its data.
 
@@ -311,7 +312,7 @@ Routes are under `/api/v1/shares` and all need a device (`shareRoutes` in `src/s
 1. `POST /api/v1/realtime/ticket` (`realtimeRoutes`, `requireActor`): returns a `Tickets` ticket valid 60 seconds and for one connection, HMAC'd with a key derived for `realtime-tickets`. For a link session the holder is encoded as `link:<linkId>:<guest 0|1>`.
 2. Open `GET /api/v1/realtime?ticket=…` as a WebSocket. `SocketRouter` in `src/http/sockets.ts` picks realtime or the transcription relay by path; `Realtime.upgrade` redeems the ticket (401 if forged, expired or already used: `Tickets.redeem` records it in the shared `Limiter` under `ticket:<purpose>:<mac>` for its minute) and stores the connection's identity in `ws.data`. Tickets exist because browsers can't set headers on WebSockets.
 
-On open, an account socket joins its `user:<id>` topic automatically.
+On open, an account socket joins its `user:<id>` topic automatically. A browser's ticket is issued to `web:<userId>`, so its socket is marked as a browser's (`Connection.browser`) and every frame from it is held to `webEditor.require()` as it is then: refused while the web editor isn't open to the person, and kept out of the personal space for `shared` scope.
 
 ### Protocol
 

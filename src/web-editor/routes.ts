@@ -199,7 +199,7 @@ export class WebEditor {
         },
       });
     }
-    if ((await this.access.forUser(session.user.id)) !== "ready")
+    if ((await this.access.access(session.user.id)).state !== "ready")
       return this.unavailable();
     return this.serve();
   }

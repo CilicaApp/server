@@ -392,7 +392,7 @@ It logs only `runId`, `outcome` and `code`.
 
 ### The owner's routes
 
-Session and `X-Cilica-Device`. The full request and response shapes are in `../Cilica/docs/sync/server-api.md` (Remote tasks).
+Session and `X-Cilica-Device`. A browser whose plan opens only what's shared with it (`shared` web editor scope) is refused all of them with 403 `web_editor_shared_only` (`requirePersonal`), since tasks read the personal space. The full request and response shapes are in `../Cilica/docs/sync/server-api.md` (Remote tasks).
 
 | Route                                               | What                                                                                                                                                                                                                                                                         |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

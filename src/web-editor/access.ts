@@ -30,6 +30,24 @@ const MESSAGES: Record<Exclude<WebEditorState, "ready">, string> = {
     "Your plan doesn't include the web editor. Upgrade your plan to use Cilica in your browser, or use Cilica on your computer.",
 };
 
+/** What to tell a browser that opens only what's shared with it when it asks for its own notes. */
+const SHARED_ONLY =
+  "Your plan includes only notes shared with you in the browser, not your own notes. Upgrade your plan to use all your notes in Cilica in your browser, or use Cilica on your computer.";
+
+/**
+ * Whether a device reaches the account's own notes (its personal space, that space's keys, and
+ * tasks that read it). `scope` is a browser's web editor scope; other devices have none and do.
+ */
+export function reachesPersonal(scope: WebEditorScope | undefined): boolean {
+  return scope !== "shared";
+}
+
+/** Throws a 403 saying why, unless a device with this `scope` reaches the account's own notes. */
+export function assertReachesPersonal(scope: WebEditorScope | undefined): void {
+  if (!reachesPersonal(scope))
+    throw new HttpError(403, "web_editor_shared_only", SHARED_ONLY);
+}
+
 /**
  * Decides who can use the web editor (plan §18, phase 7): the server's setting, a build to
  * serve, and the `webEditor` entitlement. The same answer gates the editor's page and every
@@ -61,11 +79,6 @@ export class WebEditorAccess {
     return (await this.files.available()) ? "ready" : "not_installed";
   }
 
-  /** Whether this person can use it now. */
-  async forUser(userId: string): Promise<WebEditorState> {
-    return (await this.access(userId)).state;
-  }
-
   /** Whether this person can use it now, and for everything or only what's shared with them. */
   async access(
     userId: string,
@@ -85,12 +98,16 @@ export class WebEditorAccess {
     return answer;
   }
 
-  /** Throws a 403 saying why, unless this person can use the web editor now. */
-  async require(userId: string): Promise<void> {
-    const state = await this.forUser(userId);
+  /**
+   * Throws a 403 saying why, unless this person can use the web editor now. Returns how much of
+   * it they get, which every request from their browser is held to (`assertReachesPersonal`).
+   */
+  async require(userId: string): Promise<WebEditorScope> {
+    const { state, scope } = await this.access(userId);
     if (state !== "ready") {
       throw new HttpError(403, "web_editor_unavailable", MESSAGES[state]);
     }
+    return scope;
   }
 
   /** Keeps an answer, dropping stale ones once there are many. */

@@ -37,6 +37,10 @@ import {
   spaceMember,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
+import {
+  assertReachesPersonal,
+  type WebEditorScope,
+} from "../web-editor/access.ts";
 import type { PasskeyUnlock, RotatedPasskeyInput } from "./passkeys.ts";
 
 // ---------- Inputs ---------- //
@@ -787,9 +791,13 @@ export class Keys {
     return [...newest.values()];
   }
 
-  /** The epoch chain for a space, so a member with the newest key can open older content. */
-  async epochChain(userId: string, spaceId: string) {
-    await this.assertMember(userId, spaceId, ROLE.viewer);
+  /**
+   * The epoch chain for a space, so a member with the newest key can open older content. A
+   * browser's `webScope` decides whether it reaches the personal space's.
+   */
+  async epochChain(userId: string, spaceId: string, webScope?: WebEditorScope) {
+    if ((await this.assertMember(userId, spaceId, ROLE.viewer)) === "personal")
+      assertReachesPersonal(webScope);
     return this.db.primary
       .select({
         epoch: spaceEpochChain.epoch,
@@ -1203,13 +1211,14 @@ export class Keys {
 
   /**
    * Throws unless the person holds at least `role` in the space at its current epoch: by their
-   * grant in a personal space, by their membership (and a grant) in a shared one.
+   * grant in a personal space, by their membership (and a grant) in a shared one. Returns the
+   * space's kind.
    */
   private async assertMember(
     userId: string,
     spaceId: string,
     role: number,
-  ): Promise<void> {
+  ): Promise<"personal" | "shared"> {
     const [row] = await this.db.primary
       .select({
         kind: space.kind,
@@ -1232,8 +1241,9 @@ export class Keys {
         and(eq(spaceGrant.spaceId, spaceId), eq(spaceGrant.userId, userId)),
       );
     const held = row?.kind === "personal" ? row.grantRole : row?.memberRole;
-    if (held === undefined || held === null || held < role)
+    if (!row || held === undefined || held === null || held < role)
       throw HttpError.notFound();
+    return row.kind;
   }
 
   /** A current (not removed) device of the account, or 403. */

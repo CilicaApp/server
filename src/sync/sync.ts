@@ -15,6 +15,10 @@ import {
 import { HttpError } from "../http/errors.ts";
 import type { Entitlements } from "../plans/entitlements.ts";
 import type { BlobStore, BlobTicket } from "../storage/blob-store.ts";
+import {
+  assertReachesPersonal,
+  type WebEditorScope,
+} from "../web-editor/access.ts";
 
 // ---------- Limits ---------- //
 
@@ -48,6 +52,8 @@ const DOC_PAGE = 1000;
 export interface SyncActor {
   userId: string | null;
   deviceId: string;
+  /** For a browser, how much of the web editor its plan opens; unset for every other actor. */
+  webScope?: WebEditorScope;
   link?: LinkActor;
 }
 
@@ -709,7 +715,8 @@ export class Sync {
    * The caller's access to a space, or 404 when they don't hold at least `role`. In a personal
    * space that's the owner's grant; in a shared one the member's role, and only while they have a
    * grant at the current epoch (someone removed loses access at once, before the key rotates); for
-   * a link session, the link's role in its own space, and writing needs a guest key.
+   * a link session, the link's role in its own space, and writing needs a guest key. A browser
+   * whose plan opens only what's shared with it is refused its own personal space with a 403.
    */
   private async access(
     actor: SyncActor,
@@ -765,6 +772,7 @@ export class Sync {
     const held = row?.kind === "personal" ? row.grantRole : row?.memberRole;
     if (!row || held === null || held === undefined || held < role)
       throw HttpError.notFound();
+    if (row.kind === "personal") assertReachesPersonal(actor.webScope);
     return {
       spaceId: row.spaceId,
       ownerId: row.ownerId,
