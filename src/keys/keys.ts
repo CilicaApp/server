@@ -1248,6 +1248,13 @@ export class Keys {
 
   /** A current (not removed) device of the account, or 403. */
   async currentDevice(userId: string, deviceId: string) {
+    const row = await this.findCurrentDevice(userId, deviceId);
+    if (!row) throw HttpError.forbidden();
+    return row;
+  }
+
+  /** A current (not removed) device of the account with its signing key, or `null`. */
+  async findCurrentDevice(userId: string, deviceId: string) {
     const [row] = await this.db.primary
       .select({ id: device.id, signPk: device.signPk })
       .from(device)
@@ -1258,8 +1265,7 @@ export class Keys {
           isNull(device.revokedAt),
         ),
       );
-    if (!row) throw HttpError.forbidden();
-    return row;
+    return row ?? null;
   }
 
   /** Throws 409 when a device with this id is already registered. */
