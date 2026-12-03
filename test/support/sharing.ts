@@ -1,6 +1,6 @@
 /**
- * Shared notes for tests: starting to share as an owner's device, adding someone with their key,
- * and pushing a note-body update the way a device does.
+ * Shared notes for tests: starting to share as an owner's device, adding someone (signed, as
+ * the owner's device does) with their key, and pushing a note-body update the way a device does.
  */
 import { expect } from "bun:test";
 import { create, toBinary } from "@bufbuild/protobuf";
@@ -8,7 +8,7 @@ import { KIND } from "../../src/crypto/envelope.ts";
 import { PushRequestSchema } from "../../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body } from "../harness.ts";
 import type { ReadyAccount } from "./accounts.ts";
-import { envelope, grant } from "./client-keys.ts";
+import { envelope, grant, memberStatement } from "./client-keys.ts";
 import type { ApiCall } from "./realtime.ts";
 
 /** The content type of the sync API. */
@@ -69,6 +69,30 @@ export function pushDoc(
   });
 }
 
+/**
+ * Adds someone by email as the owner's device does, signing that it added them with `role`.
+ * Answers the response.
+ */
+export async function addPerson(
+  owner: ReadyAccount,
+  spaceId: string,
+  input: { email: string; role: number; invite?: boolean },
+) {
+  return owner.api(`/shares/${spaceId}/people`, {
+    method: "POST",
+    json: {
+      ...input,
+      added: await memberStatement(
+        owner.deviceKey,
+        owner.deviceId,
+        spaceId,
+        input.email,
+        input.role,
+      ),
+    },
+  });
+}
+
 /** Adds `member` to the owner's space with `role`, and wraps the key for them at `epoch`. */
 export async function addMember(
   owner: ReadyAccount,
@@ -77,10 +101,7 @@ export async function addMember(
   role: number,
   epoch = 0,
 ) {
-  const added = await owner.api(`/shares/${spaceId}/people`, {
-    method: "POST",
-    json: { email: member.email, role },
-  });
+  const added = await addPerson(owner, spaceId, { email: member.email, role });
   expect(added.status).toBe(201);
   expect((await body(added)).member.userId).toBe(member.userId);
   const granted = await owner.api(

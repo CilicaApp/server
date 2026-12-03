@@ -2,7 +2,12 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { KIND } from "../src/crypto/envelope.ts";
-import { linkSessionMessage, ROLE } from "../src/crypto/signatures.ts";
+import {
+  linkSessionMessage,
+  ROLE,
+  shareMemberMessage,
+  verifyEd25519,
+} from "../src/crypto/signatures.ts";
 import type { Email } from "../src/email/mailer.ts";
 import {
   BlobUploadSchema,
@@ -13,7 +18,13 @@ import {
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { startRealtime } from "./support/realtime.ts";
-import { addMember, PROTOBUF, pushDoc, share } from "./support/sharing.ts";
+import {
+  addMember,
+  addPerson,
+  PROTOBUF,
+  pushDoc,
+  share,
+} from "./support/sharing.ts";
 import {
   b64,
   envelope,
@@ -21,6 +32,7 @@ import {
   guestCertificate,
   linkCertificate,
   linkKeys,
+  memberStatement,
   random,
   rotationStatement,
   signingKey,
@@ -314,9 +326,9 @@ describe("shared spaces", () => {
       (await stranger.api(`/sync/spaces/${spaceId}/changes?since=0`)).status,
     ).toBe(404);
     expect((await stranger.api(`/shares/${spaceId}`)).status).toBe(404);
-    const add = await editor.api(`/shares/${spaceId}/people`, {
-      method: "POST",
-      json: { email: stranger.email, role: ROLE.editor },
+    const add = await addPerson(editor, spaceId, {
+      email: stranger.email,
+      role: ROLE.editor,
     });
     expect(add.status).toBe(404);
     expect(
@@ -497,9 +509,10 @@ describe("invites", () => {
     const spaceId = await share(owner);
     const email = uniqueEmail("invitee");
     sent.length = 0;
-    const invited = await owner.api(`/shares/${spaceId}/people`, {
-      method: "POST",
-      json: { email, role: ROLE.editor, invite: true },
+    const invited = await addPerson(owner, spaceId, {
+      email,
+      role: ROLE.editor,
+      invite: true,
     });
     expect(invited.status).toBe(201);
     const invite = (await body(invited)).invite;
@@ -561,13 +574,10 @@ describe("invites", () => {
     const spaceId = await share(owner);
     const invite = (
       await body(
-        await owner.api(`/shares/${spaceId}/people`, {
-          method: "POST",
-          json: {
-            email: uniqueEmail("cancelled"),
-            role: ROLE.viewer,
-            invite: true,
-          },
+        await addPerson(owner, spaceId, {
+          email: uniqueEmail("cancelled"),
+          role: ROLE.viewer,
+          invite: true,
         }),
       )
     ).invite;
@@ -584,10 +594,7 @@ describe("invites", () => {
 
     // One whose date passed is closed by the sweep and never becomes a membership
     const email = uniqueEmail("late");
-    await owner.api(`/shares/${spaceId}/people`, {
-      method: "POST",
-      json: { email, role: ROLE.viewer, invite: true },
-    });
+    await addPerson(owner, spaceId, { email, role: ROLE.viewer, invite: true });
     await services.db
       .sql`update space_invite set expires_at = now() - interval '1 minute' where email = ${email}`;
     expect(await services.sharing.sweepInvites()).toBeGreaterThan(0);
@@ -599,10 +606,7 @@ describe("invites", () => {
     const owner = await readyAccount(server);
     const spaceId = await share(owner);
     const add = (email: string, invite?: boolean) =>
-      owner.api(`/shares/${spaceId}/people`, {
-        method: "POST",
-        json: { email, role: ROLE.viewer, invite },
-      });
+      addPerson(owner, spaceId, { email, role: ROLE.viewer, invite });
     sent.length = 0;
 
     // Open sign-up: no invite until the owner asks for one
@@ -655,9 +659,9 @@ describe("invites", () => {
       SYSTEM,
     );
     sent.length = 0;
-    const invited = await owner.api(`/shares/${spaceId}/people`, {
-      method: "POST",
-      json: { email, role: ROLE.editor },
+    const invited = await addPerson(owner, spaceId, {
+      email,
+      role: ROLE.editor,
     });
     expect(invited.status).toBe(201);
     expect((await body(invited)).invite.email).toBe(email);
@@ -671,9 +675,9 @@ describe("invites", () => {
     let status = 0;
     for (let i = 0; i < 31 && status !== 429; i++)
       status = (
-        await owner.api(`/shares/${spaceId}/people`, {
-          method: "POST",
-          json: { email: uniqueEmail(`burst${i}`), role: ROLE.viewer },
+        await addPerson(owner, spaceId, {
+          email: uniqueEmail(`burst${i}`),
+          role: ROLE.viewer,
         })
       ).status;
     expect(status).toBe(429);
@@ -734,6 +738,333 @@ describe("invites", () => {
 });
 
 // ---------- Links ---------- //
+
+// ---------- Statements ---------- //
+
+describe("the owner's signed statement that they added someone", () => {
+  /** The statement columns of someone's membership. */
+  async function storedStatement(spaceId: string, userId: string) {
+    const [row] = await services.db.sql`
+      select added_device, added_at_ms, added_signature from space_member
+      where space_id = ${spaceId} and user_id = ${userId}`;
+    return row;
+  }
+
+  /** What the owner's devices are told is owed for one person in one space. */
+  async function owed(owner: ReadyAccount, spaceId: string, userId: string) {
+    return (await body(await owner.api("/shares/pending"))).grants.find(
+      (row: { spaceId: string; userId: string }) =>
+        row.spaceId === spaceId && row.userId === userId,
+    );
+  }
+
+  test("has exactly the agreed bytes", () => {
+    const spaceId = "0190a6f0-0000-7000-8000-000000000001";
+    const deviceId = "0190a6f0-0000-7000-8000-000000000002";
+    const expected = Buffer.concat([
+      Buffer.from("cilica/share-member/v1"),
+      Buffer.from(spaceId.replaceAll("-", ""), "hex"),
+      new Bun.CryptoHasher("sha256").update("someone@example.com").digest(),
+      Buffer.from([2]),
+      Buffer.from(deviceId.replaceAll("-", ""), "hex"),
+      Buffer.from("0000018f0d2c3b40", "hex"),
+    ]);
+    const message = shareMemberMessage({
+      spaceId,
+      email: "  Someone@Example.COM ",
+      role: ROLE.editor,
+      signerDeviceId: deviceId,
+      signedAtMs: 0x18f0d2c3b40,
+    });
+    expect(Buffer.from(message).equals(expected)).toBeTrue();
+    expect(message.byteLength).toBe(22 + 16 + 32 + 1 + 16 + 8);
+  });
+
+  test("is required, and must be signed by the owner's device for this note, email and role", async () => {
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const other = await share(owner);
+    const person = await readyAccount(server);
+    const stranger = await readyAccount(server);
+    const sign = (
+      over: Partial<{
+        key: SigningKey;
+        deviceId: string;
+        spaceId: string;
+        email: string;
+        role: number;
+      }> = {},
+    ) =>
+      memberStatement(
+        over.key ?? owner.deviceKey,
+        over.deviceId ?? owner.deviceId,
+        over.spaceId ?? spaceId,
+        over.email ?? person.email,
+        over.role ?? ROLE.editor,
+      );
+    const add = (added: unknown) =>
+      owner.api(`/shares/${spaceId}/people`, {
+        method: "POST",
+        json: { email: person.email, role: ROLE.editor, added },
+      });
+
+    // Without one, a client is told to update
+    const missing = await add(undefined);
+    expect(missing.status).toBe(400);
+    const { error } = await body(missing);
+    expect(error.code).toBe("statement_required");
+    expect(error.message).toContain("Update Cilica");
+
+    // Anything but the owner's own device signing this note, email and role is refused
+    const wrong = [
+      await sign({ key: await signingKey() }),
+      await sign({ key: stranger.deviceKey, deviceId: stranger.deviceId }),
+      await sign({ deviceId: Bun.randomUUIDv7() }),
+      await sign({ spaceId: other }),
+      await sign({ email: stranger.email }),
+      await sign({ role: ROLE.viewer }),
+      { ...(await sign()), atMs: 1 },
+    ];
+    for (const added of wrong) {
+      const refused = await add(added);
+      expect(refused.status).toBe(400);
+      expect((await body(refused)).error.code).toBe("bad_statement");
+    }
+    expect(await owed(owner, spaceId, person.userId)).toBeUndefined();
+
+    // The email is compared trimmed and lowercased, as the device signed it
+    const added = await sign();
+    const accepted = await owner.api(`/shares/${spaceId}/people`, {
+      method: "POST",
+      json: { email: person.email.toUpperCase(), role: ROLE.editor, added },
+    });
+    expect(accepted.status).toBe(201);
+
+    // A device the owner removed no longer signs for them (it can't call the API any more either)
+    const removed = await readyAccount(server);
+    const removedSpace = await share(removed);
+    const statement = await memberStatement(
+      removed.deviceKey,
+      removed.deviceId,
+      removedSpace,
+      person.email,
+      ROLE.viewer,
+    );
+    const asStored = {
+      ...statement,
+      signature: new Uint8Array(Buffer.from(statement.signature, "base64url")),
+    };
+    const input = { email: person.email, role: ROLE.viewer, added: asStored };
+    await services.db
+      .sql`update device set revoked_at = now() where id = ${removed.deviceId}`;
+    const late = await services.sharing
+      .addPerson(removed.userId, removedSpace, input)
+      .catch((error: { code: string }) => error.code);
+    await services.db
+      .sql`update device set revoked_at = null where id = ${removed.deviceId}`;
+    expect(
+      await services.sharing.addPerson(removed.userId, removedSpace, input),
+    ).toHaveProperty("member");
+    expect(late).toBe("bad_statement");
+  });
+
+  test("is kept with the membership, and the owner's devices get it with the person's email", async () => {
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const person = await readyAccount(server);
+    const added = await memberStatement(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      person.email,
+      ROLE.viewer,
+    );
+    expect(
+      (
+        await owner.api(`/shares/${spaceId}/people`, {
+          method: "POST",
+          json: { email: person.email, role: ROLE.viewer, added },
+        })
+      ).status,
+    ).toBe(201);
+    const entry = await owed(owner, spaceId, person.userId);
+    expect(entry).toMatchObject({
+      role: ROLE.viewer,
+      email: person.email,
+      added,
+    });
+
+    // What a device checks before wrapping the key
+    expect(
+      await verifyEd25519(
+        owner.deviceKey.publicKey,
+        new Uint8Array(Buffer.from(entry.added.signature, "base64url")),
+        shareMemberMessage({
+          spaceId,
+          email: entry.email,
+          role: entry.role,
+          signerDeviceId: entry.added.deviceId,
+          signedAtMs: entry.added.atMs,
+        }),
+      ),
+    ).toBeTrue();
+
+    // A membership from before statements has none
+    await services.db
+      .sql`update space_member set added_device = null, added_at_ms = null, added_signature = null where space_id = ${spaceId} and user_id = ${person.userId}`;
+    expect((await owed(owner, spaceId, person.userId)).added).toBeNull();
+  });
+
+  test("follows an invite into the membership it becomes, and a new invite replaces it", async () => {
+    await services.settings.set("signup.policy", "open", SYSTEM);
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const email = uniqueEmail("statement");
+    expect(
+      (
+        await addPerson(owner, spaceId, {
+          email,
+          role: ROLE.viewer,
+          invite: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    // Inviting again with another role replaces the role and the statement together
+    const added = await memberStatement(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      email,
+      ROLE.editor,
+    );
+    expect(
+      (
+        await owner.api(`/shares/${spaceId}/people`, {
+          method: "POST",
+          json: { email, role: ROLE.editor, invite: true, added },
+        })
+      ).status,
+    ).toBe(201);
+
+    // They sign up and set up keys: the owner's device gets the statement that invited them
+    const invitee = await readyAccount(server, { email });
+    expect(await owed(owner, spaceId, invitee.userId)).toMatchObject({
+      role: ROLE.editor,
+      email,
+      added,
+    });
+    await services.settings.set("signup.policy", "invite", SYSTEM);
+  });
+
+  test("changing a waiting person's role takes a new statement instead of the key", async () => {
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    const person = await readyAccount(server);
+    expect(
+      (
+        await addPerson(owner, spaceId, {
+          email: person.email,
+          role: ROLE.viewer,
+        })
+      ).status,
+    ).toBe(201);
+    const setRole = (json: Record<string, unknown>) =>
+      owner.api(`/shares/${spaceId}/people/${person.userId}`, {
+        method: "PUT",
+        json: { userId: person.userId, role: ROLE.editor, ...json },
+      });
+
+    // Not the key: they're still waiting for it
+    const key = await grant(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      0,
+      person.userId,
+      ROLE.editor,
+    );
+    const withKey = await setRole({ ...key, epoch: 0 });
+    expect((await body(withKey)).error.code).toBe("waiting_for_key");
+    const bare = await setRole({});
+    expect((await body(bare)).error.code).toBe("statement_required");
+    const oldRole = await setRole({
+      added: await memberStatement(
+        owner.deviceKey,
+        owner.deviceId,
+        spaceId,
+        person.email,
+        ROLE.viewer,
+      ),
+    });
+    expect((await body(oldRole)).error.code).toBe("bad_statement");
+    const partial = await setRole({ wrapped: key.wrapped });
+    expect(partial.status).toBe(400);
+
+    // A statement for the new role is kept in place of the old one
+    const added = await memberStatement(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      person.email,
+      ROLE.editor,
+    );
+    expect((await setRole({ added })).status).toBe(200);
+    expect(await owed(owner, spaceId, person.userId)).toMatchObject({
+      role: ROLE.editor,
+      added,
+    });
+
+    // Once they hold the key, a role change brings it again, and drops the statement for the old role
+    expect(
+      (
+        await owner.api(`/shares/${spaceId}/people/${person.userId}/grant`, {
+          method: "POST",
+          json: { ...key, epoch: 0 },
+        })
+      ).status,
+    ).toBe(200);
+    const statementOnly = await owner.api(
+      `/shares/${spaceId}/people/${person.userId}`,
+      {
+        method: "PUT",
+        json: {
+          userId: person.userId,
+          role: ROLE.viewer,
+          added: await memberStatement(
+            owner.deviceKey,
+            owner.deviceId,
+            spaceId,
+            person.email,
+            ROLE.viewer,
+          ),
+        },
+      },
+    );
+    expect((await body(statementOnly)).error.code).toBe("grant_required");
+    const viewerKey = await grant(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      0,
+      person.userId,
+      ROLE.viewer,
+    );
+    expect(
+      (
+        await owner.api(`/shares/${spaceId}/people/${person.userId}`, {
+          method: "PUT",
+          json: { ...viewerKey, epoch: 0 },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await storedStatement(spaceId, person.userId)).toEqual({
+      added_device: null,
+      added_at_ms: null,
+      added_signature: null,
+    });
+  });
+});
 
 describe("finding people in your organisations", () => {
   /** Gives an account a name to search for. */

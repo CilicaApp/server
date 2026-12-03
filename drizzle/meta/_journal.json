@@ -85,6 +85,13 @@
       "when": 1796202240496,
       "tag": "0011_web_editor_install",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796303623363,
+      "tag": "0012_share_member_statements",
+      "breakpoints": true
     }
   ]
 }

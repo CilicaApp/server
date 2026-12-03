@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   index,
   integer,
   pgTable,
@@ -15,6 +16,19 @@ import { bytes, space } from "./keys.ts";
 import { createdAt } from "./system.ts";
 
 // ---------- Members ---------- //
+
+/**
+ * The owner's statement that they added someone with a role (`shareMemberMessage` in
+ * `src/crypto/signatures.ts`): the device that signed it, when, and its signature. The owner's
+ * devices only wrap the key for someone waiting with a statement that verifies, so the server
+ * can't add a person on its own. All null on rows from before statements, and after a role
+ * change that came with a new key instead of a statement.
+ */
+const addedStatement = () => ({
+  addedDevice: uuid(),
+  addedAtMs: bigint({ mode: "number" }),
+  addedSignature: bytes(),
+});
 
 /**
  * Who belongs to a shared space and with which role (plan §9): 1 viewer, 2 editor, 3 owner. The
@@ -33,6 +47,7 @@ export const spaceMember = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     role: smallint().notNull(),
     addedBy: text(),
+    ...addedStatement(),
     createdAt: createdAt(),
   },
   (table) => [
@@ -65,6 +80,8 @@ export const spaceInvite = pgTable(
     acceptedBy: text().references(() => user.id, { onDelete: "set null" }),
     acceptedAt: timestamp({ withTimezone: true }),
     cancelledAt: timestamp({ withTimezone: true }),
+    /** Carried over to the membership the invite becomes. */
+    ...addedStatement(),
     createdAt: createdAt(),
   },
   (table) => [

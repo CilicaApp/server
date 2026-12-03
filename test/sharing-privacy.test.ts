@@ -6,10 +6,11 @@ import { readyAccount } from "./support/accounts.ts";
 import {
   b64,
   linkCertificate,
+  memberStatement,
   random,
   signingKey,
 } from "./support/client-keys.ts";
-import { share } from "./support/sharing.ts";
+import { addPerson, share } from "./support/sharing.ts";
 
 // Capture everything the server writes, at the most verbose level
 const lines: string[] = [];
@@ -36,9 +37,10 @@ test("sealed keys, link session tokens and invitees' emails never reach a log li
   const owner = await readyAccount(server);
   const spaceId = await share(owner);
   await services.settings.set("signup.policy", "open", SYSTEM);
-  await owner.api(`/shares/${spaceId}/people`, {
-    method: "POST",
-    json: { email: invitee, role: ROLE.viewer, invite: true },
+  await addPerson(owner, spaceId, {
+    email: invitee,
+    role: ROLE.viewer,
+    invite: true,
   });
 
   // Look for people by that email, as typing in the share dialog does
@@ -89,4 +91,51 @@ test("sealed keys, link session tokens and invitees' emails never reach a log li
   const output = lines.join("\n");
   for (const value of [invitee, b64(sealed), session.token])
     expect(output).not.toContain(value);
+});
+
+test("the owner's statements that they added someone never reach a log line or the audit log", async () => {
+  const owner = await readyAccount(server);
+  const spaceId = await share(owner);
+  const person = await readyAccount(server);
+  const statement = (role: number) =>
+    memberStatement(
+      owner.deviceKey,
+      owner.deviceId,
+      spaceId,
+      person.email,
+      role,
+    );
+
+  // Add someone, change their role while they wait, read what's owed, and send a bad one
+  const added = await statement(ROLE.viewer);
+  await owner.api(`/shares/${spaceId}/people`, {
+    method: "POST",
+    json: { email: person.email, role: ROLE.viewer, added },
+  });
+  const changed = await statement(ROLE.editor);
+  await owner.api(`/shares/${spaceId}/people/${person.userId}`, {
+    method: "PUT",
+    json: { userId: person.userId, role: ROLE.editor, added: changed },
+  });
+  await owner.api("/shares/pending");
+  const forged = { ...changed, signature: b64(random(64)) };
+  await owner.api(`/shares/${spaceId}/people`, {
+    method: "POST",
+    json: { email: uniqueEmail(), role: ROLE.viewer, added: forged },
+  });
+
+  const signatures = [added, changed, forged].map((row) => row.signature);
+  const output = lines.join("\n");
+  for (const signature of signatures) expect(output).not.toContain(signature);
+  const audit = JSON.stringify(
+    await services.db
+      .sql`select * from audit_event where target_id = ${spaceId}`,
+  );
+  expect(audit).toContain("share.role");
+  for (const signature of signatures) {
+    expect(audit).not.toContain(signature);
+    expect(audit).not.toContain(
+      Buffer.from(signature, "base64url").toString("hex"),
+    );
+  }
 });
