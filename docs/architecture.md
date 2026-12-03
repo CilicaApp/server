@@ -12,7 +12,7 @@ This is the map of the Cilica server: what it is, how a process starts, how the 
 | Cross-cutting recipes (routes, tables, settings, jobs, errors, releases)             | [making-changes.md](making-changes.md)               |
 | How tests run and how to write one                                                   | [testing.md](testing.md)                             |
 
-Outside this repo, in the app repo (`../Cilica`): the plan that decides the shape of every system (`docs/proposals/server-plan.md`, cited in code as "plan §N"), the encryption format (`docs/sync/crypto.md`, cited as "crypto.md §N"), and the client API contract (`docs/sync/server-api.md`).
+Outside this repo, in the app repo (`../client`): the plan that decides the shape of every system (`docs/proposals/server-plan.md`, cited in code as "plan §N"), the encryption format (`docs/sync/crypto.md`, cited as "crypto.md §N"), and the client API contract (`docs/sync/server-api.md`).
 
 ## What the server is
 

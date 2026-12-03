@@ -133,7 +133,7 @@ The web editor is the desktop app's interface with a browser backend, built in t
 
 | Source               | How it's set                                                            | Notes                                                                                                                                                                                                                                 |
 | -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A folder             | `CILICA_WEB_EDITOR_DIR` (for example `../Cilica/apps/desktop/dist-web`) | Development, or a server that can't reach GitHub. In development the folder is read on every request, so a rebuild shows on reload (`bun run watch:web` in the app keeps it current). The server never downloads or updates a folder. |
+| A folder             | `CILICA_WEB_EDITOR_DIR` (for example `../client/apps/desktop/dist-web`) | Development, or a server that can't reach GitHub. In development the folder is read on every request, so a rebuild shows on reload (`bun run watch:web` in the app keeps it current). The server never downloads or updates a folder. |
 | An installed release | The default: turning on `webEditor.enabled`                             | The server downloads the latest release from the app's GitHub releases and keeps it up to date (below). Until one is installed, `available()` is false and `/app` says the web editor isn't installed.                                |
 
 The binary and the Docker image don't carry the web editor.
@@ -292,7 +292,7 @@ Don't add inline `<script>` or `<style>`, and don't load anything from another o
 ### Rebuild and test against the real editor
 
 1. In the app repo: `cd apps/desktop && bun run build:web` (or `vite build --mode web --watch`).
-2. Here: set `CILICA_WEB_EDITOR_DIR=../Cilica/apps/desktop/dist-web` in `.env`, run `bun run dev`, open `/app`. The page reloads when the build's `index.html` changes.
+2. Here: set `CILICA_WEB_EDITOR_DIR=../client/apps/desktop/dist-web` in `.env`, run `bun run dev`, open `/app`. The page reloads when the build's `index.html` changes.
 3. A binary or the Docker image serves a local build the same way: set `CILICA_WEB_EDITOR_DIR` (in Docker, mount the folder and point the variable at it).
 4. To work on the install and update flow itself, use the fake releases instead (see [Trying it without a real release](#where-the-build-comes-from)).
 5. Automated tests use a fake build and the fake releases, so they don't need the app repo.

@@ -4,7 +4,7 @@
 # an admin turns it on. Remote scheduled tasks need the task runner (`cilica-task-runner`), built
 # from the Cilica app's repository. Pass it as a named build context and it is built and installed
 # beside the server:
-#   docker build --build-context cilica-app=../Cilica .
+#   docker build --build-context cilica-app=../client .
 # Without it the image has no runner, and the server doesn't offer remote tasks.
 FROM scratch AS cilica-app
 

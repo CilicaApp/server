@@ -51,7 +51,7 @@ The server never holds plaintext content or keys. The dashboard shows metadata o
 
 - Current dashboard: `src/admin/client/`, design system in `docs/admin-design-system/`.
 - Account pages and ridgeline art: `src/web/client/` (`scene.tsx`, `art.tsx`, `styles/`).
-- App design system: `../Cilica/docs/design-system/`.
+- App design system: `../client/docs/design-system/`.
 - No customer quotes, usage numbers or benchmarks exist for marketing use; dashboard mockups use labelled sample data.
 
 ## Product Principles

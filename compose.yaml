@@ -9,7 +9,7 @@ services:
       # Remote scheduled tasks: build the task runner from a checkout of the Cilica app
       # (see README › Remote tasks). Leave this out to run without them.
       # additional_contexts:
-      #   cilica-app: ../Cilica
+      #   cilica-app: ../client
     restart: unless-stopped
     # Running jobs get 30 s to finish and the database up to 10 s to close (Docker's default is 10 s)
     stop_grace_period: 45s

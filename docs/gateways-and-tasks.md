@@ -11,7 +11,7 @@ This document covers the parts of the server that call out to other services or 
 
 Related documents: [architecture.md](architecture.md) (roles, services, request pipeline), [auth-and-accounts.md](auth-and-accounts.md) (sessions, devices), [sync-keys-and-sharing.md](sync-keys-and-sharing.md) (spaces, epochs, the key directory that remote tasks read), [admin-and-management.md](admin-and-management.md) (the dashboard and management API that configure everything here), [testing.md](testing.md) and [making-changes.md](making-changes.md).
 
-Design background lives in the app repo: `../Cilica/docs/proposals/server-plan.md` §10 (plans), §11 (server-side services), §12 (remote tasks), §14 (webhooks), §15 (limits and scale); the task-key format in `../Cilica/docs/sync/crypto.md` §9; and the client contract in `../Cilica/docs/sync/server-api.md` (Remote tasks section).
+Design background lives in the app repo: `../client/docs/proposals/server-plan.md` §10 (plans), §11 (server-side services), §12 (remote tasks), §14 (webhooks), §15 (limits and scale); the task-key format in `../client/docs/sync/crypto.md` §9; and the client contract in `../client/docs/sync/server-api.md` (Remote tasks section).
 
 ## The rules that hold across this whole area
 
@@ -392,7 +392,7 @@ It logs only `runId`, `outcome` and `code`.
 
 ### The owner's routes
 
-Session and `X-Cilica-Device`. The full request and response shapes are in `../Cilica/docs/sync/server-api.md` (Remote tasks).
+Session and `X-Cilica-Device`. The full request and response shapes are in `../client/docs/sync/server-api.md` (Remote tasks).
 
 | Route                                               | What                                                                                                                                                                                                                                                                         |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

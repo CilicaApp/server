@@ -4,9 +4,9 @@ This is the end-to-end encrypted core of the server: the key directory and devic
 
 The formats themselves are defined in the app repository and are not repeated here:
 
-- Encryption format: `../Cilica/docs/sync/crypto.md` (cited below as "crypto.md §N").
-- Client HTTP API, as clients call it: `../Cilica/docs/sync/server-api.md`.
-- The plan that shaped all of it: `../Cilica/docs/proposals/server-plan.md` (§6 keys, §8 sync, §9 sharing and realtime).
+- Encryption format: `../client/docs/sync/crypto.md` (cited below as "crypto.md §N").
+- Client HTTP API, as clients call it: `../client/docs/sync/server-api.md`.
+- The plan that shaped all of it: `../client/docs/proposals/server-plan.md` (§6 keys, §8 sync, §9 sharing and realtime).
 
 Related server docs: [architecture.md](architecture.md) (services, request pipeline), [auth-and-accounts.md](auth-and-accounts.md) (sessions, Better Auth, account purge), [admin-and-management.md](admin-and-management.md) (the moderation UI and management operations that call `Moderation`), [web-pages.md](web-pages.md) (`/app`, `/shared`, `/unlock` pages), [testing.md](testing.md), [making-changes.md](making-changes.md).
 

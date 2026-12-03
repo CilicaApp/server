@@ -10,7 +10,7 @@ Related documents:
 - `docs/admin-and-management.md`: the dashboard, the management API, admin scopes, the audit log.
 - `docs/web-pages.md`: the browser pages (`/signin`, `/device`, ...) and the web editor at `/app`.
 - `docs/making-changes.md` and `docs/testing.md`: general recipes and the test harness.
-- In the app repository (`../Cilica`): `docs/proposals/server-plan.md` (§4 capabilities, §5 accounts, §10 plans, §13 administration, §15 limits), `docs/sync/server-api.md` (the client API) and `docs/sync/crypto.md` (encryption).
+- In the app repository (`../client`): `docs/proposals/server-plan.md` (§4 capabilities, §5 accounts, §10 plans, §13 administration, §15 limits), `docs/sync/server-api.md` (the client API) and `docs/sync/crypto.md` (encryption).
 
 The one rule that matters most here: **configure Better Auth, don't fork its behaviour.** Sign-in, sessions, passwords, two-factor, passkeys, device codes and organisation tables all belong to Better Auth (desktop sign-in by redirect is the one flow the server adds as its own plugin, because Better Auth has none; it still makes sessions through Better Auth). The server adds policy around it (options, hooks, database hooks, disabled paths) and never reimplements or patches what it does. Reading or recovering a person's encryption keys is impossible from anything in this area: those keys only exist on their devices. The one thing that can clear them is the person starting over themselves (`KeyReset`, in [sync-keys-and-sharing.md](sync-keys-and-sharing.md)), which deletes everything encrypted with them.
 

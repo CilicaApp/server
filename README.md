@@ -77,6 +77,6 @@ People can have their scheduled tasks run here while their computers are off (pl
 
 - **Development:** in the app checkout, `cargo build -p cilica-runner`, then set `CILICA_TASK_RUNNER=/path/to/Cilica/target/debug/cilica-task-runner`.
 - **Single binary:** build it with `cargo build --release -p cilica-runner` and put `cilica-task-runner` next to `cilica-server`; it is found there without any setting.
-- **Docker:** `docker build --build-context cilica-app=../Cilica .` (or uncomment `additional_contexts` in `compose.yaml`) builds it into the image beside the server.
+- **Docker:** `docker build --build-context cilica-app=../client .` (or uncomment `additional_contexts` in `compose.yaml`) builds it into the image beside the server.
 
 Without a runner, or without an AI provider, the server doesn't offer remote tasks. `CILICA_RUNNER_API_URL` is where runner processes reach the API (default: this node on loopback); set it when the `tasks` role runs on nodes without the `api` role. The runner makes its key on first start; **Jobs › Remote tasks** in the dashboard (and `/api/manage/v1/remote-tasks`) shows tasks, runs, failures and each runner node's health, switches remote tasks on or off (`CILICA_REMOTE_TASKS`), sets how many run at once per node (`CILICA_REMOTE_TASKS_CONCURRENCY`) and how long a run may take, and can give the runner a new key, after which every task waits for its owner to allow it.

@@ -23,7 +23,7 @@ How the Cilica server works, what each part is for, and how to change it safely.
 
 ## Outside this repo
 
-The app repository (`../Cilica`) holds the documents the server is built against:
+The app repository (`../client`) holds the documents the server is built against:
 
 - `docs/proposals/server-plan.md`: the plan that decides the shape of every system. Code cites it as "plan §N".
 - `docs/sync/crypto.md`: the encryption format. Code cites it as "crypto.md §N". The server never decrypts content.
