@@ -1,14 +1,19 @@
-import { fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { KIND } from "../src/crypto/envelope.ts";
 import { linkSessionMessage, ROLE } from "../src/crypto/signatures.ts";
 import type { Email } from "../src/email/mailer.ts";
-import { ChangesSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
+import {
+  BlobUploadSchema,
+  ChangesSchema,
+  PushRequestSchema,
+  SnapshotSchema,
+} from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { startRealtime } from "./support/realtime.ts";
-import { addMember, pushDoc, share } from "./support/sharing.ts";
+import { addMember, PROTOBUF, pushDoc, share } from "./support/sharing.ts";
 import {
   b64,
   envelope,
@@ -200,6 +205,107 @@ describe("shared spaces", () => {
       fromBinary(ChangesSchema, new Uint8Array(await changes.arrayBuffer()))
         .docs[0]?.docId,
     ).toBe(docId);
+  });
+
+  test("viewers and people who left can't write by any route, HTTP or live", async () => {
+    const leaver = await readyAccount(server);
+    await addMember(owner, spaceId, leaver, ROLE.editor);
+    expect(
+      (
+        await owner.api(`/shares/${spaceId}/people/${leaver.userId}`, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(204);
+
+    for (const who of [viewer, leaver]) {
+      const sync = (path: string, init?: RequestInit) =>
+        who.api(`/sync${path}`, init);
+      const sealed = (kind: number, objectId: string) =>
+        envelope({ kind, spaceId, epoch: 0, objectId, deviceId: who.deviceId });
+      const recordId = Bun.randomUUIDv7();
+      const attempts: Array<[string, () => Promise<Response> | Response]> = [
+        ["note update", () => pushDoc(who.api, spaceId, docId, who.deviceId)],
+        [
+          "record",
+          () =>
+            sync("/push", {
+              method: "POST",
+              headers: PROTOBUF,
+              body: toBinary(
+                PushRequestSchema,
+                create(PushRequestSchema, {
+                  spaceId,
+                  records: [
+                    {
+                      id: recordId,
+                      baseChange: 0n,
+                      envelope: sealed(KIND.record, recordId),
+                    },
+                  ],
+                }),
+              ),
+            }),
+        ],
+        [
+          "snapshot",
+          () =>
+            sync(`/docs/${docId}/snapshot`, {
+              method: "POST",
+              headers: PROTOBUF,
+              body: toBinary(
+                SnapshotSchema,
+                create(SnapshotSchema, {
+                  seq: 1n,
+                  envelope: sealed(KIND.snapshot, docId),
+                }),
+              ),
+            }),
+        ],
+        ["note delete", () => sync(`/docs/${docId}`, { method: "DELETE" })],
+        [
+          "file upload",
+          () =>
+            sync("/blobs", {
+              method: "POST",
+              headers: PROTOBUF,
+              body: toBinary(
+                BlobUploadSchema,
+                create(BlobUploadSchema, {
+                  spaceId,
+                  blobId: Bun.randomUUIDv7(),
+                  size: 10n,
+                }),
+              ),
+            }),
+        ],
+      ];
+      for (const [name, send] of attempts)
+        expect({ name, status: (await send()).status }).toEqual({
+          name,
+          status: 404,
+        });
+
+      // Appending over a live connection goes through the same check
+      const socket = await connect(who.api);
+      socket.send({
+        ref: 1,
+        message: {
+          case: "append",
+          value: { docId, envelopes: [sealed(KIND.docUpdate, docId)] },
+        },
+      });
+      const refused = await socket.waitFor(
+        (frame) => frame.message.case === "error",
+      );
+      expect(
+        refused.message.case === "error" && refused.message.value.code,
+      ).toBe("not_found");
+      socket.socket.close();
+    }
+
+    // The note is as the editors left it
+    expect((await owner.api(`/sync/docs/${docId}?after=0`)).status).toBe(200);
   });
 
   test("someone outside the note can't read it, and only the owner manages it", async () => {
@@ -978,6 +1084,31 @@ describe("links", () => {
     expect(refused.message.case === "error" && refused.message.value.code).toBe(
       "forbidden",
     );
+    // Nor append over the socket
+    socket.send({
+      ref: 3,
+      message: {
+        case: "append",
+        value: {
+          docId,
+          envelopes: [
+            envelope({
+              kind: KIND.docUpdate,
+              spaceId,
+              epoch,
+              objectId: docId,
+              deviceId: viewerSession.session.actorId,
+            }),
+          ],
+        },
+      },
+    });
+    const noAppend = await socket.waitFor(
+      (f) => f.message.case === "error" && f.message.value.ref === 3,
+    );
+    expect(
+      noAppend.message.case === "error" && noAppend.message.value.code,
+    ).toBe("not_found");
     socket.socket.close();
 
     // A rotation while a link is on must re-wrap the key for the link
