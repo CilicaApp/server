@@ -18,6 +18,7 @@ import { webEditorCsp } from "../src/web-editor/routes.ts";
 import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
 import { readyAccount } from "./support/accounts.ts";
 import { b64, random } from "./support/client-keys.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 // A small web editor build, as the app repo's `bun run build:web` writes one
 const build = mkdtempSync(join(tmpdir(), "cilica-web-editor-"));
@@ -46,12 +47,16 @@ async function signIn(): Promise<{ userId: string; cookie: string }> {
   const email = uniqueEmail("web");
   const password = "correct horse battery";
   const userId = (
-    await services.accounts.provision({ email, name: "Web", password }, SYSTEM)
+    await services.accounts.provision(
+      {
+        email,
+        name: "Web",
+        password: (await registerPassword(request, password)).value,
+      },
+      SYSTEM,
+    )
   ).id;
-  const response = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    json: { email, password },
-  });
+  const response = await signInWithPassword(request, email, password);
   const cookie = response.headers
     .getSetCookie()
     .map((value) => value.split(";")[0])
@@ -214,20 +219,22 @@ describe("when it can't open", () => {
     const page = await request("/app", { headers: { cookie } });
     expect(await page.text()).not.toContain("/app/assets/index-a1b2.js");
 
-    // A browser asking to join is refused; a computer still can
+    // A browser registering itself is refused; a computer still can
     const device = {
       name: "Firefox on macOS",
       signPk: b64(random(32)),
       encPk: b64(random(32)),
+      certificate: b64(random(168)),
+      certifiedAtMs: Date.now(),
     };
-    const web = await request("/api/v1/devices/approvals", {
+    const web = await request("/api/v1/devices/recovered", {
       method: "POST",
       headers: { cookie },
       json: { ...device, id: Bun.randomUUIDv7(), platform: "web" },
     });
     expect(web.status).toBe(403);
     expect((await body(web)).error.code).toBe("web_editor_unavailable");
-    const computer = await request("/api/v1/devices/approvals", {
+    const computer = await request("/api/v1/devices/recovered", {
       method: "POST",
       headers: { cookie },
       json: { ...device, id: Bun.randomUUIDv7(), platform: "macos" },
@@ -314,7 +321,7 @@ describe("cookie sessions", () => {
   test("changes with a browser's cookie must come from this origin", async () => {
     const { cookie } = await signIn();
     const foreign = await app.hono.fetch(
-      new Request(`${TEST_ORIGIN}/api/v1/devices/approvals`, {
+      new Request(`${TEST_ORIGIN}/api/v1/devices/recovered`, {
         method: "POST",
         headers: {
           cookie,
@@ -326,7 +333,7 @@ describe("cookie sessions", () => {
     );
     expect(foreign.status).toBe(403);
     const crossSite = await app.hono.fetch(
-      new Request(`${TEST_ORIGIN}/api/v1/devices/approvals`, {
+      new Request(`${TEST_ORIGIN}/api/v1/devices/recovered`, {
         method: "POST",
         headers: {
           cookie,
@@ -341,7 +348,7 @@ describe("cookie sessions", () => {
     expect((await request("/api/v1/me", { headers: { cookie } })).status).toBe(
       200,
     );
-    const same = await request("/api/v1/devices/approvals", {
+    const same = await request("/api/v1/devices/recovered", {
       method: "POST",
       headers: { cookie },
       json: {},

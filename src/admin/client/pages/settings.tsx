@@ -116,14 +116,32 @@ const FIELDS: Record<
   "auth.password": {
     label: "Email and password",
     description:
-      "People sign in with their email address and a password they choose.",
+      "People sign in with their email address and a password they choose. The password also unlocks their notes on new devices; the server never sees it.",
     kind: { type: "switch" },
   },
-  "auth.magicLink": {
-    label: "Sign-in links by email",
+  "auth.passwordMinLength": {
+    label: "Shortest password",
     description:
-      "People get a one-time link by email instead of typing a password.",
+      "The fewest characters a new password can have. Length matters more than anything else.",
+    kind: { type: "number", min: 8, max: 128, unit: "characters" },
+  },
+  "auth.passwordCharacterTypes": {
+    label: "Kinds of character",
+    description:
+      "How many of lowercase, uppercase, digits and symbols a new password must mix. 1 asks for none in particular.",
+    kind: { type: "number", min: 1, max: 4, unit: "kinds" },
+  },
+  "auth.passwordBlockCommon": {
+    label: "Refuse easy passwords",
+    description:
+      "Refuse widely used passwords, simple sequences and ones made from the person's email or name.",
     kind: { type: "switch" },
+  },
+  "auth.passwordAttempts": {
+    label: "Sign-in attempts",
+    description:
+      "How many password attempts one account gets in 15 minutes before it has to wait.",
+    kind: { type: "number", min: 3, max: 100, unit: "per 15 minutes" },
   },
   "email.transport": {
     label: "How email is sent",
@@ -266,8 +284,20 @@ const SECTIONS: Section[] = [
       {
         title: "Sign-in methods",
         description: "Turn on the ways people may sign in.",
-        keys: ["auth.password", "auth.magicLink"],
+        keys: ["auth.password"],
         note: "People already signed in stay signed in.",
+      },
+      {
+        title: "Passwords",
+        description:
+          "Rules for new passwords. Browsers and the Cilica app check them where people choose a password, because the server never sees it.",
+        keys: [
+          "auth.passwordMinLength",
+          "auth.passwordCharacterTypes",
+          "auth.passwordBlockCommon",
+          "auth.passwordAttempts",
+        ],
+        note: "New rules apply the next time someone chooses a password.",
       },
     ],
   },
@@ -277,7 +307,7 @@ const SECTIONS: Section[] = [
     title: "Email",
     icon: "mail",
     description:
-      "How the server sends sign-in links, confirmations and password resets.",
+      "How the server sends invites, confirmations and password resets.",
     prefix: ["email."],
     groups: [
       {
@@ -297,7 +327,7 @@ const SECTIONS: Section[] = [
     title: "Web editor",
     icon: "app-window",
     description:
-      "Cilica in the browser at /app, for people whose plan includes it. Notes stay end-to-end encrypted: browsers unlock with another device or the recovery key.",
+      "Cilica in the browser at /app, for people whose plan includes it. Notes stay end-to-end encrypted: browsers unlock with a password, a passkey or the recovery key.",
     custom: "webeditor",
   },
   {
@@ -919,26 +949,12 @@ function SettingRow({
     );
   }
 
-  // Sign-in links need email that actually goes somewhere
+  // Email written to the log reaches nobody
   const notice =
-    view.key === "auth.magicLink" &&
-    value === true &&
-    valueOf("email.transport") === "log" ? (
-      <Notice tone="warning" icon="warn">
-        Email is set to write to the log, so these links won't reach anyone.{" "}
-        <button
-          type="button"
-          className="linkbtn"
-          onClick={() => onOpen("email")}
-        >
-          Set up email
-        </button>{" "}
-        first.
-      </Notice>
-    ) : view.key === "email.transport" && value === "log" ? (
+    view.key === "email.transport" && value === "log" ? (
       <Notice tone="info" icon="info">
         Nothing is sent. Each email is written to the server log, so invites and
-        sign-in links won't reach anyone.
+        password resets won't reach anyone.
       </Notice>
     ) : null;
 

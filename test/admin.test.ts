@@ -4,6 +4,7 @@ import { SYSTEM } from "../src/audit/audit-log.ts";
 import { uuidv7Floor } from "../src/manage/insights.ts";
 import { PAGE_CSP } from "../src/web/bundle.ts";
 import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const server = await createTestServer();
 const { services, app, request } = server;
@@ -20,13 +21,15 @@ async function signIn(
 ) {
   const email = uniqueEmail(role);
   const { id } = await services.accounts.provision(
-    { email, name: role, password: "correct horse battery", role },
+    {
+      email,
+      name: role,
+      password: (await registerPassword(request)).value,
+      role,
+    },
     SYSTEM,
   );
-  const response = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    json: { email, password: "correct horse battery" },
-  });
+  const response = await signInWithPassword(request, email);
   if (options.strong !== false)
     await services.db.primary.execute(
       `UPDATE "user" SET two_factor_enabled = true WHERE id = '${id}'`,

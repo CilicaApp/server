@@ -3,7 +3,6 @@ import {
   ApiError,
   getSession,
   resendConfirmation,
-  sendSignInLink,
   signInWithPasskey,
   signInWithPassword,
   verifyBackupCode,
@@ -16,7 +15,6 @@ import {
   Button,
   CodeInput,
   Divider,
-  EmailChip,
   Field,
   Form,
   Loading,
@@ -29,51 +27,38 @@ import {
 } from "../ui.tsx";
 
 /** Which part of signing in the person is on. */
-type Stage =
-  | "checking"
-  | "email"
-  | "password"
-  | "link-sent"
-  | "two-factor"
-  | "unconfirmed";
+type Stage = "checking" | "form" | "two-factor" | "unconfirmed";
 
 /** Whether `email` looks like an email address. */
 const looksLikeEmail = (email: string) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
 /**
- * Sign in with a password, an emailed link or a passkey, then go back to `next`. The email comes
- * first on its own; the next step offers only what fits (a password, a link), with the address in
- * a chip that leads back to change it.
+ * Sign in with an email and password, or a passkey, on one page, then go back to `next`. On a new
+ * device this is all it takes: the same password (or passkey) also unlocks the person's notes.
  */
 export function SignInPage({ params }: { params: URLSearchParams }) {
   const server = useServer();
   const next = safeNextPath(params.get("next"));
   // Where to go once signed in: back to `next`, or the server's root, which picks the web editor
-  // or the desktop app. Emailed links come back through /signed-in first
+  // or the desktop app. Email confirmation links come back through /signed-in first
   const destination = next ?? "/";
-  const linkCallback = withNext("/signed-in", next);
+  const confirmCallback = withNext("/signed-in", next);
 
   const [stage, setStage] = useState<Stage>("checking");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(
-    params.get("error")
-      ? "That sign-in link has expired or was already used. Ask for a new one below."
-      : null,
-  );
-  const [busy, setBusy] = useState<"password" | "link" | "passkey" | null>(
-    null,
-  );
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"password" | "passkey" | null>(null);
 
   // Someone already signed in goes straight on
   useEffect(() => {
     getSession()
       .then((user) =>
-        user ? navigate(destination, { replace: true }) : setStage("email"),
+        user ? navigate(destination, { replace: true }) : setStage("form"),
       )
-      .catch(() => setStage("email"));
+      .catch(() => setStage("form"));
   }, [destination]);
 
   /** Runs one sign-in attempt, showing its error in place. */
@@ -96,36 +81,25 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
     }
   };
 
-  /** The email field must look like an email before anything is sent. */
-  const checkEmail = (): boolean => {
-    const ok = looksLikeEmail(email);
-    setEmailError(
-      ok ? null : "Enter the email address you use for this server.",
-    );
-    return ok;
-  };
-
   const withPassword = () => {
+    // The email must look like one, and a password must be there, before anything is sent
+    const emailOk = looksLikeEmail(email);
+    setEmailError(
+      emailOk ? null : "Enter the email address you use for this server.",
+    );
+    if (!emailOk) return;
     if (!password) {
-      setError("Enter your password, or use another way to sign in.");
+      setError(
+        server.signIn.passkey
+          ? "Enter your password, or sign in with a passkey."
+          : "Enter your password.",
+      );
       return;
     }
     void attempt("password", async () => {
-      const result = await signInWithPassword(email.trim(), password);
+      const result = await signInWithPassword(email.trim(), password, next);
       if (result === "two-factor") setStage("two-factor");
       else navigate(destination, { replace: true });
-    });
-  };
-
-  const withLink = () => {
-    if (!checkEmail()) return;
-    void attempt("link", async () => {
-      await sendSignInLink(
-        email.trim(),
-        linkCallback,
-        withNext("/signin", next),
-      );
-      setStage("link-sent");
     });
   };
 
@@ -135,40 +109,24 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
       navigate(destination, { replace: true });
     });
 
-  /** Back to the email step, keeping what was typed there. */
-  const changeEmail = () => {
+  /** Back to the form, keeping the email but not the password. */
+  const restart = () => {
     setPassword("");
     setError(null);
-    setStage("email");
+    setStage("form");
   };
 
-  const {
-    password: passwordOn,
-    magicLink: linkOn,
-    passkey: passkeyOn,
-  } = server.signIn;
+  const { password: passwordOn, passkey: passkeyOn } = server.signIn;
 
   // ---------- Stages ---------- //
 
   if (stage === "checking") return <Loading />;
 
-  if (stage === "link-sent") {
-    return (
-      <LinkSentStep
-        email={email.trim()}
-        onResend={() =>
-          sendSignInLink(email.trim(), linkCallback, withNext("/signin", next))
-        }
-        onBack={changeEmail}
-      />
-    );
-  }
-
   if (stage === "two-factor") {
     return (
       <TwoFactorStep
         onDone={() => navigate(destination, { replace: true })}
-        onRestart={changeEmail}
+        onRestart={restart}
       />
     );
   }
@@ -177,87 +135,23 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
     return (
       <UnconfirmedStep
         email={email.trim()}
-        callbackURL={linkCallback}
-        onBack={changeEmail}
+        callbackURL={confirmCallback}
+        onBack={restart}
       />
     );
   }
 
-  if (stage === "password") {
-    return (
-      <Step key="password" title="Enter your password" art="lock">
-        <EmailChip email={email.trim()} onChange={changeEmail} />
-        <Notice>{error}</Notice>
-        <Form onSubmit={withPassword}>
-          {/* The address again, unseen, so password managers save the pair */}
-          <input
-            type="email"
-            name="username"
-            autoComplete="username"
-            value={email.trim()}
-            readOnly
-            hidden
-          />
-          <PasswordField
-            label="Password"
-            autoComplete="current-password"
-            autoFocus
-            value={password}
-            onChange={setPassword}
-            aside={
-              <PageLink href="/forgot-password">Forgot password?</PageLink>
-            }
-          />
-          <Button type="submit" variant="primary" loading={busy === "password"}>
-            Sign in
-          </Button>
-        </Form>
-        {linkOn && (
-          <>
-            <Divider>or</Divider>
-            <Button
-              loading={busy === "link"}
-              icon={<MailIcon size={16} />}
-              onClick={withLink}
-            >
-              Email me a sign-in link
-            </Button>
-          </>
-        )}
-      </Step>
-    );
-  }
-
   const canSignUp = server.signUp === "open" || server.signUp === "domains";
-  const byEmail = passwordOn || linkOn;
 
   return (
-    <Step
-      key="email"
-      title={`Sign in to ${server.name}`}
-      lead={
-        byEmail
-          ? passwordOn
-            ? "Use the account you made on this server. Your password comes next."
-            : "Use the account you made on this server. We'll email you a link to sign in."
-          : undefined
-      }
-      art="key"
-    >
+    <Step title={`Sign in to ${server.name}`} art="key">
       <Notice>{error}</Notice>
-      {byEmail && (
-        <Form
-          onSubmit={() => {
-            if (!checkEmail()) return;
-            if (passwordOn) {
-              setError(null);
-              setStage("password");
-            } else withLink();
-          }}
-        >
+      {passwordOn && (
+        <Form onSubmit={withPassword}>
           <Field
             label="Email"
             type="email"
+            name="username"
             autoComplete="username"
             autoCapitalize="off"
             spellCheck={false}
@@ -269,22 +163,26 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
             }}
             error={emailError}
           />
-          <Button
-            type="submit"
-            variant="primary"
-            loading={busy === "link"}
-            icon={passwordOn ? undefined : <MailIcon size={16} />}
-          >
-            {passwordOn ? "Continue" : "Email me a sign-in link"}
+          <PasswordField
+            label="Password"
+            autoComplete="current-password"
+            value={password}
+            onChange={setPassword}
+            aside={
+              <PageLink href="/forgot-password">Forgot password?</PageLink>
+            }
+          />
+          <Button type="submit" variant="primary" loading={busy === "password"}>
+            Sign in
           </Button>
         </Form>
       )}
 
       {passkeyOn && (
         <>
-          {byEmail && <Divider>or</Divider>}
+          {passwordOn && <Divider>or</Divider>}
           <Button
-            variant={byEmail ? "secondary" : "primary"}
+            variant={passwordOn ? "secondary" : "primary"}
             loading={busy === "passkey"}
             icon={<KeyIcon size={16} />}
             onClick={withPasskey}
@@ -302,69 +200,6 @@ export function SignInPage({ params }: { params: URLSearchParams }) {
           </PageLink>
         </p>
       )}
-    </Step>
-  );
-}
-
-// ---------- Link sent ---------- //
-
-/** After asking for a sign-in link: where it went, a way into the inbox, and a way to send it again. */
-function LinkSentStep({
-  email,
-  onResend,
-  onBack,
-}: {
-  email: string;
-  onResend: () => Promise<void>;
-  onBack: () => void;
-}) {
-  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
-  const [error, setError] = useState<string | null>(null);
-
-  const resend = async () => {
-    setState("sending");
-    setError(null);
-    try {
-      await onResend();
-      setState("sent");
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : String(caught));
-      setState("idle");
-    }
-  };
-
-  return (
-    <Step
-      title="Check your email"
-      lead={
-        <>
-          We sent a sign-in link to <strong>{email}</strong>. It works once and
-          expires in 10 minutes. Open it on this device and you'll be signed in
-          here.
-        </>
-      }
-      art="mail"
-    >
-      <Notice>{error}</Notice>
-      <div className="stack">
-        <OpenInbox email={email} />
-        <Button
-          loading={state === "sending"}
-          disabled={state === "sent"}
-          onClick={() => void resend()}
-        >
-          {state === "sent" ? "Sent again" : "Send it again"}
-        </Button>
-      </div>
-      <p className="fine">
-        Can't find it? Look in your spam or promotions folder.
-      </p>
-      <p className="aside">
-        Wrong address?{" "}
-        <button type="button" className="link-button" onClick={onBack}>
-          Use a different email
-        </button>
-      </p>
     </Step>
   );
 }

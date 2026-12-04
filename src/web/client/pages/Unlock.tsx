@@ -14,9 +14,9 @@ export function UnlockPage() {
     >
       <NextCard>
         <p>
-          <strong>In the app,</strong> unlock with another device you're signed
-          in on, or with your recovery key. If you expected a passkey to work
-          here, ask whoever runs the server.
+          <strong>In the app,</strong> unlock with your password or your
+          recovery key. If you expected a passkey to work here, ask whoever runs
+          the server.
         </p>
       </NextCard>
     </Step>

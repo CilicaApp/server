@@ -5,6 +5,7 @@
  */
 import { AuditLog } from "../src/audit/audit-log.ts";
 import { createAuth } from "../src/auth/auth.ts";
+import { OpaquePasswords } from "../src/auth/opaque.ts";
 import { Config } from "../src/config.ts";
 import { SecretBox } from "../src/crypto/secret-box.ts";
 import { Database } from "../src/db/database.ts";
@@ -13,6 +14,8 @@ import { EmailTemplates } from "../src/email/templates.ts";
 import { JobQueue } from "../src/jobs/queue.ts";
 import { Logger } from "../src/logger.ts";
 import { PasskeyUnlock } from "../src/keys/passkeys.ts";
+import { PasswordUnlock } from "../src/keys/password-unlock.ts";
+import { LocalLimiter } from "../src/limits/limiter.ts";
 import { Settings } from "../src/settings/settings.ts";
 
 // Placeholder configuration that never connects anywhere
@@ -35,5 +38,13 @@ export const auth = await createAuth({
   outbox,
   templates: new EmailTemplates(async () => "Cilica"),
   passkeys: new PasskeyUnlock(db, audit),
+  passwords: await OpaquePasswords.create({
+    db,
+    box,
+    limiter: new LocalLimiter(),
+    settings,
+    masterKey: config.masterKey,
+  }),
+  passwordUnlock: new PasswordUnlock(db, audit),
   onAccountCreated: async () => {},
 });

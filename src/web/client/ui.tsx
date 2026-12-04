@@ -14,6 +14,12 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  checkPassword,
+  DEFAULT_RULES,
+  type PasswordCheck,
+  type PasswordOwner,
+} from "./password-rules.ts";
 import type { Capabilities } from "./api.ts";
 import { Art, type ArtName } from "./art.tsx";
 import {
@@ -208,24 +214,6 @@ export function OpenInbox({
   );
 }
 
-/** An email address in a pill with a button to change it, at the top of a later step. */
-export function EmailChip({
-  email,
-  onChange,
-}: {
-  email: string;
-  onChange: () => void;
-}) {
-  return (
-    <p className="chip">
-      <span>{email}</span>
-      <button type="button" onClick={onChange}>
-        Change
-      </button>
-    </p>
-  );
-}
-
 /** A centred placeholder while a page loads what it needs. */
 export function Loading() {
   return (
@@ -343,9 +331,25 @@ export function PasswordField(props: Omit<FieldProps, "type" | "trailing">) {
   );
 }
 
+/**
+ * Checks a new password against this server's rules (`signIn.passwordRules`), the only place they
+ * can be checked: the server never sees passwords.
+ */
+export function usePasswordCheck(
+  password: string,
+  owner: PasswordOwner = {},
+): PasswordCheck {
+  const server = useServer();
+  return checkPassword(
+    password,
+    server.signIn.passwordRules ?? DEFAULT_RULES,
+    owner,
+  );
+}
+
 /** A password's strength as a four-part meter over the plain-words hint, for a field's `hint`. */
-export function PasswordMeter({ password }: { password: string }) {
-  const { ok, text, level } = passwordHint(password);
+export function PasswordMeter({ check }: { check: PasswordCheck }) {
+  const { ok, text, level } = check;
   return (
     <span className="meter-hint">
       <span className="meter" data-ok={ok || undefined} aria-hidden="true">
@@ -356,42 +360,6 @@ export function PasswordMeter({ password }: { password: string }) {
       <span data-ok={ok || undefined}>{text}</span>
     </span>
   );
-}
-
-/** How a password measures up, said plainly, with a level from 0 (empty) to 4 (strong). */
-export function passwordHint(password: string): {
-  ok: boolean;
-  text: string;
-  level: number;
-} {
-  const length = [...password].length;
-  if (length === 0) {
-    return {
-      ok: false,
-      level: 0,
-      text: "Use at least 10 characters. A few unrelated words are easy to remember and hard to guess.",
-    };
-  }
-  if (length < 10) {
-    const left = 10 - length;
-    return {
-      ok: false,
-      level: length < 5 ? 1 : 2,
-      text: `${left} more character${left === 1 ? "" : "s"} to go.`,
-    };
-  }
-  if (length < 14 || new Set(password).size < 6) {
-    return {
-      ok: true,
-      level: 3,
-      text: "Long enough. Longer is stronger: add another word if you like.",
-    };
-  }
-  return {
-    ok: true,
-    level: 4,
-    text: "Strong length. Keep it somewhere safe, like a password manager.",
-  };
 }
 
 /**

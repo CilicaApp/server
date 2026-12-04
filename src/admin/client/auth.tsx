@@ -9,6 +9,7 @@ import {
   api,
   completeSetup,
   confirmTwoFactor,
+  getCapabilities,
   type Me,
   messageOf,
   setupNeeded,
@@ -27,6 +28,11 @@ import {
   TextField,
 } from "./ui/controls.tsx";
 import { Icon, Mark } from "./ui/icons.tsx";
+import {
+  checkPassword,
+  DEFAULT_RULES,
+  type PasswordRules,
+} from "../../web/client/password-rules.ts";
 
 // ---------- Frame ---------- //
 
@@ -443,7 +449,9 @@ export function StrongSignInSetup({
           className="stack"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(async () => setEnrolment(await startTwoFactor(password)));
+            void run(async () =>
+              setEnrolment(await startTwoFactor(me.email, password)),
+            );
           }}
         >
           <FieldGroup
@@ -613,11 +621,21 @@ export function SetupPage({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [rules, setRules] = useState<PasswordRules>(DEFAULT_RULES);
   const [serverName, setServerName] = useState("");
   const [owner, setOwner] = useState<Me | null>(me);
   const [publicUrl, setPublicUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const strength = checkPassword(password, rules, { email, name });
+
+  // The server's password rules, which only the browser can check (OPAQUE)
+  useEffect(() => {
+    getCapabilities().then(
+      (server) => setRules(server.signIn.passwordRules ?? DEFAULT_RULES),
+      () => undefined,
+    );
+  }, []);
 
   // Take the code from the link, then drop it from the address bar and history
   useEffect(() => {
@@ -795,7 +813,7 @@ export function SetupPage({
             />
           )}
         </FieldGroup>
-        <FieldGroup label="Password" help="At least 12 characters.">
+        <FieldGroup label="Password" help={strength.text}>
           {({ id, describedBy }) => (
             <TextField
               id={id}
@@ -815,9 +833,7 @@ export function SetupPage({
           block
           busy={busy}
           busyLabel="Creating the account"
-          disabled={
-            !name.trim() || !email.includes("@") || password.length < 12
-          }
+          disabled={!name.trim() || !email.includes("@") || !strength.ok}
         >
           Create the owner account
         </Button>

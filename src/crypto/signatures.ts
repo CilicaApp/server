@@ -225,6 +225,45 @@ export async function credentialHash(
   );
 }
 
+// ---------- Password unlock (crypto.md §20) ---------- //
+
+/** A parsed password certificate. */
+export interface PasswordCertificateFields {
+  accountId: string;
+  /** The X25519 key, derived from the password's OPAQUE export key, the bundle is sealed to. */
+  publicKey: Uint8Array;
+  createdAtMs: number;
+}
+
+/**
+ * Parses a password certificate (120 bytes: account id, public key, created-at, signature) and
+ * checks the account signing key signed it, or returns `null`. The caller checks the account.
+ */
+export async function verifyPasswordCertificate(
+  certificate: Uint8Array,
+  accountSignPk: Uint8Array,
+): Promise<PasswordCertificateFields | null> {
+  if (certificate.byteLength !== 120) return null;
+  const fields = certificate.subarray(0, 56);
+  const parsed: PasswordCertificateFields = {
+    accountId: uuidString(certificate.subarray(0, 16)),
+    publicKey: certificate.slice(16, 48),
+    createdAtMs: Number(
+      new DataView(
+        certificate.buffer,
+        certificate.byteOffset + 48,
+        8,
+      ).getBigUint64(0),
+    ),
+  };
+  const ok = await verifyEd25519(
+    accountSignPk,
+    certificate.subarray(56),
+    concat("cilica/password-cert/v1", fields),
+  );
+  return ok ? parsed : null;
+}
+
 // ---------- Links (crypto.md §16) ---------- //
 
 /** A parsed link certificate. */

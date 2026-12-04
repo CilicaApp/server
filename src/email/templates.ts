@@ -52,21 +52,27 @@ export class EmailTemplates {
     );
   }
 
-  /** A one-time sign-in link. */
-  async signInLink(to: string, url: string): Promise<Email> {
+  /**
+   * A link to choose a password for an account an admin added. Choosing it also confirms the
+   * email; the person then signs in and sets up their notes.
+   */
+  async welcome(to: string, url: string): Promise<Email> {
     const name = await this.serverName();
     return actionEmail(
       to,
-      `Sign in to ${name}`,
+      `Your ${name} account is ready`,
       [
-        `Use this link to sign in to ${name}. It works once and expires in 10 minutes.`,
+        `An account on ${name} was made for you. Choose a password to sign in. The link expires in 7 days.`,
       ],
-      { label: "Sign in", url },
-      "If you didn't ask to sign in, you can ignore this email. Nobody can sign in without the link.",
+      { label: "Choose a password", url },
+      "If you weren't expecting this, you can ignore this email. Nothing happens until you choose a password.",
     );
   }
 
-  /** A password reset link. Resetting a password never touches encryption keys. */
+  /**
+   * A password reset link. The password also unlocks the person's notes, so a reset says how
+   * they unlock them afterwards; the keys themselves are never touched here.
+   */
   async resetPassword(to: string, url: string): Promise<Email> {
     const name = await this.serverName();
     return actionEmail(
@@ -74,7 +80,7 @@ export class EmailTemplates {
       `Reset your ${name} password`,
       [
         `Use this link to choose a new password for ${name}. It expires in 1 hour.`,
-        "Your notes stay locked with your own keys, so you'll still unlock them with one of your devices or your recovery key.",
+        "Your notes are locked with your own keys, which your old password opened. After the reset, unlock them once with a passkey or your recovery key, and your new password will open them from then on.",
       ],
       { label: "Choose a new password", url },
       "If you didn't ask for this, you can ignore this email. Your password hasn't changed.",

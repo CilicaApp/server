@@ -297,8 +297,8 @@ function Review({
           <span>
             Only approve if you just started signing in yourself. Approving
             gives that computer access to your account. Your notes stay locked
-            until you unlock them there with another device or your recovery
-            key.
+            until you unlock them there with your password, a passkey or your
+            recovery key.
           </span>
         </p>
       </NextCard>

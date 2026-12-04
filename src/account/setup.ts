@@ -102,6 +102,13 @@ export class Setup {
     )
       throw refused;
 
+    // The page sends an OPAQUE registration; anything else is a password in the clear
+    if (!(await this.services.passwords.stored(input.password)))
+      throw HttpError.badRequest(
+        "This setup page can't set passwords on this server. Reload it and try again.",
+        "password_not_protected",
+      );
+
     // Burn the code first, so two attempts racing with it can't both make an owner
     const burned = await db
       .delete(serverSetting)
@@ -136,12 +143,13 @@ export class Setup {
           code: z.string().min(10).max(100),
           email: z.email(),
           name: z.string().trim().min(1).max(120),
-          password: z.string().min(12).max(256),
+          // The setup page's OPAQUE registration (`OpaquePasswords`), never the password itself
+          password: z.string().min(1).max(2048),
         })
         .safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success)
         throw HttpError.badRequest(
-          "Enter the setup code, your name, email and a password of at least 12 characters.",
+          "Enter the setup code, your name, email and a password.",
         );
       return c.json(await this.complete(parsed.data), 201);
     });

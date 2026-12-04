@@ -13,6 +13,7 @@ import {
   type SigningKey,
   signingKey,
 } from "./client-keys.ts";
+import { registerPassword, signInWithPassword } from "./passwords.ts";
 
 type TestServer = Awaited<ReturnType<typeof createTestServer>>;
 
@@ -41,14 +42,15 @@ export async function readyAccount(
   const password = "correct horse battery";
   const userId = (
     await services.accounts.provision(
-      { email, name: "Device owner", password },
+      {
+        email,
+        name: "Device owner",
+        password: (await registerPassword(request, password)).value,
+      },
       SYSTEM,
     )
   ).id;
-  const signIn = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    json: { email, password },
-  });
+  const signIn = await signInWithPassword(request, email, password);
   const token = signIn.headers.get("set-auth-token")!;
 
   // First device sets up keys and the personal space

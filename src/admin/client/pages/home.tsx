@@ -98,7 +98,7 @@ function inboxOf(overview: Overview): Item[] {
     [
       overview.setUp.email,
       "Connect email",
-      "Sign-in links and confirmations go nowhere until it's set up.",
+      "Invites, confirmations and password resets go nowhere until it's set up.",
       "/admin/settings#email",
     ],
     [

@@ -3,13 +3,13 @@ import { passkey } from "@better-auth/passkey";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { getCurrentDBAdapterAsyncLocalStorage } from "@better-auth/core/context";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { eq } from "drizzle-orm";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { defaultAc, userAc } from "better-auth/plugins/admin/access";
 import {
   admin,
   bearer,
   deviceAuthorization,
-  magicLink,
   organization,
   twoFactor,
 } from "better-auth/plugins";
@@ -21,9 +21,11 @@ import * as schema from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import type { PasskeyUnlock } from "../keys/passkeys.ts";
+import type { PasswordUnlock } from "../keys/password-unlock.ts";
 import type { Settings } from "../settings/settings.ts";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { desktopSignIn } from "./desktop-sign-in.ts";
+import { type OpaquePasswords, opaquePasswords } from "./opaque.ts";
 import { ADMIN_ROLES } from "./roles.ts";
 import { SignupPolicy } from "./signup-policy.ts";
 
@@ -70,14 +72,17 @@ export interface AuthDependencies {
   templates: EmailTemplates;
   /** Passkeys that unlock, so removing one through Better Auth marks the account for a rotation. */
   passkeys: PasskeyUnlock;
+  /** OPAQUE: what Better Auth stores and checks in place of passwords. */
+  passwords: OpaquePasswords;
+  /** The password unlock, removed when the password is reset or changed. */
+  passwordUnlock: PasswordUnlock;
   /**
    * Where sign-in rate limits are counted when the server is clustered, so every node shares one
    * count. Without it, a single node counts in memory.
    */
   rateLimitStore?: BetterAuthRateLimitStorage;
   /**
-   * Runs once a new account is saved, however it was made: signing up, a first sign-in link,
-   * first-run setup, the dashboard or the management API. Inside a transaction it waits for the
+   * Runs once a new account is saved, however it was made: signing up, first-run setup, the dashboard or the management API. Inside a transaction it waits for the
    * commit.
    */
   onAccountCreated(account: { id: string; email: string }): Promise<void>;
@@ -86,8 +91,10 @@ export interface AuthDependencies {
 /**
  * Builds the Better Auth instance (plan §5).
  *
- * - Passwords are hashed with `Bun.password` (Argon2id).
- * - Email verification is required before a password sign-in works.
+ * - Passwords never reach the server: Better Auth stores and checks OPAQUE values instead
+ *   (`OpaquePasswords`), and the client keeps the export key that unlocks the person's notes.
+ * - Email verification is required before a password sign-in works, and confirming an email
+ *   doesn't sign anyone in, so every sign-in proves the password.
  * - The desktop app signs in by redirect to a loopback address (`desktopSignIn`) and gets a
  *   bearer token. Device authorization is still configured, but the app no longer uses it.
  * - Admin roles come from the admin plugin; its HTTP endpoints are disabled because the dashboard
@@ -95,7 +102,7 @@ export interface AuthDependencies {
  * - Telemetry is off. The server never phones home.
  */
 export async function createAuth(deps: AuthDependencies) {
-  const { config, db, settings, outbox, templates, passkeys } = deps;
+  const { config, db, settings, outbox, templates, passkeys, passwords } = deps;
   const publicUrl = config.publicUrl;
 
   // The instance itself, once built, for hooks that need to know who is signed in
@@ -127,22 +134,33 @@ export async function createAuth(deps: AuthDependencies) {
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
-      minPasswordLength: 10,
-      maxPasswordLength: 256,
+      // What arrives here is an OPAQUE registration or proof, never a password: the rules people's
+      // passwords must meet are checked where they choose them (`auth.password*` settings)
+      minPasswordLength: 1,
+      maxPasswordLength: 2048,
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: 60 * 60,
       password: {
-        hash: (password) =>
-          Bun.password.hash(password, { algorithm: "argon2id" }),
-        verify: ({ hash, password }) => Bun.password.verify(password, hash),
+        hash: (password) => passwords.hash(password),
+        verify: ({ hash, password }) => passwords.verify(hash, password),
       },
       sendResetPassword: async ({ user, url }) => {
         await outbox.send(await templates.resetPassword(user.email, url));
       },
+      // The reset link reached this inbox, which confirms the address. The old password's unlock
+      // goes, and the keys move on, since whoever knew the old password could have opened them
+      onPasswordReset: async ({ user }) => {
+        await db.primary
+          .update(schema.user)
+          .set({ emailVerified: true })
+          .where(eq(schema.user.id, user.id));
+        await deps.passwordUnlock.remove(user.id, "reset", true);
+      },
     },
     emailVerification: {
       sendOnSignUp: true,
-      autoSignInAfterVerification: true,
+      // Signing in proves the password and hands the client its export key; a link can't
+      autoSignInAfterVerification: false,
       expiresIn: 24 * 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
         await outbox.send(await templates.verifyEmail(user.email, url));
@@ -169,7 +187,10 @@ export async function createAuth(deps: AuthDependencies) {
         "/sign-up/*": { window: 60, max: 5 },
         "/forget-password": { window: 60, max: 3 },
         "/request-password-reset": { window: 60, max: 3 },
-        "/magic-link/*": { window: 60, max: 5 },
+        // A password sign-in is two OPAQUE steps, then `/sign-in/email`; storing one is one step
+        "/opaque/register": { window: 60, max: 10 },
+        "/opaque/login": { window: 60, max: 20 },
+        "/opaque/login/finish": { window: 60, max: 20 },
         "/two-factor/*": { window: 60, max: 10 },
         // The app polls for its token every few seconds while the person approves in the browser
         "/device/token": { window: 60, max: 120 },
@@ -221,13 +242,8 @@ export async function createAuth(deps: AuthDependencies) {
       }),
       // How the desktop app signs in
       desktopSignIn({ clientId: DESKTOP_CLIENT_ID, codeLifetimeSeconds: 60 }),
-      magicLink({
-        expiresIn: 10 * 60,
-        disableSignUp: true,
-        sendMagicLink: async ({ email, url }) => {
-          await outbox.send(await templates.signInLink(email, url));
-        },
-      }),
+      // Passwords the server never sees
+      opaquePasswords(passwords),
       passkey({
         rpID: publicUrl.hostname,
         rpName: "Cilica",
@@ -250,23 +266,14 @@ export async function createAuth(deps: AuthDependencies) {
           await assertSignupAllowed(settings, String(ctx.body?.email ?? ""));
         }
 
-        // Sign-in methods the admin turned off
+        // Password sign-in when the admin turned it off
         if (
-          ctx.path === "/sign-in/email" &&
+          (ctx.path === "/sign-in/email" || ctx.path === "/opaque/login") &&
           !(await settings.get("auth.password"))
         ) {
           throw new APIError("FORBIDDEN", {
             message:
-              "Signing in with a password is turned off on this server. Use a sign-in link or a passkey.",
-          });
-        }
-        if (
-          ctx.path.startsWith("/sign-in/magic-link") &&
-          !(await settings.get("auth.magicLink"))
-        ) {
-          throw new APIError("FORBIDDEN", {
-            message:
-              "Sign-in links are turned off on this server. Use your password or a passkey.",
+              "Signing in with a password is turned off on this server. Use a passkey.",
           });
         }
 
@@ -281,6 +288,16 @@ export async function createAuth(deps: AuthDependencies) {
           if (session && typeof id === "string")
             await passkeys.beforeRemoval(session.user.id, id);
         }
+      }),
+
+      // A password changed by someone holding the keys: the old password's unlock goes, and their
+      // device seals the keys to the new password next
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== "/change-password") return;
+        const returned = ctx.context.returned;
+        const userId = ctx.context.session?.user.id;
+        if (!returned || returned instanceof Error || !userId) return;
+        await deps.passwordUnlock.remove(userId, "changed", false);
       }),
     },
 

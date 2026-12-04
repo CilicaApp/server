@@ -12,6 +12,9 @@ import type { AdminRole } from "../../auth/roles.ts";
 import type { Scope } from "../../manage/scopes.ts";
 import {
   ApiError,
+  getCapabilities,
+  passwordProof,
+  protectPassword,
   request,
   signInWithPasskey,
   signInWithPassword,
@@ -22,6 +25,7 @@ import {
 
 export {
   ApiError,
+  getCapabilities,
   signInWithPasskey,
   signInWithPassword,
   signOut,
@@ -147,14 +151,21 @@ export async function setupNeeded(): Promise<boolean> {
   return (await request<{ needed: boolean }>("/api/setup")).needed;
 }
 
-/** Creates the owner account with the setup code from the server's log. */
+/**
+ * Creates the owner account with the setup code from the server's log. The password is registered
+ * with OPAQUE first, so the server only ever gets the registration.
+ */
 export async function completeSetup(input: {
   code: string;
   name: string;
   email: string;
   password: string;
 }): Promise<void> {
-  await request("/api/setup", { method: "POST", body: input });
+  const password = await protectPassword(input.password);
+  await request("/api/setup", {
+    method: "POST",
+    body: { ...input, password },
+  });
 }
 
 /** The current session's token and account, used to tidy up after confirming it's you. */
@@ -232,13 +243,18 @@ export async function addPasskey(name: string): Promise<void> {
   });
 }
 
-/** Starts two-factor setup: the authenticator app's link and one-time backup codes. */
+/**
+ * Starts two-factor setup: the authenticator app's link and one-time backup codes. The password is
+ * proved with OPAQUE, and Better Auth gets the proof in its place.
+ */
 export async function startTwoFactor(
+  email: string,
   password: string,
 ): Promise<{ totpURI: string; backupCodes: string[] }> {
+  const { proof } = await passwordProof(email, password);
   return request("/api/auth/two-factor/enable", {
     method: "POST",
-    body: { password, issuer: "Cilica admin" },
+    body: { password: proof, issuer: "Cilica admin" },
   });
 }
 

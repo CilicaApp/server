@@ -12,16 +12,16 @@ import {
   PageLink,
   PasswordField,
   PasswordMeter,
-  passwordHint,
   Rail,
   Step,
+  usePasswordCheck,
   useServer,
 } from "../ui.tsx";
 
 /** What a server says when it isn't taking sign-ups from this page. */
 const CLOSED: Record<string, string> = {
   invite:
-    "This server is invite only. Ask its admin to create an account for you, then use the sign-in link in the email you get.",
+    "This server is invite only. Ask its admin to create an account for you, then open the link in the email you get to choose a password.",
   closed: "This server isn't taking new accounts.",
 };
 
@@ -43,6 +43,7 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
   const [sent, setSent] = useState(false);
 
   const callbackURL = withNext("/signed-in", next);
+  const strength = usePasswordCheck(password, { email, name });
 
   // Servers that only take invited people say so instead of showing a form that can't work
   const closed = CLOSED[server.signUp];
@@ -53,7 +54,7 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
           <NextCard>
             <p>
               <strong>Already invited?</strong> Open the link in your invite
-              email. It signs you up with the address it was sent to.
+              email and choose a password. Then sign in.
             </p>
           </NextCard>
         )}
@@ -68,8 +69,6 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
   if (sent)
     return <CheckEmail email={email.trim()} callbackURL={callbackURL} />;
 
-  const strength = passwordHint(password);
-
   const submit = async () => {
     // Check what can be checked here, all at once
     const found: typeof errors = {};
@@ -79,8 +78,7 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
       found.email =
         "Enter your email address. You'll confirm it in the next step.";
     }
-    if (!strength.ok)
-      found.password = "Use at least 10 characters for your password.";
+    if (!strength.ok) found.password = strength.text;
     setErrors(found);
     if (Object.keys(found).length > 0) return;
 
@@ -138,11 +136,11 @@ export function SignUpPage({ params }: { params: URLSearchParams }) {
           value={password}
           onChange={setPassword}
           error={errors.password}
-          hint={<PasswordMeter password={password} />}
+          hint={<PasswordMeter check={strength} />}
         />
         <p className="fine">
-          This password signs you in. Your notes are locked separately, with
-          keys that stay on your devices.
+          This password signs you in and unlocks your notes on new devices. The
+          server never sees it, so it can't be read from the server.
         </p>
         <Button type="submit" variant="primary" loading={busy}>
           Create account
@@ -194,8 +192,8 @@ function CheckEmail({
       <Notice>{error}</Notice>
       <NextCard>
         <p>
-          <strong>Next:</strong> the link signs you in and takes you on to your
-          notes, in the browser or in the Cilica app.
+          <strong>Next:</strong> the link confirms your address. Then sign in
+          with your password, in the browser or in the Cilica app.
         </p>
       </NextCard>
       <div className="stack">

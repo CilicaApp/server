@@ -62,14 +62,37 @@ export const SETTINGS = {
   "auth.password": setting({
     schema: z.boolean(),
     default: true,
-    description: "Allow signing in with an email and password.",
+    description:
+      "Allow signing in with an email and password. Passwords also unlock people's notes on a new device; with this off, they use a passkey or their recovery key.",
   }),
-  "auth.magicLink": setting({
+  "auth.passwordMinLength": setting({
+    schema: z.number().int().min(8).max(128),
+    default: 12,
+    env: "CILICA_PASSWORD_MIN_LENGTH",
+    description:
+      "The fewest characters a new password can have. Checked where people choose it; the server never sees passwords.",
+  }),
+  "auth.passwordCharacterTypes": setting({
+    schema: z.number().int().min(1).max(4),
+    default: 1,
+    env: "CILICA_PASSWORD_CHARACTER_TYPES",
+    description:
+      "How many kinds of character a new password must mix: lowercase, uppercase, digits and symbols. Length matters more; 1 asks for none in particular.",
+  }),
+  "auth.passwordBlockCommon": setting({
     schema: z.boolean(),
     default: true,
-    description: "Allow signing in with a link sent by email.",
+    env: "CILICA_PASSWORD_BLOCK_COMMON",
+    description:
+      "Refuse new passwords that are widely used, made of one repeated character or sequence, or contain the person's email or name.",
   }),
-
+  "auth.passwordAttempts": setting({
+    schema: z.number().int().min(3).max(100),
+    default: 10,
+    env: "CILICA_PASSWORD_ATTEMPTS",
+    description:
+      "How many password sign-ins one account can try in 15 minutes before the server makes it wait. Applies to unknown emails too, so it never reveals who has an account.",
+  }),
   "email.transport": setting({
     schema: z.enum(["log", "smtp", "resend", "postmark"]),
     default: "log",

@@ -6,10 +6,10 @@ import {
   accountKey,
   accountRotation,
   device,
-  deviceApproval,
   keyRelay,
   keyStartOver,
   passkeyUnlock,
+  passwordUnlock,
   recoveryWrap,
   session,
   space,
@@ -86,8 +86,8 @@ export class KeyReset {
 
   /**
    * Deletes everything encrypted with the account's keys, and the keys: spaces it owns with their
-   * notes and files, its memberships of other people's spaces, devices, approvals, the recovery
-   * wrap, passkey unlocks and relays. Ends every other session, since those devices are gone.
+   * notes and files, its memberships of other people's spaces, devices, the recovery wrap, the
+   * passkey and password unlocks, and relays. Ends every other session, since those devices are gone.
    * The next device to sign in sets up encryption afresh.
    */
   async startOver(
@@ -135,13 +135,13 @@ export class KeyReset {
         .delete(device)
         .where(eq(device.userId, userId))
         .returning({ id: device.id });
-      await tx.delete(deviceApproval).where(eq(deviceApproval.userId, userId));
       await tx.delete(spaceGrant).where(eq(spaceGrant.userId, userId));
       const memberships = await tx
         .delete(spaceMember)
         .where(eq(spaceMember.userId, userId))
         .returning({ spaceId: spaceMember.spaceId });
       await tx.delete(passkeyUnlock).where(eq(passkeyUnlock.userId, userId));
+      await tx.delete(passwordUnlock).where(eq(passwordUnlock.userId, userId));
       await tx.delete(keyRelay).where(eq(keyRelay.userId, userId));
       await tx.delete(recoveryWrap).where(eq(recoveryWrap.userId, userId));
       await tx

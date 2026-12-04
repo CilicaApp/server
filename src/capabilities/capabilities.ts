@@ -27,6 +27,15 @@ export type FeatureName =
   | "remoteTasks"
   | "passkeyUnlock";
 
+/** The rules a new password must meet, from the `auth.password*` settings. */
+export interface PasswordRules {
+  minLength: number;
+  /** How many of lowercase, uppercase, digits and symbols it must mix (1 to 4). */
+  characterTypes: number;
+  /** Refuse widely used passwords and ones made from the person's email or name. */
+  blockCommon: boolean;
+}
+
 /** What one feature looks like in the capabilities document. */
 export interface FeatureDescriptor {
   /** Extra, feature-specific details (for example the transcription provider's name). */
@@ -43,8 +52,12 @@ export interface CapabilitiesDocument {
   protocol: { current: number; minimum: number };
   signIn: {
     password: boolean;
-    magicLink: boolean;
     passkey: boolean;
+    /**
+     * What a new password must meet. Passwords never reach the server (OPAQUE), so the pages
+     * where people choose one check these; the server can't.
+     */
+    passwordRules: PasswordRules;
     social: string[];
   };
   signUp: "open" | "invite" | "domains" | "closed";
@@ -98,8 +111,14 @@ export class Capabilities {
       protocol: { current: PROTOCOL_VERSION, minimum: MIN_PROTOCOL_VERSION },
       signIn: {
         password: await this.settings.get("auth.password"),
-        magicLink: await this.settings.get("auth.magicLink"),
         passkey: true,
+        passwordRules: {
+          minLength: await this.settings.get("auth.passwordMinLength"),
+          characterTypes: await this.settings.get(
+            "auth.passwordCharacterTypes",
+          ),
+          blockCommon: await this.settings.get("auth.passwordBlockCommon"),
+        },
         social: [],
       },
       signUp: await this.settings.get("signup.policy"),

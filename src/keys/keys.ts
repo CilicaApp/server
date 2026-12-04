@@ -28,7 +28,6 @@ import {
   accountKeyHandoff,
   accountRotation,
   device,
-  deviceApproval,
   keyStartOver,
   recoveryWrap,
   space,
@@ -38,6 +37,7 @@ import {
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { PasskeyUnlock, RotatedPasskeyInput } from "./passkeys.ts";
+import type { PasswordUnlock, PasswordUnlockInput } from "./password-unlock.ts";
 
 // ---------- Inputs ---------- //
 
@@ -90,6 +90,11 @@ export interface AccountRotationInput {
   recoveryWrap: Uint8Array | null;
   /** Passkeys that keep unlocking, re-certified under the new key (§11). Any left out stop. */
   passkeys: RotatedPasskeyInput[];
+  /**
+   * The password unlock re-certified under the new key and sealed to the same key as now (§20).
+   * Required while the password unlocks the account.
+   */
+  password?: PasswordUnlockInput;
   /** The personal space's next epoch, granted to the new account key. */
   personalSpace: {
     epoch: number;
@@ -97,9 +102,6 @@ export interface AccountRotationInput {
     wrappedPrevious: Uint8Array;
   };
 }
-
-/** How long a device approval request stays open. */
-const APPROVAL_TTL_MS = 10 * 60 * 1000;
 
 /** How long a rebind challenge stays valid. */
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -123,6 +125,7 @@ export class Keys {
     private readonly auth: Auth,
     private readonly audit: AuditLog,
     private readonly passkeys: PasskeyUnlock,
+    private readonly password: PasswordUnlock,
     private readonly challengeKey: Uint8Array<ArrayBuffer>,
   ) {}
 
@@ -132,6 +135,7 @@ export class Keys {
     auth: Auth,
     audit: AuditLog,
     passkeys: PasskeyUnlock,
+    password: PasswordUnlock,
     masterKey: Uint8Array<ArrayBuffer>,
   ): Promise<Keys> {
     return new Keys(
@@ -139,13 +143,14 @@ export class Keys {
       auth,
       audit,
       passkeys,
+      password,
       await deriveKey(masterKey, "device-rebind-challenge"),
     );
   }
 
   /**
    * The account's key state: public keys (if set up), whether a recovery wrap exists, how many
-   * passkeys unlock it and whether a rotation is owed, when it last started over (so a device that
+   * passkeys unlock it, whether the password does, and whether a rotation is owed, when it last started over (so a device that
    * pinned older keys can tell that from keys that changed), and devices.
    */
   async status(userId: string) {
@@ -173,6 +178,7 @@ export class Keys {
       hasRecovery: recovery !== undefined,
       recoveryVersion: recovery?.version ?? null,
       passkeys: await this.passkeys.count(userId),
+      passwordUnlock: await this.password.isOn(userId),
       rotationPending: keys?.rotationPending ?? false,
       startedOverAt: startOver?.at.toISOString() ?? null,
       devices: await this.devices(userId),
@@ -308,196 +314,6 @@ export class Keys {
         tx,
       );
     });
-  }
-
-  // ---------- Adding a device ---------- //
-
-  /** A signed-in device without keys asks to join. Returns the approval id the device polls. */
-  async requestApproval(
-    userId: string,
-    sessionId: string,
-    input: DeviceInput,
-  ): Promise<{ id: string; expiresAt: Date }> {
-    assertKey(input.signPk, "device signing key");
-    assertKey(input.encPk, "device encryption key");
-    assertName(input.name);
-    await this.assertNewDevice(input.id);
-
-    // One open request per session, replacing any earlier one
-    const expiresAt = new Date(Date.now() + APPROVAL_TTL_MS);
-    return this.db.primary.transaction(async (tx) => {
-      await tx
-        .delete(deviceApproval)
-        .where(
-          and(
-            eq(deviceApproval.sessionId, sessionId),
-            eq(deviceApproval.status, "pending"),
-          ),
-        );
-      const [row] = await tx
-        .insert(deviceApproval)
-        .values({
-          userId,
-          sessionId,
-          deviceId: input.id,
-          name: input.name,
-          platform: input.platform,
-          signPk: input.signPk,
-          encPk: input.encPk,
-          expiresAt,
-        })
-        .returning({ id: deviceApproval.id });
-      return { id: row!.id, expiresAt };
-    });
-  }
-
-  /** Open requests an existing device can approve. */
-  async pendingApprovals(userId: string) {
-    return this.db.primary
-      .select({
-        id: deviceApproval.id,
-        deviceId: deviceApproval.deviceId,
-        name: deviceApproval.name,
-        platform: deviceApproval.platform,
-        signPk: deviceApproval.signPk,
-        encPk: deviceApproval.encPk,
-        expiresAt: deviceApproval.expiresAt,
-        createdAt: deviceApproval.createdAt,
-      })
-      .from(deviceApproval)
-      .where(
-        and(
-          eq(deviceApproval.userId, userId),
-          eq(deviceApproval.status, "pending"),
-          gt(deviceApproval.expiresAt, new Date()),
-        ),
-      );
-  }
-
-  /**
-   * An existing device approves a request: it sends the account keys sealed to the new device and
-   * a certificate for it. The server checks the certificate and registers the device.
-   */
-  async approve(
-    userId: string,
-    approverDeviceId: string,
-    approvalId: string,
-    input: {
-      sealedAccountKeys: Uint8Array;
-      certificate: Uint8Array;
-      certifiedAtMs: number;
-    },
-  ): Promise<void> {
-    assertWrapped(input.sealedAccountKeys);
-    const request = await this.openApproval(userId, approvalId);
-    await this.assertNewDevice(request.deviceId);
-
-    // The certificate must cover exactly the keys the new device asked with
-    const [keys] = await this.db.primary
-      .select()
-      .from(accountKey)
-      .where(eq(accountKey.userId, userId));
-    if (!keys)
-      throw HttpError.conflict(
-        "Encryption isn't set up for this account yet.",
-        "keys_missing",
-      );
-    const candidate: CertifiedDeviceInput = {
-      id: request.deviceId,
-      name: request.name,
-      platform: request.platform,
-      signPk: request.signPk,
-      encPk: request.encPk,
-      certificate: input.certificate,
-      certifiedAtMs: input.certifiedAtMs,
-    };
-    await this.assertCertificate(userId, keys.signPk, candidate);
-
-    await this.db.primary.transaction(async (tx) => {
-      // Mark approved with the sealed keys for the new device to collect, and register it
-      await tx
-        .update(deviceApproval)
-        .set({
-          status: "approved",
-          sealedAccountKeys: input.sealedAccountKeys,
-          certificate: input.certificate,
-          certifiedAtMs: input.certifiedAtMs,
-          approvedBy: approverDeviceId,
-        })
-        .where(eq(deviceApproval.id, approvalId));
-      await tx.insert(device).values({
-        ...deviceRow(userId, candidate),
-        generation: keys.generation,
-        sessionId: request.sessionId,
-      });
-      await this.audit.record(
-        { type: "user", id: userId },
-        {
-          action: "device.approve",
-          targetType: "device",
-          targetId: request.deviceId,
-          after: { name: request.name, approvedBy: approverDeviceId },
-        },
-        tx,
-      );
-    });
-  }
-
-  /** An existing device turns a request down. */
-  async deny(userId: string, approvalId: string): Promise<void> {
-    await this.openApproval(userId, approvalId);
-    await this.db.primary
-      .update(deviceApproval)
-      .set({ status: "denied" })
-      .where(eq(deviceApproval.id, approvalId));
-  }
-
-  /** The device that asked withdraws its request (it chose the recovery key, or cancelled). */
-  async cancel(
-    userId: string,
-    sessionId: string,
-    approvalId: string,
-  ): Promise<void> {
-    await this.db.primary
-      .delete(deviceApproval)
-      .where(
-        and(
-          eq(deviceApproval.id, approvalId),
-          eq(deviceApproval.userId, userId),
-          eq(deviceApproval.sessionId, sessionId),
-          eq(deviceApproval.status, "pending"),
-        ),
-      );
-  }
-
-  /** The new device polls its request. Once approved it gets the sealed account keys. */
-  async approvalResult(userId: string, sessionId: string, approvalId: string) {
-    const [request] = await this.db.primary
-      .select()
-      .from(deviceApproval)
-      .where(
-        and(
-          eq(deviceApproval.id, approvalId),
-          eq(deviceApproval.userId, userId),
-          eq(deviceApproval.sessionId, sessionId),
-        ),
-      );
-    if (!request)
-      throw HttpError.notFound(
-        "That request has ended. Start adding this device again.",
-      );
-    if (request.status === "pending" && request.expiresAt < new Date())
-      return { status: "expired" as const };
-    if (request.status !== "approved") return { status: request.status };
-
-    // Hand over the sealed keys. They stay until the request is swept, so a device whose first
-    // answer got lost can ask again; only that device can open them
-    return {
-      status: "approved" as const,
-      sealedAccountKeys: request.sealedAccountKeys!,
-      certificate: request.certificate!,
-      certifiedAtMs: request.certifiedAtMs!,
-    };
   }
 
   // ---------- Recovery ---------- //
@@ -679,7 +495,7 @@ export class Keys {
       );
     if (!row)
       throw HttpError.notFound(
-        "This device was removed from the account. Add it again from another device or with your recovery key.",
+        "This device was removed from the account. Sign in on it again and unlock with your password, a passkey or your recovery key.",
       );
     if (
       !(await verifyEd25519(
@@ -736,18 +552,6 @@ export class Keys {
         after: { name: row.name, by: actingDeviceId },
       },
     );
-  }
-
-  /** Deletes approval requests that ended more than a day ago. Run by a scheduled job. */
-  async sweepApprovals(): Promise<void> {
-    await this.db.primary
-      .delete(deviceApproval)
-      .where(
-        lt(
-          deviceApproval.expiresAt,
-          new Date(Date.now() - 24 * 60 * 60 * 1000),
-        ),
-      );
   }
 
   // ---------- Spaces ---------- //
@@ -955,6 +759,13 @@ export class Keys {
       input.passkeys,
     );
 
+    // The password keeps unlocking, under the new key
+    const password = await this.password.checkRotation(
+      userId,
+      statement.signPk,
+      input.password,
+    );
+
     // The personal space's next epoch, for the new key
     const [personal] = await this.db.primary
       .select()
@@ -1050,6 +861,12 @@ export class Keys {
         userId,
         statement.generation,
         passkeys,
+      );
+      await this.password.applyRotation(
+        tx,
+        userId,
+        statement.generation,
+        password,
       );
 
       // The personal space moves on under the new key
@@ -1264,29 +1081,6 @@ export class Keys {
         "device_exists",
       );
     }
-  }
-
-  /** Loads a pending, unexpired approval for this account. */
-  private async openApproval(userId: string, approvalId: string) {
-    const [request] = await this.db.primary
-      .select()
-      .from(deviceApproval)
-      .where(
-        and(
-          eq(deviceApproval.id, approvalId),
-          eq(deviceApproval.userId, userId),
-        ),
-      );
-    if (
-      !request ||
-      request.status !== "pending" ||
-      request.expiresAt < new Date()
-    ) {
-      throw HttpError.notFound(
-        "That request has ended. Ask the new device to try again.",
-      );
-    }
-    return request;
   }
 }
 

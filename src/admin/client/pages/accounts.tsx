@@ -847,7 +847,7 @@ function SuspendDialog({
   );
 }
 
-/** Creates an account and emails the person a sign-in link. */
+/** Creates an account and emails the person an invite to choose their password. */
 function CreateAccountDialog({
   onClose,
   onCreated,
@@ -858,7 +858,7 @@ function CreateAccountDialog({
   const toast = useToast();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
-  const [sendLink, setSendLink] = useState(true);
+  const [invite, setInvite] = useState(true);
   return (
     <FormDialog
       title="Create an account"
@@ -870,11 +870,13 @@ function CreateAccountDialog({
       onSubmit={async () => {
         const created = await api.post<{ id: string; email: string }>(
           "/accounts",
-          { email: email.trim(), name: name.trim(), sendSignInLink: sendLink },
+          { email: email.trim(), name: name.trim(), sendInvite: invite },
         );
         toast({
           title: `Created ${created.email}.`,
-          detail: sendLink ? "We emailed them a sign-in link." : undefined,
+          detail: invite
+            ? "We emailed them a link to choose their password."
+            : undefined,
         });
         onCreated(created.id);
       }}
@@ -903,17 +905,17 @@ function CreateAccountDialog({
       </FieldGroup>
       <div className="setrow">
         <div>
-          <div className="t" id="send-link">
-            Email a sign-in link
+          <div className="t" id="send-invite">
+            Email an invite
           </div>
           <div className="d">
-            They can sign in and set up their account from it.
+            They choose a password from it, then sign in. The link lasts 7 days.
           </div>
         </div>
         <Switch
-          checked={sendLink}
-          onChange={setSendLink}
-          labelledBy="send-link"
+          checked={invite}
+          onChange={setInvite}
+          labelledBy="send-invite"
         />
       </div>
     </FormDialog>
@@ -1014,7 +1016,7 @@ function AccountDrawer({
                 ? "Two-factor"
                 : data.hasPassword
                   ? "Password only"
-                  : "Sign-in links only"}
+                  : "No sign-in yet"}
         </Badge>
       </div>
       <div className="drawer-actions">
@@ -1230,7 +1232,7 @@ function AccountOverview({ account }: { account: AccountDetail }) {
               "Sign-in",
               methods.length
                 ? methods.join(", ").replace(/^./, (c) => c.toUpperCase())
-                : "Sign-in links only",
+                : "No sign-in yet",
             ],
             [
               "Two-factor",

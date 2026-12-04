@@ -13,20 +13,26 @@ import {
   PageLink,
   PasswordField,
   PasswordMeter,
-  passwordHint,
   Step,
+  usePasswordCheck,
+  useServer,
 } from "../ui.tsx";
 
-/** What resetting a password does and doesn't touch (plan §5: signing in is not unlocking). */
+/**
+ * What resetting a password does and doesn't touch. A reset can't recover notes the old password
+ * unlocked (the server never had it), so the server drops that unlock and a device that is already
+ * set up makes a new one at the next password sign-in (crypto.md §20).
+ */
 function EncryptionNote() {
   return (
     <NextCard>
       <p className="with-icon">
         <LockIcon size={16} />
         <span>
-          <strong>Your notes are safe either way.</strong> Your password signs
-          you in; it doesn't unlock your notes. You'll still unlock them with
-          one of your devices or your recovery key.
+          <strong>Your notes are safe.</strong> Sign in with your new password
+          on a device that's already set up, and it unlocks your notes again
+          everywhere. On a new device before then, use a passkey or your
+          recovery key.
         </span>
       </p>
     </NextCard>
@@ -155,17 +161,39 @@ function takeToken(params: URLSearchParams): string | null {
   return token;
 }
 
-/** Choose a new password with the token from an emailed link; an expired link offers a new one in place. */
+/**
+ * Choose a new password with the token from an emailed link; an expired link offers a new one in
+ * place. An admin's invite (`welcome=1`) lands here too, to choose the first password.
+ */
 export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
+  const server = useServer();
+  const [welcome] = useState(() => params.get("welcome") === "1");
   const [token] = useState(() => takeToken(params));
   const [expired, setExpired] = useState(params.get("error") !== null);
   const linkBroken = !token || expired;
 
   const [password, setPassword] = useState("");
+  const strength = usePasswordCheck(password);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+
+  if (done && welcome) {
+    return (
+      <Done
+        title="You're all set"
+        lead="Sign in with your email and the password you just chose, here or in the Cilica app."
+      >
+        <Button
+          variant="primary"
+          onClick={() => navigate("/signin", { replace: true })}
+        >
+          Sign in
+        </Button>
+      </Done>
+    );
+  }
 
   if (done) {
     return (
@@ -173,12 +201,7 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
         title="Password changed"
         lead="You've been signed out everywhere, including the Cilica app. Sign in again with your new password."
       >
-        <NextCard>
-          <p>
-            <strong>Nothing changed for your notes.</strong> They're encrypted
-            the same way, and your devices and recovery key still unlock them.
-          </p>
-        </NextCard>
+        <EncryptionNote />
         <Button
           variant="primary"
           onClick={() => navigate("/signin", { replace: true })}
@@ -193,17 +216,19 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
     return (
       <RequestLink
         title="This link has expired"
-        lead="Reset links work once and expire after 1 hour. Send yourself a new one and use it soon."
+        lead={
+          welcome
+            ? "Invite links work once and expire after 7 days. Send yourself a new one to choose your password."
+            : "Reset links work once and expire after 1 hour. Send yourself a new one and use it soon."
+        }
         art="hourglass"
       />
     );
   }
 
-  const strength = passwordHint(password);
-
   const submit = async () => {
     if (!strength.ok) {
-      setFieldError("Use at least 10 characters for your password.");
+      setFieldError(strength.text);
       return;
     }
     setBusy(true);
@@ -222,8 +247,12 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
 
   return (
     <Step
-      title="Choose a new password"
-      lead="Changing it signs you out everywhere, so you'll sign in again with the new one."
+      title={welcome ? "Choose a password" : "Choose a new password"}
+      lead={
+        welcome
+          ? `Welcome to ${server.name}. Choose a password to finish setting up your account.`
+          : "Changing it signs you out everywhere, so you'll sign in again with the new one."
+      }
       art="lock"
     >
       <Notice>{error}</Notice>
@@ -238,15 +267,17 @@ export function ResetPasswordPage({ params }: { params: URLSearchParams }) {
             setFieldError(null);
           }}
           error={fieldError}
-          hint={<PasswordMeter password={password} />}
+          hint={<PasswordMeter check={strength} />}
         />
         <Button type="submit" variant="primary" loading={busy}>
-          Change password
+          {welcome ? "Set password" : "Change password"}
         </Button>
       </Form>
-      <div className="form-after">
-        <EncryptionNote />
-      </div>
+      {!welcome && (
+        <div className="form-after">
+          <EncryptionNote />
+        </div>
+      )}
     </Step>
   );
 }

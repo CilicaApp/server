@@ -68,7 +68,7 @@ describe("master key rotation", () => {
     const { services } = before;
     const secrets = await authSecrets(services.config.masterKey);
     const owner = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Earlier build", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Earlier build", sendInvite: false },
       SYSTEM,
     );
     const labelled = {
@@ -149,7 +149,7 @@ describe("master key rotation", () => {
       ),
     });
     const owner = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Owner", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Owner", sendInvite: false },
       SYSTEM,
     );
     const taskId = Bun.randomUUIDv7();

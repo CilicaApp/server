@@ -19,6 +19,7 @@ import {
   random,
   signingKey,
 } from "./support/client-keys.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const { services, request } = await createTestServer();
 afterAll(() => services.close());
@@ -36,17 +37,18 @@ async function accountWithKeys() {
   const email = uniqueEmail();
   const userId = (
     await services.accounts.provision(
-      { email, name: "Start over", password: PASSWORD },
+      {
+        email,
+        name: "Start over",
+        password: (await registerPassword(request, PASSWORD)).value,
+      },
       SYSTEM,
     )
   ).id;
   const signIn = async () =>
-    (
-      await request("/api/auth/sign-in/email", {
-        method: "POST",
-        json: { email, password: PASSWORD },
-      })
-    ).headers.get("set-auth-token")!;
+    (await signInWithPassword(request, email, PASSWORD)).headers.get(
+      "set-auth-token",
+    )!;
   const token = await signIn();
   const key = await signingKey();
   const first = await certifiedDevice(userId, key, "Lost Mac");

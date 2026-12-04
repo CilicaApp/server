@@ -2,14 +2,19 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { DESKTOP_CLIENT_ID } from "../src/auth/auth.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const { services, request } = await createTestServer();
 afterAll(() => services.close());
 
 /** Creates a verified account with a password, the way first-run setup does. */
-function provisionAccount(email: string, password: string) {
+async function provisionAccount(email: string, password: string) {
   return services.accounts.provision(
-    { email, name: "Test person", password },
+    {
+      email,
+      name: "Test person",
+      password: (await registerPassword(request, password)).value,
+    },
     SYSTEM,
   );
 }
@@ -20,7 +25,7 @@ describe("sign-up policy", () => {
       method: "POST",
       json: {
         email: uniqueEmail(),
-        password: "correct horse battery",
+        password: (await registerPassword(request)).value,
         name: "A",
       },
     });
@@ -40,7 +45,7 @@ describe("sign-up policy", () => {
       method: "POST",
       json: {
         email: uniqueEmail(),
-        password: "correct horse battery",
+        password: (await registerPassword(request)).value,
         name: "A",
       },
     });
@@ -49,7 +54,7 @@ describe("sign-up policy", () => {
       method: "POST",
       json: {
         email: "someone@elsewhere.org",
-        password: "correct horse battery",
+        password: (await registerPassword(request)).value,
         name: "B",
       },
     });
@@ -90,10 +95,7 @@ describe("desktop sign-in through device authorization", () => {
     expect((await body(pending)).error).toBe("authorization_pending");
 
     // The person signs in in the browser and approves the code
-    const signIn = await request("/api/auth/sign-in/email", {
-      method: "POST",
-      json: { email, password: "correct horse battery" },
-    });
+    const signIn = await signInWithPassword(request, email);
     expect(signIn.status).toBe(200);
     const cookie = signIn.headers
       .getSetCookie()

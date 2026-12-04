@@ -15,6 +15,7 @@ import {
   planInputSchema,
 } from "../src/plans/plan-admin.ts";
 import { createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const server = await createTestServer({
   CILICA_WEBHOOKS_ALLOW_PRIVATE: "true",
@@ -55,9 +56,10 @@ async function entriesFor(targetId: string) {
 describe("an audited change and its entry commit together", () => {
   test("provisioning an account", async () => {
     const email = uniqueEmail();
+    const password = (await registerPassword(request)).value;
     await withFailingAudit("account.create", () =>
       services.accounts.provision(
-        { email, name: "Never made", password: "correct horse battery" },
+        { email, name: "Never made", password },
         SYSTEM,
       ),
     );
@@ -67,7 +69,7 @@ describe("an audited change and its entry commit together", () => {
 
     // And when it works, both are there
     const made = await services.accounts.provision(
-      { email, name: "Made", sendSignInLink: false },
+      { email, name: "Made", sendInvite: false },
       SYSTEM,
     );
     expect((await entriesFor(made.id)).map((row) => row.action)).toContain(
@@ -79,13 +81,14 @@ describe("an audited change and its entry commit together", () => {
     const email = uniqueEmail();
     const password = "correct horse battery";
     const { id } = await services.accounts.provision(
-      { email, name: "Signed in", password },
+      {
+        email,
+        name: "Signed in",
+        password: (await registerPassword(request, password)).value,
+      },
       SYSTEM,
     );
-    await request("/api/auth/sign-in/email", {
-      method: "POST",
-      json: { email, password },
-    });
+    await signInWithPassword(request, email, password);
     const sessionsOf = () =>
       db.select().from(session).where(eq(session.userId, id));
     expect((await sessionsOf()).length).toBe(1);
@@ -100,7 +103,7 @@ describe("an audited change and its entry commit together", () => {
 
   test("resending a verification email", async () => {
     const { id } = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Unverified", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Unverified", sendInvite: false },
       SYSTEM,
     );
     await withFailingAudit("account.resend_verification", () =>
@@ -130,7 +133,7 @@ describe("an audited change and its entry commit together", () => {
 
     // Granting and revoking
     const person = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Holder", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Holder", sendInvite: false },
       SYSTEM,
     );
     const grant = entitlementInputSchema.parse({

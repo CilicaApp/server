@@ -4,6 +4,7 @@ import { loopbackRedirect } from "../src/auth/desktop-sign-in.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { safeNextPath } from "../src/web/paths.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 // Capture everything the server writes, at the most verbose level
 const lines: string[] = [];
@@ -38,13 +39,14 @@ const REDIRECT = "http://127.0.0.1:53682/callback";
 async function browserPerson() {
   const email = uniqueEmail("desktop");
   const user = await services.accounts.provision(
-    { email, name: "Test person", password: PASSWORD },
+    {
+      email,
+      name: "Test person",
+      password: (await registerPassword(request, PASSWORD)).value,
+    },
     SYSTEM,
   );
-  const signIn = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    json: { email, password: PASSWORD },
-  });
+  const signIn = await signInWithPassword(request, email, PASSWORD);
   expect(signIn.status).toBe(200);
   const cookie = signIn.headers
     .getSetCookie()

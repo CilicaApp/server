@@ -10,6 +10,7 @@ import {
   type SigningKey,
   signingKey,
 } from "./support/client-keys.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const { services, request } = await createTestServer();
 afterAll(() => services.close());
@@ -24,10 +25,7 @@ let tokenA: string;
 
 /** Signs in and returns a fresh bearer token (a new session each time). */
 async function signIn(): Promise<string> {
-  const response = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    json: { email, password: PASSWORD },
-  });
+  const response = await signInWithPassword(request, email, PASSWORD);
   return response.headers.get("set-auth-token")!;
 }
 
@@ -47,7 +45,11 @@ beforeAll(async () => {
   email = uniqueEmail();
   userId = (
     await services.accounts.provision(
-      { email, name: "Keys", password: PASSWORD },
+      {
+        email,
+        name: "Keys",
+        password: (await registerPassword(request, PASSWORD)).value,
+      },
       SYSTEM,
     )
   ).id;
@@ -131,76 +133,38 @@ describe("first device", () => {
 });
 
 describe("adding a device", () => {
-  test("an existing device approves a new one, which then collects its sealed keys", async () => {
+  test("a new device signs in, registers itself with keys it unlocked, and can be removed", async () => {
     const tokenB = await signIn();
     const deviceB = await certifiedDevice(userId, accountKey, "Second Mac");
-    const { id, signPk, encPk, name, platform } = deviceB.json;
+    const { id } = deviceB.json;
 
-    // The new device asks to join
-    const asked = await body(
-      await api("/devices/approvals", tokenB, {
-        method: "POST",
-        json: { id, name, platform, signPk, encPk },
-      }),
+    // Signed in but not yet a device
+    expect((await api("/devices/current", tokenB, { device: id })).status).toBe(
+      403,
     );
-    expect(
-      (await body(await api(`/devices/approvals/${asked.id}/result`, tokenB)))
-        .status,
-    ).toBe("pending");
 
     // A certificate signed by the wrong key is refused
     const stranger = await signingKey();
     const forged = await certifiedDevice(userId, stranger);
-    const refused = await api(
-      `/devices/approvals/${asked.id}/approve`,
-      tokenA,
-      {
-        method: "POST",
-        device: deviceA.json.id,
-        json: {
-          sealedAccountKeys: b64(random(96)),
-          certificate: forged.json.certificate,
-          certifiedAtMs: forged.json.certifiedAtMs,
-        },
-      },
-    );
+    const refused = await api("/devices/recovered", tokenB, {
+      method: "POST",
+      json: forged.json,
+    });
     expect(refused.status).toBe(400);
 
-    // The existing device sees and approves it
-    const pending = await body(
-      await api("/devices/approvals", tokenA, { device: deviceA.json.id }),
-    );
-    expect(pending.approvals.map((row: { id: string }) => row.id)).toContain(
-      asked.id,
-    );
-    const sealed = random(96);
-    const approved = await api(
-      `/devices/approvals/${asked.id}/approve`,
-      tokenA,
-      {
-        method: "POST",
-        device: deviceA.json.id,
-        json: {
-          sealedAccountKeys: b64(sealed),
-          certificate: deviceB.json.certificate,
-          certifiedAtMs: deviceB.json.certifiedAtMs,
-        },
-      },
-    );
-    expect(approved.status).toBe(200);
-
-    // The new device collects the sealed keys once, and is now a device
-    const result = await body(
-      await api(`/devices/approvals/${asked.id}/result`, tokenB),
-    );
-    expect(result.status).toBe("approved");
-    expect(result.sealedAccountKeys).toBe(b64(sealed));
-    // A lost answer can be fetched again
+    // Holding the account key, it certifies itself and becomes a device on this session
+    const registered = await api("/devices/recovered", tokenB, {
+      method: "POST",
+      json: deviceB.json,
+    });
+    expect(registered.status).toBe(201);
     expect(
-      (await body(await api(`/devices/approvals/${asked.id}/result`, tokenB)))
-        .status,
-    ).toBe("approved");
+      await body(await api("/devices/current", tokenB, { device: id })),
+    ).toEqual({ id });
     expect((await api("/spaces", tokenB, { device: id })).status).toBe(200);
+
+    // Device approval is gone
+    expect((await api("/devices/approvals", tokenA)).status).toBe(404);
 
     // Removing it ends its session
     expect(
@@ -348,32 +312,7 @@ describe("signing in again on a device", () => {
   });
 });
 
-describe("approval requests", () => {
-  test("the asking device can cancel, and registered devices can't ask again", async () => {
-    const token = await signIn();
-    const fresh = await certifiedDevice(userId, accountKey, "Spare");
-    const { id, name, platform, signPk, encPk } = fresh.json;
-    const asked = await body(
-      await api("/devices/approvals", token, {
-        method: "POST",
-        json: { id, name, platform, signPk, encPk },
-      }),
-    );
-    expect(
-      (await api(`/devices/approvals/${asked.id}`, token, { method: "DELETE" }))
-        .status,
-    ).toBe(204);
-    expect(
-      (await api(`/devices/approvals/${asked.id}/result`, token)).status,
-    ).toBe(404);
-
-    const again = await api("/devices/approvals", token, {
-      method: "POST",
-      json: { id: deviceA.json.id, name, platform, signPk, encPk },
-    });
-    expect(again.status).toBe(409);
-  });
-
+describe("recovery keys", () => {
   test("a new recovery key is stored even when none existed", async () => {
     await services.db.primary.execute(
       `DELETE FROM recovery_wrap WHERE user_id = '${userId}'`,

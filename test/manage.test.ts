@@ -6,6 +6,7 @@ import { webhookDelivery } from "../src/db/schema/index.ts";
 import type { Scope } from "../src/manage/scopes.ts";
 import { entitlementInputSchema } from "../src/plans/plan-admin.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const server = await createTestServer({
   CILICA_WEBHOOKS_ALLOW_PRIVATE: "true",
@@ -127,7 +128,7 @@ describe("operations", () => {
     const email = uniqueEmail("buyer");
     const created = await manage("/accounts", {
       method: "POST",
-      json: { email, name: "Buyer", sendSignInLink: false },
+      json: { email, name: "Buyer", sendInvite: false },
     });
     expect(created.status).toBe(201);
     const { id } = await body(created);
@@ -159,7 +160,7 @@ describe("operations", () => {
       manage("/accounts", {
         method: "POST",
         headers: { "idempotency-key": `create-${email}` },
-        json: { email, name: "Once", sendSignInLink: false },
+        json: { email, name: "Once", sendInvite: false },
       });
     const first = await body(await send());
     const second = await send();
@@ -170,7 +171,7 @@ describe("operations", () => {
     const mismatch = await manage("/accounts", {
       method: "POST",
       headers: { "idempotency-key": `create-${email}` },
-      json: { email: uniqueEmail(), name: "Other", sendSignInLink: false },
+      json: { email: uniqueEmail(), name: "Other", sendInvite: false },
     });
     expect(mismatch.status).toBe(409);
   });
@@ -182,7 +183,7 @@ describe("operations", () => {
       SYSTEM,
     );
     const target = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Gone", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Gone", sendInvite: false },
       SYSTEM,
     );
     expect(
@@ -225,13 +226,15 @@ describe("admin dashboard door", () => {
   async function signIn(role: "owner" | "support" | "user") {
     const email = uniqueEmail(role);
     await services.accounts.provision(
-      { email, name: role, password: "correct horse battery", role },
+      {
+        email,
+        name: role,
+        password: (await registerPassword(request)).value,
+        role,
+      },
       SYSTEM,
     );
-    const response = await request("/api/auth/sign-in/email", {
-      method: "POST",
-      json: { email, password: "correct horse battery" },
-    });
+    const response = await signInWithPassword(request, email);
     return {
       email,
       cookie: response.headers
@@ -284,7 +287,7 @@ describe("admin dashboard door", () => {
       `UPDATE "user" SET two_factor_enabled = true WHERE email = '${owner.email}'`,
     );
     const target = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Target", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Target", sendInvite: false },
       SYSTEM,
     );
 
@@ -319,7 +322,7 @@ describe("handing out power", () => {
             email: uniqueEmail(role),
             name: role,
             role,
-            sendSignInLink: false,
+            sendInvite: false,
           },
         },
         writer,
@@ -332,7 +335,7 @@ describe("handing out power", () => {
       "/accounts",
       {
         method: "POST",
-        json: { email, name: "Plain", role: "user", sendSignInLink: false },
+        json: { email, name: "Plain", role: "user", sendInvite: false },
       },
       writer,
     );
@@ -354,7 +357,7 @@ describe("handing out power", () => {
           email: uniqueEmail("support"),
           name: "Support",
           role: "support",
-          sendSignInLink: false,
+          sendInvite: false,
         },
       },
       manager,
@@ -372,7 +375,7 @@ describe("handing out power", () => {
         email: uniqueEmail("owner"),
         name: "Owner",
         role: "owner",
-        sendSignInLink: false,
+        sendInvite: false,
       },
       SYSTEM,
     );
@@ -402,7 +405,7 @@ describe("handing out power", () => {
 
     // Everyone else's accounts are still accounts:write's to change
     const person = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Person", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Person", sendInvite: false },
       SYSTEM,
     );
     expect(
@@ -513,7 +516,7 @@ describe("webhooks", () => {
       method: "POST",
       json: {
         email: selfEmail,
-        password: "correct horse battery",
+        password: (await registerPassword(request)).value,
         name: "Self",
       },
     });
@@ -524,7 +527,7 @@ describe("webhooks", () => {
     const apiEmail = uniqueEmail("api");
     const made = await manage("/accounts", {
       method: "POST",
-      json: { email: apiEmail, name: "Api", sendSignInLink: false },
+      json: { email: apiEmail, name: "Api", sendInvite: false },
     });
     expect(made.status).toBe(201);
 
@@ -574,7 +577,8 @@ describe("first-run setup", () => {
       },
     });
     expect(wrong.status).toBe(403);
-    const made = await request("/api/setup", {
+    // A password in the clear is refused; the setup page sends an OPAQUE registration
+    const plain = await request("/api/setup", {
       method: "POST",
       json: {
         code,
@@ -583,7 +587,23 @@ describe("first-run setup", () => {
         password: "a long enough password",
       },
     });
+    expect(plain.status).toBe(400);
+    const email = uniqueEmail("owner");
+    const made = await request("/api/setup", {
+      method: "POST",
+      json: {
+        code,
+        email,
+        name: "Owner",
+        password: (await registerPassword(request, "a long enough password"))
+          .value,
+      },
+    });
     expect(made.status).toBe(201);
+    expect(
+      (await signInWithPassword(request, email, "a long enough password"))
+        .status,
+    ).toBe(200);
     expect((await body(await request("/api/setup"))).needed).toBeFalse();
     const again = await request("/api/setup", {
       method: "POST",
@@ -605,7 +625,7 @@ describe("deleting accounts", () => {
       `UPDATE "user" SET role = 'user' WHERE role = 'owner'`,
     );
     const first = await services.accounts.provision(
-      { email: uniqueEmail("owner"), name: "First", sendSignInLink: false },
+      { email: uniqueEmail("owner"), name: "First", sendInvite: false },
       SYSTEM,
     );
     await services.accounts.update(first.id, { role: "owner" }, SYSTEM);
@@ -617,7 +637,7 @@ describe("deleting accounts", () => {
 
     // With a second owner the first can go, and then the second is the last
     const second = await services.accounts.provision(
-      { email: uniqueEmail("owner"), name: "Second", sendSignInLink: false },
+      { email: uniqueEmail("owner"), name: "Second", sendInvite: false },
       SYSTEM,
     );
     await services.accounts.update(second.id, { role: "owner" }, SYSTEM);
@@ -631,7 +651,7 @@ describe("deleting accounts", () => {
 
   test("an organisation's only owner can't be deleted", async () => {
     const person = await services.accounts.provision(
-      { email: uniqueEmail(), name: "Org owner", sendSignInLink: false },
+      { email: uniqueEmail(), name: "Org owner", sendInvite: false },
       SYSTEM,
     );
     const org = await services.organizations.create(

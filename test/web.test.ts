@@ -1,6 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { PAGE_CSP, WebPages } from "../src/web/pages.ts";
-import { PAGE_PATHS, safeNextPath, withNext } from "../src/web/paths.ts";
+import {
+  mayOpenWebBuild,
+  PAGE_PATHS,
+  safeNextPath,
+  withNext,
+} from "../src/web/paths.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { createTestServer, uniqueEmail } from "./harness.ts";
 
@@ -27,10 +32,11 @@ describe("account pages", () => {
 
   test("the CSP forbids framing and anything not from this origin", () => {
     expect(PAGE_CSP).toContain("default-src 'none'");
-    expect(PAGE_CSP).toContain("script-src 'self'");
+    expect(PAGE_CSP).toContain("script-src 'self' 'wasm-unsafe-eval'");
     expect(PAGE_CSP).toContain("frame-ancestors 'none'");
     expect(PAGE_CSP).not.toContain("unsafe-inline");
-    expect(PAGE_CSP).not.toContain("unsafe-eval");
+    // WebAssembly may compile (OPAQUE); JavaScript may never be evaluated from text
+    expect(PAGE_CSP).not.toContain("'unsafe-eval'");
   });
 
   test("pages have no inline scripts or styles, and their assets load from this origin", async () => {
@@ -143,6 +149,16 @@ describe("return paths after signing in", () => {
     expect(safeNextPath("/signed-in")).toBeNull();
     expect(safeNextPath("/device/../api/auth/sign-out")).toBeNull();
     expect(safeNextPath(`/device?${"a".repeat(600)}`)).toBeNull();
+  });
+
+  test("a sign-in hands its unlock secret over wherever it can end in the web build", () => {
+    // No next goes to the server's root, which opens the web editor
+    expect(mayOpenWebBuild(null)).toBe(true);
+    expect(mayOpenWebBuild("/app")).toBe(true);
+    expect(mayOpenWebBuild("/unlock?relay=abc")).toBe(true);
+    expect(mayOpenWebBuild("/device?user_code=ABCD")).toBe(false);
+    expect(mayOpenWebBuild("/desktop-sign-in")).toBe(false);
+    expect(mayOpenWebBuild("/start-over")).toBe(false);
   });
 
   test("withNext only carries safe values", () => {

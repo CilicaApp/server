@@ -18,17 +18,32 @@ import {
   twoFactor,
   user,
 } from "../db/schema/index.ts";
+import type { EmailOutbox } from "../email/outbox.ts";
+import type { EmailTemplates } from "../email/templates.ts";
 import { HttpError } from "../http/errors.ts";
+
+/** How long the link to choose a password lasts for someone an admin added. */
+const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 24 random bytes as base64url, for one-use links. */
+function randomToken(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString(
+    "base64url",
+  );
+}
 
 /** What's needed to create an account on someone's behalf. */
 export interface ProvisionInput {
   email: string;
   name: string;
-  /** Set only for first-run setup. Everyone else chooses their own through the emailed link. */
+  /**
+   * Set only for first-run setup: the OPAQUE registration the setup page made (`OpaquePasswords`),
+   * never a password. Everyone else chooses their own through the emailed link.
+   */
   password?: string;
   role?: AdminRole | "user";
-  /** Email a sign-in link so the person can get in and set things up. Default true. */
-  sendSignInLink?: boolean;
+  /** Email a link to choose a password, so the person can sign in. Default true. */
+  sendInvite?: boolean;
 }
 
 /**
@@ -43,6 +58,8 @@ export class Accounts {
     private readonly db: Database,
     private readonly auth: Auth,
     private readonly audit: AuditLog,
+    private readonly outbox: EmailOutbox,
+    private readonly templates: EmailTemplates,
   ) {}
 
   /** Creates an account, bypassing the public sign-up policy. Throws 409 if the email is taken. */
@@ -96,14 +113,28 @@ export class Accounts {
       }),
     );
 
-    // Then email the sign-in link
-    if (input.sendSignInLink !== false && !input.password) {
-      await this.auth.api.signInMagicLink({
-        body: { email, callbackURL: "/signed-in" },
-        headers: new Headers(),
-      });
-    }
+    // Then email a link to choose a password
+    if (input.sendInvite !== false && !input.password)
+      await this.sendInvite(created.id, email);
     return created;
+  }
+
+  /**
+   * Emails someone an admin added a link to choose their password. It's a password reset link
+   * that lasts a week; choosing the password also confirms the email (`onPasswordReset`).
+   */
+  async sendInvite(userId: string, email: string): Promise<void> {
+    const ctx = await this.auth.$context;
+    const token = randomToken();
+    await ctx.internalAdapter.createVerificationValue({
+      identifier: `reset-password:${token}`,
+      value: userId,
+      expiresAt: new Date(Date.now() + INVITE_MS),
+    });
+    const url = new URL("/reset-password", ctx.baseURL);
+    url.searchParams.set("token", token);
+    url.searchParams.set("welcome", "1");
+    await this.outbox.send(await this.templates.welcome(email, url.href));
   }
 
   /** Suspends an account and signs it out everywhere. Its data stays until someone deletes it. */

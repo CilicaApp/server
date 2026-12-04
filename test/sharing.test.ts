@@ -26,6 +26,7 @@ import {
   signingKey,
   type SigningKey,
 } from "./support/client-keys.ts";
+import { registerPassword } from "./support/passwords.ts";
 
 const server = await createTestServer();
 const { services, request } = server;
@@ -691,7 +692,11 @@ describe("invites", () => {
     const spaceId = await share(owner);
     const email = uniqueEmail("no-keys");
     await services.accounts.provision(
-      { email, name: "No keys yet", password: "correct horse battery" },
+      {
+        email,
+        name: "No keys yet",
+        password: (await registerPassword(request)).value,
+      },
       SYSTEM,
     );
     sent.length = 0;
@@ -827,7 +832,7 @@ describe("finding people in your organisations", () => {
       {
         email: setting,
         name: `Mara ${tag} setting up`,
-        password: "correct horse battery",
+        password: (await registerPassword(request)).value,
       },
       SYSTEM,
     );
@@ -1310,7 +1315,7 @@ describe("removing a device rotates the account keys", () => {
       generation: 0,
     });
 
-    // The same statement can't be replayed, and an approval can't certify with the old key
+    // The same statement can't be replayed
     expect(
       (await me.api("/keys/rotate", { method: "POST", json: rotation })).status,
     ).toBe(400);

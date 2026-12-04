@@ -229,7 +229,7 @@ export class HttpApp {
       app.route("/", this.adminPages.routes());
     }
 
-    // Account pages people see in a browser: sign in, device approval, password reset, link landing
+    // Account pages people see in a browser: sign in, device sign-in, password reset, link landing
     // While the server has no owner, its root leads to first-run setup on the dashboard
     const adminOrigin = config.adminOrigin;
     const setup = new Setup(services);

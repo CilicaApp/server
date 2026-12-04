@@ -137,6 +137,28 @@ export const passkeyUnlock = pgTable(
 );
 
 /**
+ * Password unlock (crypto.md §20): the account bundle sealed to an X25519 key derived from the
+ * export key of the person's OPAQUE password, with a certificate signed by the account signing key.
+ * Only someone who knows the password can derive that key; the server never sees the password or
+ * the key. At most one per account. Resetting the password deletes it.
+ */
+export const passwordUnlock = pgTable("password_unlock", {
+  userId: text()
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  /** The X25519 password key the certificate names. */
+  publicKey: bytes().notNull(),
+  /** 120 bytes, signed by the account signing key of `generation`. */
+  certificate: bytes().notNull(),
+  /** The account bundle HPKE-sealed to `publicKey`. */
+  wrap: bytes().notNull(),
+  /** The account key generation the certificate and wrap belong to. */
+  generation: integer().notNull(),
+  createdAt: createdAt(),
+  lastUsedAt: timestamp({ withTimezone: true }),
+});
+
+/**
  * A key relay (crypto.md §18): an account bundle passed between the desktop app and a browser on
  * the same person's computer, encrypted under a secret that never reaches the server. It lives
  * for ten minutes.
@@ -187,40 +209,6 @@ export const device = pgTable(
     revokedAt: timestamp({ withTimezone: true }),
   },
   (table) => [index().on(table.userId), uniqueIndex().on(table.sessionId)],
-);
-
-/**
- * A new device asking to join an account (plan §6, "Adding a device"). An existing device approves
- * it by sending the account keys sealed to the new device (crypto.md §2) and a certificate for it.
- * The server only relays; it can open neither.
- */
-export const deviceApproval = pgTable(
-  "device_approval",
-  {
-    id: uuid()
-      .primaryKey()
-      .$defaultFn(() => Bun.randomUUIDv7()),
-    userId: text()
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
-    deviceId: uuid().notNull(),
-    name: text().notNull(),
-    platform: text().notNull(),
-    signPk: bytes().notNull(),
-    encPk: bytes().notNull(),
-    /** The session of the new device, which will become the device's session once approved. */
-    sessionId: text().notNull(),
-    status: text({ enum: ["pending", "approved", "denied"] })
-      .notNull()
-      .default("pending"),
-    sealedAccountKeys: bytes(),
-    certificate: bytes(),
-    certifiedAtMs: bigint({ mode: "number" }),
-    approvedBy: uuid(),
-    expiresAt: timestamp({ withTimezone: true }).notNull(),
-    createdAt: createdAt(),
-  },
-  (table) => [index().on(table.userId, table.status)],
 );
 
 // ---------- Spaces ---------- //

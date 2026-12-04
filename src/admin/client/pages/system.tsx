@@ -230,7 +230,7 @@ function lanes(system: SystemInfo, overview: Overview | null): Lane[] {
       icon: "mail",
       status: overview?.setUp.email ? "healthy" : "not_set_up",
       measure: overview?.setUp.email ? "sending" : "not set up",
-      facts: [["Sends", "Sign-in links, confirmations and password resets"]],
+      facts: [["Sends", "Invites, confirmations and password resets"]],
       settings: { label: "Open email settings", path: "/admin/settings#email" },
     },
     {

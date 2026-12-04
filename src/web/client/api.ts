@@ -2,15 +2,25 @@
  * Talks to the server from the account pages: Better Auth under `/api/auth` and the public
  * capabilities document. Plain `fetch`, same origin, cookies only. Every failure becomes an
  * `ApiError` whose message is written for people.
+ *
+ * Passwords never leave the browser: signing in and choosing a password run OPAQUE (RFC 9807)
+ * against `/api/auth/opaque/*`, and Better Auth only ever sees a one-time proof or a registration.
  */
+import * as opaque from "@serenity-kit/opaque";
 import { startAuthentication, WebAuthnError } from "@simplewebauthn/browser";
+import { mayOpenWebBuild } from "../paths.ts";
+import type { PasswordRules } from "./password-rules.ts";
 
 // ---------- Types ---------- //
 
 /** The parts of the capabilities document the pages use. */
 export interface Capabilities {
   name: string;
-  signIn: { password: boolean; magicLink: boolean; passkey: boolean };
+  signIn: {
+    password: boolean;
+    passkey: boolean;
+    passwordRules?: PasswordRules;
+  };
   signUp: "open" | "invite" | "domains" | "closed";
   links: { privacy?: string; support?: string };
 }
@@ -60,8 +70,9 @@ const MESSAGES: Record<string, string> = {
     "That doesn't look like an email address. Check it and try again.",
   EMAIL_NOT_VERIFIED:
     "Confirm your email address first. Open the link we emailed you.",
-  PASSWORD_TOO_SHORT: "Use at least 10 characters for your password.",
-  PASSWORD_TOO_LONG: "That password is too long. Use 256 characters or fewer.",
+  PASSWORD_NOT_PROTECTED: "This page is out of date. Reload it and try again.",
+  TOO_MANY_PASSWORD_ATTEMPTS:
+    "Too many sign-in attempts for this account. Wait 15 minutes, or reset your password.",
   USER_ALREADY_EXISTS:
     "There's already an account with this email. Sign in instead.",
   USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL:
@@ -131,8 +142,8 @@ export async function request<T>(
     response.status === 204 ? null : await response.json().catch(() => null);
   if (response.ok) return data as T;
 
-  // Rate limits get their own plain answer
-  if (response.status === 429) {
+  // Rate limits get their own plain answer, unless it's the per-account password limit
+  if (response.status === 429 && data?.code !== "TOO_MANY_PASSWORD_ATTEMPTS") {
     throw new ApiError(
       "Too many attempts. Wait a minute, then try again.",
       429,
@@ -194,35 +205,130 @@ export async function getSession(): Promise<SessionUser | null> {
   return data?.user ?? null;
 }
 
-/** Signs in with an email and password. Two-factor accounts need `verifyTotp` next. */
-export async function signInWithPassword(
-  email: string,
-  password: string,
-): Promise<SignInResult> {
-  const data = await auth<{ twoFactorRedirect?: boolean }>("/sign-in/email", {
-    method: "POST",
-    body: { email, password },
-  });
-  return data?.twoFactorRedirect ? "two-factor" : "signed-in";
-}
+/**
+ * Where a password sign-in leaves OPAQUE's export key for the web build, which opens the
+ * account's password wrap with it (crypto.md §20). It never goes to the server.
+ */
+const PASSWORD_UNLOCK_KEY = "cilica.password-unlock";
 
-/** Emails a one-time sign-in link that lands on `callbackURL`. */
-export async function sendSignInLink(
-  email: string,
-  callbackURL: string,
-  errorCallbackURL: string,
-): Promise<void> {
-  await auth("/sign-in/magic-link", {
-    method: "POST",
-    body: { email, callbackURL, errorCallbackURL },
-  });
+/**
+ * Where a passkey sign-in leaves the passkey's PRF output for the web build, which opens the
+ * account's passkey wrap with it (crypto.md §11). It never goes to the server.
+ */
+const PASSKEY_UNLOCK_KEY = "cilica.passkey-unlock";
+
+/**
+ * Leaves a sign-in's secret in this tab's session storage for the web build, which moves it into
+ * memory as it starts and ignores one more than two minutes old. Without storage, the web build
+ * asks to unlock another way.
+ */
+function leaveForWebBuild(key: string, value: Record<string, unknown>): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ...value, at: Date.now() }));
+  } catch {
+    // Storage is off in this browser
+  }
 }
 
 /**
- * Where a passkey sign-in leaves the passkey's PRF output for the web build, which reads it once,
- * deletes it and ignores it after 2 minutes (crypto.md §11). It never goes to the server.
+ * Removes any secret a sign-in left that the web build never picked up, as these pages start (a
+ * sign-in that ended somewhere else, such as the page pointing to the desktop app), so it doesn't
+ * stay where the browser's session restore writes to disk. These pages never use them.
  */
-const PASSKEY_UNLOCK_KEY = "cilica.passkey-unlock";
+export function clearSignInSecrets(): void {
+  try {
+    sessionStorage.removeItem(PASSWORD_UNLOCK_KEY);
+    sessionStorage.removeItem(PASSKEY_UNLOCK_KEY);
+  } catch {
+    // Storage is off in this browser
+  }
+}
+
+/**
+ * Proves the password with OPAQUE and returns the one-time proof the server answers with, plus
+ * the export key. The password itself never leaves this browser. The proof goes wherever Better
+ * Auth asks for a password (signing in, two-factor setup) and works once, for 2 minutes.
+ */
+export async function passwordProof(
+  email: string,
+  password: string,
+): Promise<{ proof: string; exportKey: string }> {
+  await opaque.ready;
+
+  // First message: the server answers even for unknown emails, so this says nothing about them
+  const start = opaque.client.startLogin({ password });
+  const { loginId, loginResponse } = await auth<{
+    loginId: string;
+    loginResponse: string;
+  }>("/opaque/login", {
+    method: "POST",
+    body: { email, startLoginRequest: start.startLoginRequest },
+  });
+
+  // This browser finds out on its own when the password is wrong
+  const finished = opaque.client.finishLogin({
+    clientLoginState: start.clientLoginState,
+    loginResponse,
+    password,
+  });
+  if (!finished)
+    throw new ApiError(
+      MESSAGES.INVALID_EMAIL_OR_PASSWORD!,
+      401,
+      "INVALID_EMAIL_OR_PASSWORD",
+    );
+
+  // Last message, answered with the proof Better Auth takes in place of the password
+  const { proof } = await auth<{ proof: string }>("/opaque/login/finish", {
+    method: "POST",
+    body: { loginId, finishLoginRequest: finished.finishLoginRequest },
+  });
+  return { proof, exportKey: finished.exportKey };
+}
+
+/**
+ * Signs in with an email and password. Two-factor accounts need `verifyTotp` next. When the
+ * sign-in can end in the web build (see `mayOpenWebBuild`), the export key is left for it, so the
+ * password unlocks notes too, with no second prompt.
+ */
+export async function signInWithPassword(
+  email: string,
+  password: string,
+  next: string | null = null,
+): Promise<SignInResult> {
+  const { proof, exportKey } = await passwordProof(email, password);
+  const data = await auth<{ twoFactorRedirect?: boolean }>("/sign-in/email", {
+    method: "POST",
+    body: { email, password: proof },
+  });
+
+  // Hand the export key to the web build
+  if (mayOpenWebBuild(next))
+    leaveForWebBuild(PASSWORD_UNLOCK_KEY, { exportKey });
+  return data?.twoFactorRedirect ? "two-factor" : "signed-in";
+}
+
+/**
+ * Turns a new password into what the server stores in its place: an OPAQUE registration record,
+ * sent wherever Better Auth takes a password (sign-up, reset, first-run setup).
+ */
+export async function protectPassword(password: string): Promise<string> {
+  await opaque.ready;
+  const start = opaque.client.startRegistration({ password });
+  const { registrationId, registrationResponse } = await auth<{
+    registrationId: string;
+    registrationResponse: string;
+  }>("/opaque/register", {
+    method: "POST",
+    body: { registrationRequest: start.registrationRequest },
+  });
+  const { registrationRecord } = opaque.client.finishRegistration({
+    clientRegistrationState: start.clientRegistrationState,
+    registrationResponse,
+    password,
+  });
+  return `opaque$v1$${registrationId}$${registrationRecord}`;
+}
 
 /** The fixed PRF input every Cilica client asks a passkey to evaluate: SHA-256 of its label. */
 async function passkeyPrfInput(): Promise<ArrayBuffer> {
@@ -253,9 +359,9 @@ function prfOutput(results: AuthenticationExtensionsClientOutputs) {
 }
 
 /**
- * Signs in with a passkey through the browser's WebAuthn prompt. When `next` is the web build
- * (`/app` or `/unlock`), the same touch also asks the passkey for its PRF output and leaves it
- * in this tab's session storage, so unlocking needs no second touch. Better Auth only ever gets
+ * Signs in with a passkey through the browser's WebAuthn prompt. When the sign-in can end in the
+ * web build (see `mayOpenWebBuild`), the same touch also asks the passkey for its PRF output and
+ * leaves it for the web build, so unlocking needs no second touch. Better Auth only ever gets
  * the assertion, without extension results.
  */
 export async function signInWithPasskey(
@@ -264,8 +370,7 @@ export async function signInWithPasskey(
   const options = await auth<
     Parameters<typeof startAuthentication>[0]["optionsJSON"]
   >("/passkey/generate-authenticate-options");
-  const unlocks =
-    next !== null && (next.startsWith("/app") || next.startsWith("/unlock"));
+  const unlocks = mayOpenWebBuild(next);
 
   // SimpleWebAuthn passes extensions through untouched, so the PRF input can be raw bytes
   const optionsJSON = unlocks
@@ -303,22 +408,13 @@ export async function signInWithPasskey(
     body: { response: body },
   });
 
-  // Hand it to the web build once signed in. Without storage, it asks for a second touch
+  // Hand it to the web build once signed in
   const prf = unlocks ? prfOutput(clientExtensionResults) : null;
-  if (prf) {
-    try {
-      sessionStorage.setItem(
-        PASSKEY_UNLOCK_KEY,
-        JSON.stringify({
-          credentialId: response.id,
-          prf: base64url(prf),
-          at: Date.now(),
-        }),
-      );
-    } catch {
-      // Storage is off in this browser
-    }
-  }
+  if (prf)
+    leaveForWebBuild(PASSKEY_UNLOCK_KEY, {
+      credentialId: response.id,
+      prf: base64url(prf),
+    });
 }
 
 /** Finishes a two-factor sign-in with a code from an authenticator app. */
@@ -347,7 +443,11 @@ export async function signUp(input: {
   password: string;
   callbackURL: string;
 }): Promise<void> {
-  await auth("/sign-up/email", { method: "POST", body: input });
+  const password = await protectPassword(input.password);
+  await auth("/sign-up/email", {
+    method: "POST",
+    body: { ...input, password },
+  });
 }
 
 /** Sends the email confirmation link again. */
@@ -369,14 +469,17 @@ export async function requestPasswordReset(email: string): Promise<void> {
   });
 }
 
-/** Sets a new password with the token from a reset link. Signs the account out everywhere. */
+/**
+ * Sets a new password with the token from a reset link (or an admin's invite). Signs the account
+ * out everywhere; it doesn't sign anyone in.
+ */
 export async function resetPassword(
   token: string,
   newPassword: string,
 ): Promise<void> {
   await auth("/reset-password", {
     method: "POST",
-    body: { token, newPassword },
+    body: { token, newPassword: await protectPassword(newPassword) },
   });
 }
 

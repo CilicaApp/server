@@ -3,7 +3,12 @@
  */
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ApiError, type Capabilities, getCapabilities } from "./api.ts";
+import {
+  ApiError,
+  type Capabilities,
+  clearSignInSecrets,
+  getCapabilities,
+} from "./api.ts";
 import { DesktopSignInPage } from "./pages/DesktopSignIn.tsx";
 import { DevicePage } from "./pages/Device.tsx";
 import { GetTheAppPage } from "./pages/GetTheApp.tsx";
@@ -25,7 +30,7 @@ const TITLES: Record<string, (server: string) => string> = {
   "/desktop-sign-in": () => "Sign in to Cilica",
   "/forgot-password": () => "Reset your password",
   "/reset-password": () => "Choose a new password",
-  "/signed-in": (server) => `Signing in to ${server}`,
+  "/signed-in": (server) => `Email confirmed on ${server}`,
   "/get-the-app": () => "Open Cilica",
   "/app": () => "Cilica",
   "/unlock": () => "Unlock Cilica",
@@ -108,6 +113,9 @@ function App() {
     </ServerContext.Provider>
   );
 }
+
+// What a sign-in left for the web build is never for these pages
+clearSignInSecrets();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

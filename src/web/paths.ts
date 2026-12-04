@@ -66,3 +66,16 @@ export function withNext(
   const safe = safeNextPath(next);
   return safe ? `${path}?${new URLSearchParams({ next: safe })}` : path;
 }
+
+/** Return pages that are the web build, which unlocks with what a sign-in leaves it. */
+const WEB_BUILD_PATHS: ReadonlySet<string> = new Set(["/app", "/unlock"]);
+
+/**
+ * Whether signing in on the way to `next` (a value `safeNextPath` let through, or `null`) can end
+ * in the web build. No `next` goes to the server's root, which opens the web build for anyone it's
+ * open to, so that counts too.
+ */
+export function mayOpenWebBuild(next: string | null): boolean {
+  if (next === null) return true;
+  return WEB_BUILD_PATHS.has(new URL(next, BASE).pathname);
+}

@@ -8,7 +8,7 @@ import { PAGE_PATHS } from "./paths.ts";
 export { PAGE_CSP } from "./bundle.ts";
 
 /**
- * Serves the account pages people see in a browser: sign in, create account, device approval,
+ * Serves the account pages people see in a browser: sign in, create account, device sign-in,
  * password reset, where emailed links land, and "get the app" (one small React app in `client/`,
  * bundled by Bun's HTML import and relayed with strict headers by `HtmlBundle`).
  */

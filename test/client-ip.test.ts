@@ -9,6 +9,7 @@ import {
   ValkeyLimiter,
 } from "../src/limits/limiter.ts";
 import { createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 // ---------- Client address ---------- //
 
@@ -113,14 +114,16 @@ describe("Better Auth's view of the address", () => {
     const email = uniqueEmail();
     const password = "correct horse battery";
     const { id } = await services.accounts.provision(
-      { email, name: "Proxy test", password },
+      {
+        email,
+        name: "Proxy test",
+        password: (await registerPassword(request, password)).value,
+      },
       SYSTEM,
     );
 
     // The client fakes both the start of the chain and the server's own header
-    const response = await request("/api/auth/sign-in/email", {
-      method: "POST",
-      json: { email, password },
+    const response = await signInWithPassword(request, email, password, {
       headers: {
         "x-forwarded-for": "6.6.6.6, 203.0.113.9",
         "x-cilica-client-ip": "1.1.1.1",

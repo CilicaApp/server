@@ -277,3 +277,16 @@ export async function passkeyCertificate(
     await accountKey.sign(join("cilica/passkey-cert/v1", fields)),
   );
 }
+
+/** A password certificate (crypto.md §20) for a password key, signed by the account key. */
+export async function passwordCertificate(
+  accountKey: SigningKey,
+  accountId: string,
+  passwordPk: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fields = join(uuidBytes(accountId), passwordPk, be(Date.now(), 8));
+  return join(
+    fields,
+    await accountKey.sign(join("cilica/password-cert/v1", fields)),
+  );
+}

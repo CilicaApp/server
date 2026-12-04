@@ -6,6 +6,7 @@ import { PlanAdmin } from "./plans/plan-admin.ts";
 import { Webhooks } from "./webhooks/webhooks.ts";
 import { AuditLog } from "./audit/audit-log.ts";
 import { type Auth, createAuth } from "./auth/auth.ts";
+import { OpaquePasswords } from "./auth/opaque.ts";
 import { AuthRateLimitStore } from "./auth/rate-limit-store.ts";
 import { Capabilities } from "./capabilities/capabilities.ts";
 import type { Config } from "./config.ts";
@@ -19,6 +20,7 @@ import { JobQueue } from "./jobs/queue.ts";
 import { Logger } from "./logger.ts";
 import { Keys } from "./keys/keys.ts";
 import { PasskeyUnlock } from "./keys/passkeys.ts";
+import { PasswordUnlock } from "./keys/password-unlock.ts";
 import { KeyRelays } from "./keys/relays.ts";
 import { KeyReset } from "./keys/reset.ts";
 import { Entitlements } from "./plans/entitlements.ts";
@@ -66,6 +68,8 @@ export interface ServiceParts {
   accounts: Accounts;
   keys: Keys;
   passkeys: PasskeyUnlock;
+  passwordUnlock: PasswordUnlock;
+  passwords: OpaquePasswords;
   relays: KeyRelays;
   keyReset: KeyReset;
   blobStore: BlobStore;
@@ -117,6 +121,8 @@ export class Services implements ServiceParts {
   declare readonly accounts: Accounts;
   declare readonly keys: Keys;
   declare readonly passkeys: PasskeyUnlock;
+  declare readonly passwordUnlock: PasswordUnlock;
+  declare readonly passwords: OpaquePasswords;
   declare readonly relays: KeyRelays;
   declare readonly keyReset: KeyReset;
   declare readonly blobStore: BlobStore;
@@ -195,6 +201,14 @@ export class Services implements ServiceParts {
     // removing one through Better Auth marks the account for a rotation. Sign-in limits share the
     // nodes' count when clustered; a single node keeps Better Auth's own in-memory count
     const passkeys = new PasskeyUnlock(db, audit);
+    const passwordUnlock = new PasswordUnlock(db, audit);
+    const passwords = await OpaquePasswords.create({
+      db,
+      box,
+      limiter,
+      settings,
+      masterKey: config.masterKey,
+    });
     const auth = await createAuth({
       config,
       db,
@@ -202,6 +216,8 @@ export class Services implements ServiceParts {
       outbox,
       templates,
       passkeys,
+      passwords,
+      passwordUnlock,
       // A webhook that can't be queued is logged, never a failed sign-up for an account that exists
       onAccountCreated: (account) =>
         webhooks
@@ -221,10 +237,17 @@ export class Services implements ServiceParts {
     });
     const capabilities = new Capabilities(settings);
     const entitlements = new Entitlements(db);
-    const accounts = new Accounts(db, auth, audit);
+    const accounts = new Accounts(db, auth, audit, outbox, templates);
 
     // Encryption keys and devices
-    const keys = await Keys.create(db, auth, audit, passkeys, config.masterKey);
+    const keys = await Keys.create(
+      db,
+      auth,
+      audit,
+      passkeys,
+      passwordUnlock,
+      config.masterKey,
+    );
 
     // Blob storage, shared by encrypted sync data and the installed web editor
     const blobStore = await createBlobStore(config);
@@ -443,6 +466,8 @@ export class Services implements ServiceParts {
       accounts,
       keys,
       passkeys,
+      passwordUnlock,
+      passwords,
       relays,
       keyReset,
       blobStore,

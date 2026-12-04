@@ -9,7 +9,7 @@ export class Housekeeping {
 
   /** Registers the handlers and their schedules. Call on nodes with the `worker` role. */
   async register(): Promise<void> {
-    const { queue, sync, keys, relays, metering, sharing, logger } =
+    const { queue, sync, passwords, relays, metering, sharing, logger } =
       this.services;
 
     // Uploads that were started but never finished
@@ -24,12 +24,18 @@ export class Housekeeping {
       "housekeeping.blobs",
     );
 
-    // Device approval requests that ended
-    queue.register("housekeeping.approvals", () => keys.sweepApprovals());
+    // Password sign-ins that were started but never finished, and proofs never used
+    queue.register("housekeeping.passwordTickets", async () => {
+      const removed = await passwords.sweep();
+      if (removed > 0)
+        logger.info("removed expired password sign-in steps", {
+          count: removed,
+        });
+    });
     await queue.schedule(
-      "housekeeping.approvals",
+      "housekeeping.passwordTickets",
       "23 * * * *",
-      "housekeeping.approvals",
+      "housekeeping.passwordTickets",
     );
 
     // Key relays between the app and a browser that expired (they hold sealed keys, so often)

@@ -12,7 +12,7 @@ const CONTEXT = "job:email";
  * Sends email through the job queue, so a slow or failing provider never blocks a request and
  * sends are retried with backoff.
  *
- * Queued emails contain sign-in links and other one-time secrets, so the payload is sealed with
+ * Queued emails contain invite and reset links and other one-time secrets, so the payload is sealed with
  * the server's `SecretBox` before it touches the database and opened only by the worker.
  */
 export class EmailOutbox {

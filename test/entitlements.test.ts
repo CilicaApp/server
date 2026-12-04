@@ -7,6 +7,7 @@ import {
   plan,
 } from "../src/db/schema/index.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
+import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const { services, request } = await createTestServer();
 afterAll(() => services.close());
@@ -36,7 +37,11 @@ await db
 /** A fresh account to attach entitlements to. */
 async function person() {
   return services.accounts.provision(
-    { email: uniqueEmail(), name: "P", password: "correct horse battery" },
+    {
+      email: uniqueEmail(),
+      name: "P",
+      password: (await registerPassword(request)).value,
+    },
     SYSTEM,
   );
 }
@@ -131,13 +136,10 @@ describe("Entitlements", () => {
 
     const email = uniqueEmail();
     await services.accounts.provision(
-      { email, name: "Me", password: "correct horse battery" },
+      { email, name: "Me", password: (await registerPassword(request)).value },
       SYSTEM,
     );
-    const signIn = await request("/api/auth/sign-in/email", {
-      method: "POST",
-      json: { email, password: "correct horse battery" },
-    });
+    const signIn = await signInWithPassword(request, email);
     const token = signIn.headers.get("set-auth-token");
     const me = await body(
       await request("/api/v1/me", {

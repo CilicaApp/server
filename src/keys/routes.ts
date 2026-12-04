@@ -202,6 +202,8 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
           )
           .max(100)
           .default([]),
+        // Required while the password unlocks the account (crypto.md §20)
+        password: z.object({ certificate: b64, wrap: b64 }).optional(),
         personalSpace: z.object({
           epoch: z.number().int().min(1),
           grant: z.object({ wrapped: b64, signature: b64 }),
@@ -277,6 +279,33 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.body(null, 204);
   });
 
+  // The password unlocking the account (crypto.md §20). A session is enough to read it, as for
+  // passkeys: only someone who knows the password can open it. Setting it needs a certificate from
+  // the account key. There is no turning it off; a device removes one only when its certificate
+  // doesn't verify, before it rotates
+  const password = services.passwordUnlock;
+  routes.get("/keys/password", async (c) => {
+    const row = await password.get(c.get("user").id);
+    return c.json({
+      publicKey: enc(row.publicKey),
+      certificate: enc(row.certificate),
+      wrap: enc(row.wrap),
+      generation: row.generation,
+    });
+  });
+  routes.put("/keys/password", async (c) => {
+    const body = await parse(
+      z.object({ certificate: b64, wrap: b64 }),
+      c.req.raw,
+    );
+    await password.set(c.get("user").id, body);
+    return c.body(null, 204);
+  });
+  routes.delete("/keys/password", device, async (c) => {
+    await password.remove(c.get("user").id, "unverified", true);
+    return c.body(null, 204);
+  });
+
   // Key relays between the app and a browser on the same computer (crypto.md §18)
   const relays = services.relays;
   const relayId = (id: string) => {
@@ -323,68 +352,10 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.json({ ok: true }, 201);
   });
 
-  // A new device asks to join, and polls for the answer
-  routes.post("/devices/approvals", async (c) => {
-    const device = await parse(deviceSchema, c.req.raw);
-    await allowPlatform(services, c.get("user").id, device.platform);
-    const request = await keys.requestApproval(
-      c.get("user").id,
-      c.get("sessionId"),
-      device,
-    );
-    return c.json(request, 201);
-  });
-  routes.delete("/devices/approvals/:id", async (c) => {
-    await keys.cancel(c.get("user").id, c.get("sessionId"), c.req.param("id"));
-    return c.body(null, 204);
-  });
-  routes.get("/devices/approvals/:id/result", async (c) => {
-    const result = await keys.approvalResult(
-      c.get("user").id,
-      c.get("sessionId"),
-      c.req.param("id"),
-    );
-    if (result.status !== "approved") return c.json({ status: result.status });
-    return c.json({
-      status: result.status,
-      sealedAccountKeys: enc(result.sealedAccountKeys),
-      certificate: enc(result.certificate),
-      certifiedAtMs: result.certifiedAtMs,
-    });
-  });
-
-  // An existing device lists, approves and denies requests
-  routes.get("/devices/approvals", device, async (c) => {
-    const pending = await keys.pendingApprovals(c.get("user").id);
-    return c.json({
-      approvals: pending.map((row) => ({
-        ...row,
-        signPk: enc(row.signPk),
-        encPk: enc(row.encPk),
-      })),
-    });
-  });
-  routes.post("/devices/approvals/:id/approve", device, async (c) => {
-    const body = await parse(
-      z.object({
-        sealedAccountKeys: b64,
-        certificate: b64,
-        certifiedAtMs: z.number().int().positive(),
-      }),
-      c.req.raw,
-    );
-    await keys.approve(
-      c.get("user").id,
-      c.get("deviceId"),
-      c.req.param("id"),
-      body,
-    );
-    return c.json({ ok: true });
-  });
-  routes.post("/devices/approvals/:id/deny", device, async (c) => {
-    await keys.deny(c.get("user").id, c.req.param("id"));
-    return c.json({ ok: true });
-  });
+  // Whether this device is bound to this session: 403 means it must rebind first
+  routes.get("/devices/current", device, (c) =>
+    c.json({ id: c.get("deviceId") }),
+  );
 
   // A device that signed in again re-attaches itself to its new session
   routes.post("/devices/:id/challenge", async (c) =>
@@ -477,6 +448,7 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
     hasRecovery: status.hasRecovery,
     recoveryVersion: status.recoveryVersion,
     passkeys: status.passkeys,
+    passwordUnlock: status.passwordUnlock,
     rotationPending: status.rotationPending,
     startedOverAt: status.startedOverAt,
     devices: status.devices.map(deviceJson),

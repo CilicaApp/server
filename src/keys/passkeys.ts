@@ -189,7 +189,7 @@ export class PasskeyUnlock {
       throw new HttpError(
         404,
         "no_passkey_wrap",
-        "This passkey doesn't unlock your notes. Unlock with another device or your recovery key instead.",
+        "This passkey doesn't unlock your notes. Unlock with your password or your recovery key instead.",
       );
 
     // Note the use, so people can tell which passkeys they rely on

@@ -12,7 +12,8 @@ import { HttpError } from "../http/errors.ts";
  */
 export const PAGE_CSP = [
   "default-src 'none'",
-  "script-src 'self'",
+  // OPAQUE passwords run as WebAssembly in the page; this allows compiling it, not `eval`
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self'",
   "img-src 'self' data:",
   // Bun's CSS bundler inlines the woff2 files; a data: font can't run code

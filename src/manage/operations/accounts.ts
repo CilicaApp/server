@@ -64,14 +64,14 @@ export const accountOperations = [
     method: "POST",
     path: "/accounts",
     summary:
-      "Create an account and email the person a sign-in link. Their device creates their keys when they first sign in.",
+      "Create an account and email the person an invite to choose a password (`sendInvite`, default true). Their device creates their keys when they first sign in.",
     scope: "accounts:write",
     status: 201,
     body: z.object({
       email: z.email(),
       name: z.string().trim().min(1).max(120),
       role: roleSchema.optional(),
-      sendSignInLink: z.boolean().default(true),
+      sendInvite: z.boolean().default(true),
     }),
     handler: async ({ services, input, actor, scopes }) => {
       ADMIN_GUARD.assertMayGrant(scopes, input.body.role);
