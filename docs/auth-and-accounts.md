@@ -29,6 +29,8 @@ Gives people one account per server that the desktop app, the browser pages, the
 | `src/auth/auth.ts`             | `createAuth(deps)`, which builds the Better Auth instance; `DESKTOP_CLIENT_ID` (`"cilica-desktop"`); `asProvisioning(fn)`; the `Auth` type; `assertSignupAllowed`. |
 | `src/auth/roles.ts`            | `ADMIN_ROLES` (`owner`, `admin`, `support`, `billing`) and `AdminRole`. Kept apart so browser code can import it.                                                  |
 | `src/auth/desktop-sign-in.ts`  | `desktopSignIn(options)`, the plugin for desktop sign-in by redirect (`/desktop/authorize`, `/desktop/token`); `loopbackRedirect(value)`.                          |
+| `src/auth/opaque.ts`           | `OpaquePasswords` (OPAQUE registration, login, proofs, Better Auth's password `hash`/`verify`) and `opaquePasswords(passwords)`, the plugin for `/opaque/*`.       |
+| `src/db/schema/passwords.ts`   | `password_ticket`: sealed OPAQUE login states and one-time proofs, minutes long.                                                                                   |
 | `src/auth/signup-policy.ts`    | `SignupPolicy`: `refusal(email)` and `allows(email)`, driven by the `signup.policy` setting.                                                                       |
 | `src/auth/rate-limit-store.ts` | `AuthRateLimitStore`: Better Auth's rate-limit storage backed by the server's `Limiter`, used only when clustered.                                                 |
 | `src/http/session.ts`          | `requireSession(auth)` Hono middleware, `SessionUser`, `SessionEnv` (`user`, `sessionId` variables).                                                               |
@@ -37,7 +39,7 @@ Gives people one account per server that the desktop app, the browser pages, the
 | `src/db/schema/auth.ts`        | Better Auth's tables, **generated** (see "Regenerating the auth schema").                                                                                          |
 | `scripts/auth-cli.ts`          | Entry point for the Better Auth CLI that generates `src/db/schema/auth.ts`.                                                                                        |
 
-`createAuth` is called once in `Services.create` (`src/services.ts`) with `config`, `db`, `settings`, `outbox`, `templates`, `passkeys` (`PasskeyUnlock`) and, when `config.isClustered` (`VALKEY_URL` is set), `rateLimitStore: new AuthRateLimitStore(limiter)`.
+`createAuth` is called once in `Services.create` (`src/services.ts`) with `config`, `db`, `settings`, `outbox`, `templates`, `passkeys` (`PasskeyUnlock`), `passwords` (`OpaquePasswords`), `passwordUnlock` (`PasswordUnlock`) and, when `config.isClustered` (`VALKEY_URL` is set), `rateLimitStore: new AuthRateLimitStore(limiter)`.
 
 ### Better Auth configuration (`createAuth`)
 
@@ -53,18 +55,18 @@ Base:
 
 Sign-in methods:
 
-| Method                             | Configuration                                                                                                                                                                                        | Can be turned off                                                     |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Email and password                 | `emailAndPassword`: 10 to 256 characters, hashed with `Bun.password` (Argon2id), email verification required before a password sign-in works, reset links last 1 hour, a reset revokes all sessions. | `auth.password` setting (blocks `/sign-in/email` in the before-hook). |
-| Sign-in link (magic link)          | `magicLink`: 10 minutes, `disableSignUp: true` (it never creates accounts).                                                                                                                          | `auth.magicLink` setting (blocks `/sign-in/magic-link*`).             |
-| Passkey                            | `passkey({ rpID, rpName: "Cilica", origin })`.                                                                                                                                                       | No. The capabilities document always reports `passkey: true`.         |
-| Two-factor (TOTP and backup codes) | `twoFactor({ issuer: "Cilica" })`.                                                                                                                                                                   | No. Admins can reset it for someone (`Accounts.resetTwoFactor`).      |
-| Redirect sign-in (desktop app)     | `desktopSignIn` (`src/auth/desktop-sign-in.ts`, the server's own plugin): codes last 60 seconds, only client id `cilica-desktop`, only a loopback listener.                                          | No.                                                                   |
-| Device authorization (unused)      | `deviceAuthorization`: verification page `<public>/device`, codes last 10 minutes, poll interval 5 seconds, only client id `cilica-desktop` is accepted.                                             | No.                                                                   |
+| Method                             | Configuration                                                                                                                                                                                                                                                                          | Can be turned off                                                                         |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Email and password (OPAQUE)        | `emailAndPassword` with its `hash` and `verify` handed to `OpaquePasswords` (see "Passwords" below): the server never sees a password. Email verification required before a password sign-in works, confirming doesn't sign in, reset links last 1 hour, a reset revokes all sessions. | `auth.password` setting (blocks `/sign-in/email` and `/opaque/login` in the before-hook). |
+| Passkey                            | `passkey({ rpID, rpName: "Cilica", origin })`.                                                                                                                                                                                                                                         | No. The capabilities document always reports `passkey: true`.                             |
+| Two-factor (TOTP and backup codes) | `twoFactor({ issuer: "Cilica" })`.                                                                                                                                                                                                                                                     | No. Admins can reset it for someone (`Accounts.resetTwoFactor`).                          |
+| Redirect sign-in (desktop app)     | `desktopSignIn` (`src/auth/desktop-sign-in.ts`, the server's own plugin): codes last 60 seconds, only client id `cilica-desktop`, only a loopback listener.                                                                                                                            | No.                                                                                       |
+| Device authorization (unused)      | `deviceAuthorization`: verification page `<public>/device`, codes last 10 minutes, poll interval 5 seconds, only client id `cilica-desktop` is accepted.                                                                                                                               | No.                                                                                       |
 
 Other plugins:
 
 - `bearer()`: lets a session token be sent as `Authorization: Bearer …`. This is how the desktop app authenticates.
+- `opaquePasswords(passwords)`: the OPAQUE endpoints `/opaque/register`, `/opaque/login` and `/opaque/login/finish` (see "Passwords").
 - `organization({ allowUserToCreateOrganization: false })`: provides the `organization`, `member` and `invitation` tables. People can't create organisations themselves; admins and services do, through `Organizations` (section 2).
 - `admin({ defaultRole: "user", adminRoles: ADMIN_ROLES, roles })`: provides `user.role`, `user.banned`, `banReason`, `banExpires`, and makes Better Auth refuse sessions for banned (suspended) accounts. The roles in `authRoles` exist only so the plugin accepts them; **every admin plugin endpoint is listed in `disabledPaths`** (impersonation, create, list, set role, ban, remove, update, sessions, has-permission, get) because the dashboard and management API go through the server's own services and scopes (`src/manage/scopes.ts`, see `docs/admin-and-management.md`). Impersonation is never offered.
 
@@ -79,12 +81,40 @@ Sessions (`session`):
 `hooks.before` (`createAuthMiddleware`) runs on every Better Auth request:
 
 1. **Sign-up policy.** On `/sign-up/email`, unless inside `asProvisioning`, `assertSignupAllowed` throws `APIError("FORBIDDEN")` with `SignupPolicy`'s message.
-2. **Disabled sign-in methods.** `/sign-in/email` when `auth.password` is false, `/sign-in/magic-link*` when `auth.magicLink` is false, each with a message naming the other methods.
+2. **Password sign-in turned off.** `/sign-in/email` and `/opaque/login` when `auth.password` is false, with a message saying to use a passkey.
 3. **Passkey removal.** On `/passkey/delete-passkey`, it looks up the session through `instance.api.getSession` (the full pipeline, because the bearer plugin's header rewriting only applies after this hook) and calls `PasskeyUnlock.beforeRemoval(userId, passkeyId)`. If that passkey could unlock the account, the account is marked for a key rotation (`account_key.rotation_pending`). See `docs/sync-keys-and-sharing.md`.
+
+`hooks.after` on `/change-password` (with a session) removes the account's password unlock (`PasswordUnlock.remove(userId, "changed", false)`): the old export key no longer matches, and a device that's already unlocked makes a new one at its next password sign-in. No rotation, since only the person who knew the old password could have opened the old wrap.
+
+`onPasswordReset` (Better Auth's callback after `/reset-password`) marks the email verified (the link reached the inbox) and removes the password unlock **with** a rotation (`PasswordUnlock.remove(userId, "reset", true)`, which sets `account_key.rotation_pending`), because whoever knew the old password may not be the person resetting it.
 
 `databaseHooks.user.create.before` enforces the sign-up policy again on **every** account creation, whatever the path (defence in depth), and forces `role: "user"` on accounts created outside provisioning, so nobody can sign up with an admin role.
 
 `asProvisioning(fn)` uses an `AsyncLocalStorage` flag to lift the sign-up policy for accounts created inside `fn`. Only `Accounts.provision` uses it (first-run setup, admins adding someone, the management API). Never call it from a public route.
+
+### Passwords (OPAQUE)
+
+Passwords use OPAQUE (RFC 9807), an asymmetric password-authenticated key exchange: the browser or app proves it knows the password without sending it, and the server stores a record it can't test guesses against without running the protocol. The same run gives the client a 64-byte **export key** the server never learns, which unlocks the person's notes on a new device (password unlock, crypto.md §20, `docs/sync-keys-and-sharing.md`). The server uses `@serenity-kit/opaque` 1.1.0 (opaque-ke 4 in WebAssembly: Ristretto255, `TripleDh<Ristretto255, Sha512>`, Argon2id t=3 m=64 MiB p=4 as the key-stretching function, no custom identifiers). The app's Rust implementation must match it byte for byte.
+
+**Better Auth isn't forked.** Its sign-up, sign-in, reset, change-password and two-factor endpoints are used as they are; only what passes through their `password` fields changes:
+
+| Where a password goes                                                                                   | What the client sends instead                                                                         | What `OpaquePasswords` does                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A new password (`/sign-up/email`, `/reset-password`, `/change-password` `newPassword`, first-run setup) | `opaque$v1$<registrationId>$<registrationRecord>` from `/opaque/register` and the client's own finish | `hash()` checks the registration id (an HMAC over a fresh identifier and the time, keyed by `deriveKey(masterKey, "opaque-registration")`, 15 minutes) and the 192-byte record, and stores `opaque$v1$<identifier>$<record>` as the `credential` account's password. Anything else, plaintext included, is refused with 400 `PASSWORD_NOT_PROTECTED`. |
+| The current password (`/sign-in/email`, two-factor enable and disable, backup codes)                    | `opaque-proof$<token>` from `/opaque/login/finish`                                                    | `verify()` consumes the proof (single use, 2 minutes) and checks it was made for this stored record, in constant time.                                                                                                                                                                                                                                |
+
+The endpoints (rate limits in the table below):
+
+1. `POST /opaque/register` `{ registrationRequest }` → `{ registrationId, registrationResponse }`. Anyone may call it; it stores nothing.
+2. `POST /opaque/login` `{ email, startLoginRequest }` → `{ loginId, loginResponse }`. Counts an attempt against `auth.passwordAttempts` per account (limiter key `password:<SHA-256 of the email>`, 15 minutes; 429 `TOO_MANY_PASSWORD_ATTEMPTS`). It counts here, not at the finish, because the response is what a client tests a password against. An unknown email gets a response built from a stand-in identifier, the same shape and timing, so it reveals nothing. The server's login state is sealed (`SecretBox`) in a `password_ticket` row (kind `login`, 5 minutes).
+3. `POST /opaque/login/finish` `{ loginId, finishLoginRequest }` → `{ proof }`, or 401 `INVALID_EMAIL_OR_PASSWORD`. The proof is stored as a `password_ticket` (kind `proof`, keyed by its SHA-256, 2 minutes).
+4. `POST /sign-in/email` `{ email, password: proof }`: Better Auth's own sign-in, including two-factor. With two-factor on, the `set-auth-token` header Better Auth still sends belongs to a session it already deleted; clients check `twoFactorRedirect` first.
+
+The OPAQUE server setup (its long-term key pair) is made on first start and kept sealed in `server_setting` under `opaque.serverSetup` (context `setting:opaque.serverSetup`), so `Reseal` covers it with the other sealed settings. Losing it makes every password unusable. `housekeeping.passwordTickets` (hourly at :23) deletes expired tickets.
+
+**Password rules can only be checked by clients.** The server never sees passwords, so `auth.passwordMinLength`, `auth.passwordCharacterTypes` and `auth.passwordBlockCommon` are published as `signIn.passwordRules` in the capabilities document and checked where people choose a password (`src/web/client/password-rules.ts` for the browser pages and dashboard; the app does the same). A modified client could skip them; that only weakens its own person's password, and every guess still has to go through `/opaque/login` and its attempt limit. Better Auth's own length check is opened up (1 to 2048) because it measures the OPAQUE value, not the password.
+
+Passwords made before OPAQUE (Argon2id hashes from `Bun.password`) no longer verify; those people reset their password by email.
 
 ### Sign-up policy (`SignupPolicy`)
 
@@ -148,7 +178,8 @@ Enabled everywhere except `NODE_ENV=test`. Counted in memory on a single node; w
 | `/sign-in/*`                                  | 10                                                                                      |
 | `/sign-up/*`                                  | 5                                                                                       |
 | `/forget-password`, `/request-password-reset` | 3                                                                                       |
-| `/magic-link/*`                               | 5                                                                                       |
+| `/opaque/register`                            | 10                                                                                      |
+| `/opaque/login`, `/opaque/login/finish`       | 20 each (plus the per-account `auth.passwordAttempts`, counted in the `Limiter`)        |
 | `/two-factor/*`                               | 10                                                                                      |
 | `/device/code`                                | 10                                                                                      |
 | `/device/token`                               | 120 (the app polls while the person approves)                                           |
@@ -160,7 +191,7 @@ A refused request is a 429; `src/http/app.ts` copies Better Auth's `X-Retry-Afte
 
 ### Data
 
-Better Auth's tables in `src/db/schema/auth.ts`: `user` (with `role`, `banned`, `ban_reason`, `ban_expires`, `two_factor_enabled`), `session` (token, `ip_address`, `user_agent`, `expires_at`), `account` (one row per sign-in method; `provider_id = 'credential'` holds the password hash), `verification`, `device_code`, `passkey`, `two_factor` (secret and backup codes), `organization`, `member`, `invitation`. Every user-owned row cascades on `user` delete.
+Better Auth's tables in `src/db/schema/auth.ts`: `user` (with `role`, `banned`, `ban_reason`, `ban_expires`, `two_factor_enabled`), `session` (token, `ip_address`, `user_agent`, `expires_at`), `account` (one row per sign-in method; `provider_id = 'credential'` holds the OPAQUE record), `verification`, `device_code`, `passkey`, `two_factor` (secret and backup codes), `organization`, `member`, `invitation`. Every user-owned row cascades on `user` delete.
 
 ### Regenerating the auth schema
 
@@ -188,7 +219,7 @@ These services are used by the dashboard and the management API (`src/manage/ope
 
 ### Accounts (`Accounts`)
 
-- **`provision(input, actor)`**: lower-cases the email, refuses an existing one with 409 `email_taken`, creates the user inside `asProvisioning` through Better Auth's `internalAdapter` with the given role (default `user`). With `password` (first-run setup only) it links a `credential` account and marks the email verified; otherwise it emails a sign-in link (`signInMagicLink`, callback `/signed-in`) unless `sendSignInLink: false`. Audited as `account.create`. No encryption keys exist until the person's first device creates them.
+- **`provision(input, actor)`**: lower-cases the email, refuses an existing one with 409 `email_taken`, creates the user inside `asProvisioning` through Better Auth's `internalAdapter` with the given role (default `user`). With `password` (first-run setup only, an OPAQUE registration value) it links a `credential` account and marks the email verified; otherwise, unless `sendInvite: false`, it emails an invite (`Accounts.sendInvite`): a `reset-password:<token>` verification lasting 7 days and `EmailTemplates.welcome` with `<public>/reset-password?token=…&welcome=1`, where the person chooses a password and then signs in. Choosing it marks the email verified. Audited as `account.create`. No encryption keys exist until the person's first device creates them.
 - **`suspend(userId, reason, actor)`**: sets `banned` and `banReason` in a transaction with the audit entry (`account.suspend`), then deletes every session through `internalAdapter.deleteUserSessions`. Data stays.
 - **`restore`**: clears the ban (`account.restore`).
 - **`signOutEverywhere`**: ends every session (`account.sign_out_everywhere`).
@@ -323,18 +354,19 @@ For shared spaces, the check is against the **space owner's** plan (`access.owne
 
 ### Fields
 
-| Field                                 | Source                                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `name`                                | `server.name` setting.                                                                            |
-| `version`                             | `SERVER_VERSION`.                                                                                 |
-| `protocol`                            | `{ current: 1, minimum: 1 }`. Clients refuse servers outside their supported range.               |
-| `signIn.password`, `signIn.magicLink` | `auth.password`, `auth.magicLink` settings.                                                       |
-| `signIn.passkey`                      | Always `true`.                                                                                    |
-| `signIn.social`                       | Always `[]`.                                                                                      |
-| `signUp`                              | `signup.policy` setting.                                                                          |
-| `features`                            | One entry per registered probe that returns a descriptor (see below). Absent means unavailable.   |
-| `links`                               | `links.upgrade`, `links.billing`, `links.privacy`, `links.support` settings, omitting empty ones. |
-| `limits.maxUploadBytes`               | `MAX_UPLOAD_BYTES`.                                                                               |
+| Field                   | Source                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `name`                  | `server.name` setting.                                                                                                       |
+| `version`               | `SERVER_VERSION`.                                                                                                            |
+| `protocol`              | `{ current: 1, minimum: 1 }`. Clients refuse servers outside their supported range.                                          |
+| `signIn.password`       | `auth.password` setting.                                                                                                     |
+| `signIn.passwordRules`  | `{ minLength, characterTypes, blockCommon }` from the `auth.password*` settings, for clients to check new passwords against. |
+| `signIn.passkey`        | Always `true`.                                                                                                               |
+| `signIn.social`         | Always `[]`.                                                                                                                 |
+| `signUp`                | `signup.policy` setting.                                                                                                     |
+| `features`              | One entry per registered probe that returns a descriptor (see below). Absent means unavailable.                              |
+| `links`                 | `links.upgrade`, `links.billing`, `links.privacy`, `links.support` settings, omitting empty ones.                            |
+| `limits.maxUploadBytes` | `MAX_UPLOAD_BYTES`.                                                                                                          |
 
 ### Feature flags and what turns them on
 
@@ -371,30 +403,33 @@ Runtime configuration the dashboard and management API can change without a rest
 
 ### Every setting
 
-| Key                         | Type                                     | Default  | Env override                              | Secret |
-| --------------------------- | ---------------------------------------- | -------- | ----------------------------------------- | ------ |
-| `server.name`               | string, 1 to 60                          | `Cilica` | `CILICA_SERVER_NAME`                      | no     |
-| `signup.policy`             | `open` / `invite` / `domains` / `closed` | `invite` | `CILICA_SIGNUP_POLICY`                    | no     |
-| `signup.allowedDomains`     | list of domains (max 200)                | `[]`     | `CILICA_SIGNUP_DOMAINS` (comma-separated) | no     |
-| `auth.password`             | boolean                                  | `true`   | none                                      | no     |
-| `auth.magicLink`            | boolean                                  | `true`   | none                                      | no     |
-| `email.transport`           | `log` / `smtp` / `resend` / `postmark`   | `log`    | `CILICA_EMAIL_TRANSPORT`                  | no     |
-| `email.from`                | string, up to 200                        | `""`     | `CILICA_EMAIL_FROM`                       | no     |
-| `email.smtpUrl`             | `smtp://` or `smtps://` URL              | `""`     | `SMTP_URL`                                | yes    |
-| `email.apiKey`              | string                                   | `""`     | `CILICA_EMAIL_API_KEY`                    | yes    |
-| `webEditor.enabled`         | boolean                                  | `false`  | `CILICA_WEB_EDITOR`                       | no     |
-| `webEditor.autoUpdate`      | boolean                                  | `true`   | `CILICA_WEB_EDITOR_AUTO_UPDATE`           | no     |
-| `sharing.enabled`           | boolean                                  | `true`   | `CILICA_SHARING`                          | no     |
-| `sharing.links`             | boolean                                  | `true`   | `CILICA_SHARING_LINKS`                    | no     |
-| `sharing.collaboration`     | boolean                                  | `true`   | `CILICA_COLLABORATION`                    | no     |
-| `sharing.inviteDays`        | integer, 1 to 90                         | `14`     | `CILICA_INVITE_DAYS`                      | no     |
-| `links.upgrade`             | http(s) URL or `""`                      | `""`     | `CILICA_LINK_UPGRADE`                     | no     |
-| `links.billing`             | http(s) URL or `""`                      | `""`     | `CILICA_LINK_BILLING`                     | no     |
-| `links.privacy`             | http(s) URL or `""`                      | `""`     | `CILICA_LINK_PRIVACY`                     | no     |
-| `links.support`             | http(s) URL or `""`                      | `""`     | `CILICA_LINK_SUPPORT`                     | no     |
-| `remoteTasks.enabled`       | boolean                                  | `true`   | `CILICA_REMOTE_TASKS`                     | no     |
-| `remoteTasks.concurrency`   | integer, 1 to 64                         | `2`      | `CILICA_REMOTE_TASKS_CONCURRENCY`         | no     |
-| `remoteTasks.maxRunMinutes` | integer, 1 to 60                         | `10`     | none                                      | no     |
+| Key                           | Type                                     | Default  | Env override                              | Secret |
+| ----------------------------- | ---------------------------------------- | -------- | ----------------------------------------- | ------ |
+| `server.name`                 | string, 1 to 60                          | `Cilica` | `CILICA_SERVER_NAME`                      | no     |
+| `signup.policy`               | `open` / `invite` / `domains` / `closed` | `invite` | `CILICA_SIGNUP_POLICY`                    | no     |
+| `signup.allowedDomains`       | list of domains (max 200)                | `[]`     | `CILICA_SIGNUP_DOMAINS` (comma-separated) | no     |
+| `auth.password`               | boolean                                  | `true`   | none                                      | no     |
+| `auth.passwordMinLength`      | integer, 8 to 128                        | `12`     | `CILICA_PASSWORD_MIN_LENGTH`              | no     |
+| `auth.passwordCharacterTypes` | integer, 1 to 4                          | `1`      | `CILICA_PASSWORD_CHARACTER_TYPES`         | no     |
+| `auth.passwordBlockCommon`    | boolean                                  | `true`   | `CILICA_PASSWORD_BLOCK_COMMON`            | no     |
+| `auth.passwordAttempts`       | integer, 3 to 100 (per 15 minutes)       | `10`     | `CILICA_PASSWORD_ATTEMPTS`                | no     |
+| `email.transport`             | `log` / `smtp` / `resend` / `postmark`   | `log`    | `CILICA_EMAIL_TRANSPORT`                  | no     |
+| `email.from`                  | string, up to 200                        | `""`     | `CILICA_EMAIL_FROM`                       | no     |
+| `email.smtpUrl`               | `smtp://` or `smtps://` URL              | `""`     | `SMTP_URL`                                | yes    |
+| `email.apiKey`                | string                                   | `""`     | `CILICA_EMAIL_API_KEY`                    | yes    |
+| `webEditor.enabled`           | boolean                                  | `false`  | `CILICA_WEB_EDITOR`                       | no     |
+| `webEditor.autoUpdate`        | boolean                                  | `true`   | `CILICA_WEB_EDITOR_AUTO_UPDATE`           | no     |
+| `sharing.enabled`             | boolean                                  | `true`   | `CILICA_SHARING`                          | no     |
+| `sharing.links`               | boolean                                  | `true`   | `CILICA_SHARING_LINKS`                    | no     |
+| `sharing.collaboration`       | boolean                                  | `true`   | `CILICA_COLLABORATION`                    | no     |
+| `sharing.inviteDays`          | integer, 1 to 90                         | `14`     | `CILICA_INVITE_DAYS`                      | no     |
+| `links.upgrade`               | http(s) URL or `""`                      | `""`     | `CILICA_LINK_UPGRADE`                     | no     |
+| `links.billing`               | http(s) URL or `""`                      | `""`     | `CILICA_LINK_BILLING`                     | no     |
+| `links.privacy`               | http(s) URL or `""`                      | `""`     | `CILICA_LINK_PRIVACY`                     | no     |
+| `links.support`               | http(s) URL or `""`                      | `""`     | `CILICA_LINK_SUPPORT`                     | no     |
+| `remoteTasks.enabled`         | boolean                                  | `true`   | `CILICA_REMOTE_TASKS`                     | no     |
+| `remoteTasks.concurrency`     | integer, 1 to 64                         | `2`      | `CILICA_REMOTE_TASKS_CONCURRENCY`         | no     |
+| `remoteTasks.maxRunMinutes`   | integer, 1 to 60                         | `10`     | none                                      | no     |
 
 Provider API keys (AI, transcription) are not settings; they live sealed in their own tables (see `docs/gateways-and-tasks.md`).
 
@@ -444,22 +479,23 @@ Callers turn a refused `hit` into `HttpError.tooManyRequests(retryAfterSeconds)`
 
 ### Named limits
 
-| Key                                   | Limit                                                                              | Where                          |
-| ------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------ |
-| `auth:<Better Auth key>`              | See the Better Auth table in section 1. Only in the shared limiter when clustered. | `src/auth/rate-limit-store.ts` |
-| `ai:rate:<userId>`                    | 60 requests per minute                                                             | `src/ai/gateway.ts`            |
-| `ai:active:<userId>`                  | 4 replies in progress                                                              | `src/ai/gateway.ts`            |
-| `transcription:rate:<userId>`         | 120 stream tickets or files per minute                                             | `src/transcription/relay.ts`   |
-| `transcription:active:<userId>`       | 2 streams or uploads at once                                                       | `src/transcription/relay.ts`   |
-| `transcription:provider:<providerId>` | the provider's `maxConcurrent`, when set (503 `server_busy`)                       | `src/transcription/relay.ts`   |
-| `share:create:<userId>`               | 60 shares per hour                                                                 | `src/sharing/sharing.ts`       |
-| `share:people:<ownerId>`              | 30 per hour                                                                        | `src/sharing/sharing.ts`       |
-| `share:people-day:<ownerId>`          | 200 per day                                                                        | `src/sharing/sharing.ts`       |
-| `share:search:<userId>`               | 60 searches per minute                                                             | `src/sharing/sharing.ts`       |
-| `share:search-day:<userId>`           | 2000 searches per day                                                              | `src/sharing/sharing.ts`       |
-| `link:session:<ip>`                   | 60 per 10 minutes                                                                  | `src/sharing/links.ts`         |
-| `link:guests:<linkId>`                | 50 new guests per hour                                                             | `src/sharing/links.ts`         |
-| `keys:relay:<userId>`                 | 20 key relays per 10 minutes                                                       | `src/keys/relays.ts`           |
+| Key                                   | Limit                                                                                   | Where                          |
+| ------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------ |
+| `auth:<Better Auth key>`              | See the Better Auth table in section 1. Only in the shared limiter when clustered.      | `src/auth/rate-limit-store.ts` |
+| `password:<SHA-256 of the email>`     | `auth.passwordAttempts` OPAQUE logins per 15 minutes (429 `TOO_MANY_PASSWORD_ATTEMPTS`) | `src/auth/opaque.ts`           |
+| `ai:rate:<userId>`                    | 60 requests per minute                                                                  | `src/ai/gateway.ts`            |
+| `ai:active:<userId>`                  | 4 replies in progress                                                                   | `src/ai/gateway.ts`            |
+| `transcription:rate:<userId>`         | 120 stream tickets or files per minute                                                  | `src/transcription/relay.ts`   |
+| `transcription:active:<userId>`       | 2 streams or uploads at once                                                            | `src/transcription/relay.ts`   |
+| `transcription:provider:<providerId>` | the provider's `maxConcurrent`, when set (503 `server_busy`)                            | `src/transcription/relay.ts`   |
+| `share:create:<userId>`               | 60 shares per hour                                                                      | `src/sharing/sharing.ts`       |
+| `share:people:<ownerId>`              | 30 per hour                                                                             | `src/sharing/sharing.ts`       |
+| `share:people-day:<ownerId>`          | 200 per day                                                                             | `src/sharing/sharing.ts`       |
+| `share:search:<userId>`               | 60 searches per minute                                                                  | `src/sharing/sharing.ts`       |
+| `share:search-day:<userId>`           | 2000 searches per day                                                                   | `src/sharing/sharing.ts`       |
+| `link:session:<ip>`                   | 60 per 10 minutes                                                                       | `src/sharing/links.ts`         |
+| `link:guests:<linkId>`                | 50 new guests per hour                                                                  | `src/sharing/links.ts`         |
+| `keys:relay:<userId>`                 | 20 key relays per 10 minutes                                                            | `src/keys/relays.ts`           |
 
 The IP-keyed limits use `ClientAddress`, the same address as Better Auth's.
 
@@ -473,16 +509,16 @@ The IP-keyed limits use `ClientAddress`, the same address as Better Auth's.
 
 ### Code map
 
-| File                     | What it holds                                                                            |
-| ------------------------ | ---------------------------------------------------------------------------------------- |
-| `src/email/mailer.ts`    | `Mailer.send(email)`, `Email` (`to`, `subject`, `text`, optional `html`), `EmailError`.  |
-| `src/email/outbox.ts`    | `EmailOutbox`: `send` (queue) and `registerWorker(mailer)`.                              |
-| `src/email/templates.ts` | `EmailTemplates`: `verifyEmail`, `signInLink`, `resetPassword`, `shareInvite`, `invite`. |
+| File                     | What it holds                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| `src/email/mailer.ts`    | `Mailer.send(email)`, `Email` (`to`, `subject`, `text`, optional `html`), `EmailError`. |
+| `src/email/outbox.ts`    | `EmailOutbox`: `send` (queue) and `registerWorker(mailer)`.                             |
+| `src/email/templates.ts` | `EmailTemplates`: `verifyEmail`, `welcome`, `resetPassword`, `shareInvite`, `invite`.   |
 
 ### Flow
 
-1. Better Auth's callbacks in `createAuth` (`sendVerificationEmail`, `sendResetPassword`, `sendMagicLink`) and `Sharing` build an `Email` from a template and call `outbox.send`.
-2. `EmailOutbox.send` seals the whole email as JSON with `SecretBox.seal(…, "job:email")` and enqueues `email.send` with `{ sealed }` (up to 8 attempts with backoff). Emails carry one-time sign-in and reset links, so the plaintext never touches the job table.
+1. Better Auth's callbacks in `createAuth` (`sendVerificationEmail`, `sendResetPassword`), `Accounts.sendInvite` and `Sharing` build an `Email` from a template and call `outbox.send`.
+2. `EmailOutbox.send` seals the whole email as JSON with `SecretBox.seal(…, "job:email")` and enqueues `email.send` with `{ sealed }` (up to 8 attempts with backoff). Emails carry one-time invite, confirmation and reset links, so the plaintext never touches the job table.
 3. On nodes with the `worker` role, the registered worker (concurrency 8, lease 60 s) opens the payload and calls `Mailer.send`.
 4. `Mailer.send` reads `email.transport` and `email.from` on each send (default From: `<server.name> <no-reply@localhost>`):
    - `log`: in development (`NODE_ENV=development`) prints the email, links included, to the console; otherwise logs a warning with `to` and `subject` only (the logger fingerprints `to`).
@@ -501,8 +537,8 @@ Templates are plain text first, with an HTML version of the same words and the l
 
 ## 8. Security and privacy summary for this area
 
-- The server never sees note content or encryption keys; resetting a password or two-factor never touches keys (the reset email says so).
-- Passwords are Argon2id through `Bun.password`. Tokens, cookies, passwords, two-factor secrets, passkey material and setup codes are never logged, returned or audited. `Logger` redacts fields whose names contain `password`, `secret`, `token`, `authorization`, `cookie`, `key` and others, and fingerprints `email` fields and any value that is an email address (`src/logger.ts`).
+- The server never sees note content or encryption keys. Resetting two-factor never touches keys. Resetting a password deletes the password unlock and marks the account for a key rotation; the notes stay, and the reset email says how to unlock them.
+- The server never sees passwords (OPAQUE), and can't test guesses against a stored record without running the protocol, which `auth.passwordAttempts` limits per account. Tokens, cookies, passwords, OPAQUE messages and proofs, two-factor secrets, passkey material and setup codes are never logged, returned or audited. `Logger` redacts fields whose names contain `password`, `secret`, `token`, `authorization`, `cookie`, `key` and others, and fingerprints `email` fields and any value that is an email address (`src/logger.ts`).
 - Secret settings and queued emails are sealed with `SecretBox`, each bound to its context.
 - Better Auth reads the client address only from `x-cilica-client-ip`, which the server sets itself.
 - Admin endpoints of the Better Auth admin plugin stay disabled; impersonation is never available.
@@ -518,7 +554,8 @@ Templates are plain text first, with an HTML version of the same words and the l
 | `test/entitlements.test.ts`                                            | Default plan, add-on stacking, grace then lapse, organisation plans covering members, `/api/v1/me`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `test/settings.test.ts`                                                | Secrets sealed and never shown, validation, env locking, every change audited and the audit log append-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `test/limits.test.ts`                                                  | Both limiters' windows and slots, the circuit breaker.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `test/manage.test.ts`                                                  | Provisioning by a billing service and granting a plan; role limits; first-run setup making one owner, then closing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `test/passwords.test.ts`                                               | OPAQUE sign-in end to end (export keys match registration), wrong and unknown emails, proofs single use and bound to their account, two-factor, the per-account attempt limit, `auth.password` off, plaintext and forged registrations refused, sign-up needing a confirmed email, admin invites, password unlock certificates and rotation, reset removing the unlock and marking a rotation, nothing secret in logs.                                                                                                                                                                                 |
+| `test/manage.test.ts`                                                  | Provisioning by a billing service and granting a plan; role limits; first-run setup refusing a plain password, making one owner, then closing.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `test/admin.test.ts`                                                   | Account detail without tokens or keys; resetting two-factor (destructive and audited).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `test/passkeys.test.ts`                                                | Removing an unlocking passkey through Better Auth's own endpoint marks the account (the before-hook).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `test/secret-box.test.ts`, `test/logger.test.ts`, `test/queue.test.ts` | Sealing used by settings and the outbox, log redaction, the job queue the outbox and purge use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -557,4 +594,3 @@ Things that look inconsistent, recorded so a future change can decide; none are 
 
 - The `backup` plan feature is never checked, and `sync` and `backup` have no capabilities probes.
 - `EmailTemplates.invite` is not used anywhere.
-- First-run setup requires a 12-character password; Better Auth's own minimum is 10.
