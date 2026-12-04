@@ -21,6 +21,16 @@ html {
   -webkit-text-size-adjust: 100%;
   scrollbar-color: var(--ink-4) transparent;
 }
+/* Going to the web editor (and back on signing out) crossfades instead of cutting; the editor
+   opts in the same way (the app's src/styles/index.css) */
+@view-transition {
+  navigation: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  @view-transition {
+    navigation: none;
+  }
+}
 body {
   margin: 0;
   background: var(--bg-canvas);
