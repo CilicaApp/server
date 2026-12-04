@@ -65,6 +65,10 @@ select {
   color: inherit;
   letter-spacing: inherit;
 }
+/* Browsers paint autofilled inputs with their own !important background; hold it off so the field's own surface shows */
+input:is(:autofill, :-webkit-autofill) {
+  transition: background-color 0s 100000s !important;
+}
 button {
   cursor: pointer;
 }
