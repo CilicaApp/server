@@ -3,7 +3,12 @@ import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../http/app.ts";
 import { HttpError } from "../http/errors.ts";
 import { requireSession } from "../http/session.ts";
-import { type DeviceEnv, parse, requireDevice } from "../keys/routes.ts";
+import {
+  type DeviceEnv,
+  parse,
+  requireDevice,
+  requirePersonal,
+} from "../keys/routes.ts";
 import type { Services } from "../services.ts";
 import {
   ChangesSchema,
@@ -158,12 +163,16 @@ function runnerJson(
  * - `DELETE /tasks/remote/:id`: destroys the task key.
  * - `POST /tasks/remote/:id/run`: Run now, on the server, like a scheduled run.
  * - `POST /tasks/remote/runs/:id/ack`: an outcome was collected.
+ *
+ * A browser whose plan opens only what's shared with it is refused all of them.
  */
 export function taskRoutes(services: Services): Hono<AppEnv> {
   const routes = new Hono<DeviceEnv>();
   const remote = services.remoteTasks;
   routes.use("/tasks/*", requireSession(services.auth));
   routes.use("/tasks/*", requireDevice(services));
+  // Tasks read the personal space, so a browser that opens only what's shared has none
+  routes.use("/tasks/*", requirePersonal);
   const taskId = (value: string | undefined) => id(value, "task");
 
   routes.get("/tasks/runner", async (c) =>

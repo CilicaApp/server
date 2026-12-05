@@ -92,6 +92,13 @@
       "when": 1796309145202,
       "tag": "0012_password_unlock",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796432186975,
+      "tag": "0013_share_member_statements",
+      "breakpoints": true
     }
   ]
 }

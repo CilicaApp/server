@@ -4,6 +4,11 @@ import { z } from "zod";
 import { HttpError } from "../http/errors.ts";
 import { requireSession, type SessionEnv } from "../http/session.ts";
 import type { Services } from "../services.ts";
+import {
+  assertReachesPersonal,
+  reachesPersonal,
+  type WebEditorScope,
+} from "../web-editor/access.ts";
 import type { Keys } from "./keys.ts";
 
 // ---------- Encoding ---------- //
@@ -69,7 +74,11 @@ export async function parse<T extends z.ZodType>(
 
 /** Request variables after `requireDevice`. */
 export interface DeviceEnv extends SessionEnv {
-  Variables: SessionEnv["Variables"] & { deviceId: string };
+  Variables: SessionEnv["Variables"] & {
+    deviceId: string;
+    /** For a browser, how much of the web editor its plan opens; unset for other devices. */
+    webScope?: WebEditorScope;
+  };
 }
 
 /**
@@ -92,13 +101,23 @@ export function requireDevice(services: Services) {
       throw HttpError.forbidden(
         "This device isn't set up for this account, or was removed. Sign in again on it.",
       );
-    // A browser only works while the web editor is on and the plan includes it
+    // A browser only works while the web editor is on and the plan includes it, and only for
+    // what the plan opens to it
     if (found.platform === "web")
-      await services.webEditor.require(c.get("user").id);
+      c.set("webScope", await services.webEditor.require(c.get("user").id));
     c.set("deviceId", deviceId);
     await next();
   });
 }
+
+/**
+ * Refuses a browser whose plan opens only what's shared with it, for routes that reach the
+ * account's own notes. Goes after `requireDevice`.
+ */
+export const requirePersonal = createMiddleware<DeviceEnv>(async (c, next) => {
+  assertReachesPersonal(c.get("webScope"));
+  await next();
+});
 
 // ---------- Routes ---------- //
 
@@ -179,7 +198,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
   });
 
   // Moving the account to new keys after a device was removed, and collecting them elsewhere
-  routes.post("/keys/rotate", device, async (c) => {
+  routes.post("/keys/rotate", device, requirePersonal, async (c) => {
     const body = await parse(
       z.object({
         statement: b64,
@@ -387,19 +406,29 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.json({ ok: true });
   });
 
-  // Spaces and their keys
+  // Spaces and their keys. A browser that opens only what's shared with it never sees the
+  // personal space's keys
   routes.get("/spaces", device, async (c) => {
     const spaces = await keys.spaces(c.get("user").id);
     return c.json({
-      spaces: spaces.map((row) => ({
-        ...row,
-        wrapped: enc(row.wrapped),
-        signature: enc(row.signature),
-      })),
+      spaces: spaces
+        .filter(
+          (row) =>
+            row.kind !== "personal" || reachesPersonal(c.get("webScope")),
+        )
+        .map((row) => ({
+          ...row,
+          wrapped: enc(row.wrapped),
+          signature: enc(row.signature),
+        })),
     });
   });
   routes.get("/spaces/:id/chain", device, async (c) => {
-    const chain = await keys.epochChain(c.get("user").id, c.req.param("id"));
+    const chain = await keys.epochChain(
+      c.get("user").id,
+      c.req.param("id"),
+      c.get("webScope"),
+    );
     return c.json({
       chain: chain.map((row) => ({
         epoch: row.epoch,
@@ -407,7 +436,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
       })),
     });
   });
-  routes.post("/spaces/:id/rotate", device, async (c) => {
+  routes.post("/spaces/:id/rotate", device, requirePersonal, async (c) => {
     const body = await parse(
       z.object({
         epoch: z.number().int().min(1),

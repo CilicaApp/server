@@ -26,6 +26,16 @@ const grantSchema = z.object({
   signature: b64,
 });
 
+/**
+ * The owner's statement that they added someone (`MemberStatement`): which of their devices
+ * signed it, when, and the 64-byte Ed25519 signature.
+ */
+const addedSchema = z.object({
+  deviceId: uuid.transform((id) => id.toLowerCase()),
+  atMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  signature: b64,
+});
+
 const rotationSchema = z.object({
   epoch: z.number().int().min(1),
   grants: z.array(grantSchema).min(1).max(200),
@@ -124,6 +134,8 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
         email: z.email().max(254),
         role: z.number().int(),
         invite: z.boolean().optional(),
+        // Required; checked by the service so a client without it gets a message for people
+        added: addedSchema.optional(),
       }),
       c.req.raw,
     );
@@ -141,14 +153,34 @@ export function shareRoutes(services: Services): Hono<AppEnv> {
     await sharing.grant(me(c), c.get("deviceId"), pathId(c, "space"), body);
     return c.json({ ok: true });
   });
+  // A new role: with the key again for someone who holds it, or a statement for someone waiting
   routes.put("/:space/people/:user", async (c) => {
     const body = await parse(
-      grantSchema.extend({ epoch: z.number().int().min(0) }),
+      z.object({
+        userId: z.string().min(1).max(100),
+        role: z.number().int(),
+        epoch: z.number().int().min(0).optional(),
+        wrapped: b64.optional(),
+        signature: b64.optional(),
+        added: addedSchema.optional(),
+      }),
       c.req.raw,
     );
     if (body.userId !== c.req.param("user"))
       throw HttpError.badRequest("That key is for someone else.");
-    await sharing.setRole(me(c), c.get("deviceId"), pathId(c, "space"), body);
+    const { epoch, wrapped, signature, ...change } = body;
+    const grant =
+      epoch !== undefined && wrapped && signature
+        ? { userId: body.userId, role: body.role, epoch, wrapped, signature }
+        : undefined;
+    if (!grant && (epoch !== undefined || wrapped || signature))
+      throw HttpError.badRequest(
+        "Send the key with its epoch, wrapped key and signature together.",
+      );
+    await sharing.setRole(me(c), c.get("deviceId"), pathId(c, "space"), {
+      ...change,
+      grant,
+    });
     return c.json({ ok: true });
   });
   routes.delete("/:space/people/:user", async (c) => {

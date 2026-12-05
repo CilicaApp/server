@@ -120,6 +120,32 @@ export async function spaceGrantMessage(input: {
 }
 
 /**
+ * The bytes an owner's device signs when it adds someone to a shared space, so the owner's
+ * other devices only hand the key to people the owner added, never to someone the server listed
+ * on its own:
+ * `"cilica/share-member/v1" || space_id || SHA-256(email) || role(u8) || signer_device_id ||
+ * signed_at_ms(u64)`, with the email trimmed and lowercased before hashing.
+ */
+export function shareMemberMessage(input: {
+  spaceId: string;
+  email: string;
+  role: number;
+  signerDeviceId: string;
+  signedAtMs: number;
+}): Uint8Array<ArrayBuffer> {
+  return concat(
+    "cilica/share-member/v1",
+    uuidBytes(input.spaceId),
+    new Bun.CryptoHasher("sha256")
+      .update(input.email.trim().toLowerCase())
+      .digest(),
+    Uint8Array.of(input.role),
+    uuidBytes(input.signerDeviceId),
+    u64(input.signedAtMs),
+  );
+}
+
+/**
  * The bytes a device signs to re-attach itself to a new session after signing in again, proving
  * it still holds its device key. The server issues `challenge` and accepts it for five minutes; replaying it within that time only repeats the same rebind.
  */

@@ -6,6 +6,7 @@
 import {
   deviceCertificateMessage,
   ROLE,
+  shareMemberMessage,
   spaceGrantMessage,
   uuidBytes,
 } from "../../src/crypto/signatures.ts";
@@ -147,6 +148,30 @@ export async function grant(
     wrapped: b64(wrapped),
     signature: b64(signature),
   };
+}
+
+/**
+ * The owner's statement that they added `email` with `role` to a shared space, signed by their
+ * device, as the wire's `added` object.
+ */
+export async function memberStatement(
+  deviceKey: SigningKey,
+  deviceId: string,
+  spaceId: string,
+  email: string,
+  role: number,
+  atMs = Date.now(),
+) {
+  const signature = await deviceKey.sign(
+    shareMemberMessage({
+      spaceId,
+      email,
+      role,
+      signerDeviceId: deviceId,
+      signedAtMs: atMs,
+    }),
+  );
+  return { deviceId, atMs, signature: b64(signature) };
 }
 
 /** Builds a content envelope with a real header (crypto.md §7) and random ciphertext. */

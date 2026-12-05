@@ -327,6 +327,7 @@ export class Services implements ServiceParts {
       config.masterKey,
       links,
       limiter,
+      webEditor,
     );
 
     // Administration: management API keys, plans, organisations, account deletion

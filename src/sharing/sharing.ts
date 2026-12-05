@@ -1,7 +1,12 @@
 import { and, asc, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Actor, AuditLog } from "../audit/audit-log.ts";
 import { SignupPolicy } from "../auth/signup-policy.ts";
-import { ROLE, verifyLinkCertificate } from "../crypto/signatures.ts";
+import {
+  ROLE,
+  shareMemberMessage,
+  verifyEd25519,
+  verifyLinkCertificate,
+} from "../crypto/signatures.ts";
 import type { Database, Db } from "../db/database.ts";
 import {
   accountKey,
@@ -84,6 +89,28 @@ export interface LinkInput {
   wrap: Uint8Array;
   sealedSecret: Uint8Array;
   epoch: number;
+}
+
+/**
+ * The owner's statement that they added someone with a role, signed by one of their devices
+ * (`shareMemberMessage`). The owner's devices check it before wrapping the key for that person.
+ */
+export interface MemberStatement {
+  deviceId: string;
+  atMs: number;
+  signature: Uint8Array;
+}
+
+/**
+ * A new role for someone in a shared space. Someone who holds the key gets it again for the new
+ * role (`grant`); someone still waiting for it gets a fresh statement for the new role
+ * (`added`) and no key, which comes through `pending` once the owner's device checks it.
+ */
+export interface RoleChange {
+  userId: string;
+  role: number;
+  grant?: GrantInput & { epoch: number };
+  added?: MemberStatement;
 }
 
 /** Someone's public identity, as clients need it to wrap keys and check signatures. */
@@ -650,8 +677,10 @@ export class Sharing {
 
   /**
    * What the owner's devices still owe: members waiting for the key at the current epoch (who now
-   * have keys of their own), and spaces that need a new key. Invites to accounts that now have
-   * keys turn into memberships first.
+   * have keys of their own), with their verified email and the owner's statement that added them
+   * (`null` when there's none: rows from before statements, or someone who held the key and only
+   * needs it again), and spaces that need a new key. Invites to accounts that now have keys turn
+   * into memberships first.
    */
   async pending(ownerId: string) {
     await this.claimInvitesOf(ownerId);
@@ -662,10 +691,15 @@ export class Sharing {
         userId: spaceMember.userId,
         role: spaceMember.role,
         epoch: space.epoch,
+        email: user.email,
+        addedDevice: spaceMember.addedDevice,
+        addedAtMs: spaceMember.addedAtMs,
+        addedSignature: spaceMember.addedSignature,
       })
       .from(spaceMember)
       .innerJoin(space, eq(space.id, spaceMember.spaceId))
       .innerJoin(accountKey, eq(accountKey.userId, spaceMember.userId))
+      .innerJoin(user, eq(user.id, spaceMember.userId))
       .where(
         and(
           eq(space.ownerId, ownerId),
@@ -688,9 +722,14 @@ export class Sharing {
       );
     return {
       grants: waiting.map((row) => ({
-        ...row,
+        spaceId: row.spaceId,
+        userId: row.userId,
+        role: row.role,
+        epoch: row.epoch,
+        email: row.email,
         name: identities.get(row.userId)?.name ?? "",
         keys: identities.get(row.userId)?.keys ?? null,
+        added: statementOf(row),
       })),
       rotations,
     };
@@ -709,19 +748,35 @@ export class Sharing {
    * Rate-limited, since it reveals whether an email has an account, and one with keys: that much
    * is unavoidable, because the key has to be sealed to someone and the owner has to know when
    * nobody can take it.
+   *
+   * `added` is the owner's statement, signed by one of their devices, that they added this email
+   * with this role. It's kept on the membership or invite, and the owner's devices check it
+   * before wrapping the key.
    */
   async addPerson(
     ownerId: string,
     spaceId: string,
-    input: { email: string; role: number; invite?: boolean },
+    input: {
+      email: string;
+      role: number;
+      invite?: boolean;
+      added?: MemberStatement;
+    },
   ): Promise<AddedPerson> {
     const shared = await this.ownedSpace(ownerId, spaceId);
     await this.assertOffered(ownerId, "sharing");
     assertShareable(input.role);
+    const email = input.email.trim().toLowerCase();
+    const added = await this.assertAdded(
+      ownerId,
+      spaceId,
+      email,
+      input.role,
+      input.added,
+    );
     await this.limit(`share:people:${ownerId}`, PEOPLE_PER_HOUR, HOUR);
     await this.limit(`share:people-day:${ownerId}`, PEOPLE_PER_DAY, DAY);
     const db = this.deps.db.primary;
-    const email = input.email.trim().toLowerCase();
 
     // Nobody shares with themselves
     const [owner] = await db
@@ -741,7 +796,7 @@ export class Sharing {
         and(sql`lower(${user.email}) = ${email}`, eq(user.emailVerified, true)),
       );
     if (found) {
-      const added = await db.transaction(async (tx) => {
+      const joined = await db.transaction(async (tx) => {
         await this.assertRoom(spaceId, tx);
         const rows = await tx
           .insert(spaceMember)
@@ -750,6 +805,7 @@ export class Sharing {
             userId: found.id,
             role: input.role,
             addedBy: ownerId,
+            ...statementColumns(added),
           })
           .onConflictDoNothing()
           .returning({ userId: spaceMember.userId });
@@ -765,7 +821,7 @@ export class Sharing {
         );
         return rows.length > 0;
       });
-      if (!added)
+      if (!joined)
         throw HttpError.conflict(
           "They already have access to this note.",
           "already_member",
@@ -810,6 +866,7 @@ export class Sharing {
         spaceId,
         email,
         input.role,
+        added,
       ),
     };
   }
@@ -855,13 +912,14 @@ export class Sharing {
       .limit(SEARCH_RESULTS);
   }
 
-  /** Creates or refreshes an invite and emails it. */
+  /** Creates or refreshes an invite with the owner's statement, and emails it. */
   private async invite(
     ownerId: string,
     ownerName: string,
     spaceId: string,
     email: string,
     role: number,
+    added: MemberStatement,
   ) {
     const db = this.deps.db.primary;
     const days = await this.deps.settings.get("sharing.inviteDays");
@@ -880,7 +938,7 @@ export class Sharing {
         .where(and(eq(spaceInvite.spaceId, spaceId), openInvite()));
       const existing = await tx
         .update(spaceInvite)
-        .set({ role, expiresAt })
+        .set({ role, expiresAt, ...statementColumns(added) })
         .where(
           and(
             eq(spaceInvite.spaceId, spaceId),
@@ -905,7 +963,14 @@ export class Sharing {
               );
             return tx
               .insert(spaceInvite)
-              .values({ spaceId, email, role, invitedBy: ownerId, expiresAt })
+              .values({
+                spaceId,
+                email,
+                role,
+                invitedBy: ownerId,
+                expiresAt,
+                ...statementColumns(added),
+              })
               .returning({
                 id: spaceInvite.id,
                 email: spaceInvite.email,
@@ -1007,6 +1072,44 @@ export class Sharing {
     await this.deps.keys.assertGrant(spaceId, input.epoch, input, actor);
   }
 
+  /**
+   * Checks the owner's statement that they added `email` with `role` to this space: signed by a
+   * current device of the owner. Returns it, or throws a 400 saying what to do.
+   */
+  private async assertAdded(
+    ownerId: string,
+    spaceId: string,
+    email: string,
+    role: number,
+    added: MemberStatement | undefined,
+  ): Promise<MemberStatement> {
+    if (!added)
+      throw HttpError.badRequest(
+        "Adding someone now needs your device to sign who you're adding. Update Cilica and try again.",
+        "statement_required",
+      );
+    const signer = await this.deps.keys.findCurrentDevice(
+      ownerId,
+      added.deviceId,
+    );
+    const message = shareMemberMessage({
+      spaceId,
+      email,
+      role,
+      signerDeviceId: added.deviceId,
+      signedAtMs: added.atMs,
+    });
+    if (
+      !signer ||
+      !(await verifyEd25519(signer.signPk, added.signature, message))
+    )
+      throw HttpError.badRequest(
+        "Adding this person isn't signed by one of your devices for this note, email and role. Try adding them again.",
+        "bad_statement",
+      );
+    return added;
+  }
+
   /** Stores a checked grant, replacing any for the same person and epoch. */
   private async saveGrant(
     db: Db,
@@ -1037,41 +1140,99 @@ export class Sharing {
   }
 
   /**
-   * The owner changes someone's role, with a grant signed for the new role. The grant is checked
-   * first, and the role and grant change together.
+   * The owner changes someone's role. Someone who holds the key gets it again, signed for the same
+   * or a higher role (lowering them takes a rotation, `rotate`, so their grant at this epoch keeps
+   * the role they wrote under); someone still waiting for it gets a fresh statement for the new
+   * role instead, and the key later through `pending`. Signatures are checked first, and the
+   * role, statement and key change together. A role change that brings a key and no statement
+   * drops the old statement, which named the old role.
    */
   async setRole(
     ownerId: string,
     deviceId: string,
     spaceId: string,
-    input: GrantInput & { epoch: number },
+    input: RoleChange,
   ): Promise<void> {
     const shared = await this.ownedSpace(ownerId, spaceId);
     assertShareable(input.role);
     if (input.userId === shared.ownerId)
       throw HttpError.badRequest("Transfer ownership to change your own role.");
-    if (input.epoch !== shared.epoch)
-      throw HttpError.conflict(
-        "This note's key changed at the same time. Sync and try again.",
-        "epoch_conflict",
-      );
-    await this.assertSignedGrant(ownerId, deviceId, spaceId, input);
     const db = this.deps.db.primary;
+
+    // Check what's signed before touching anything
+    if (input.grant) {
+      if (input.grant.epoch !== shared.epoch)
+        throw HttpError.conflict(
+          "This note's key changed at the same time. Sync and try again.",
+          "epoch_conflict",
+        );
+      await this.assertSignedGrant(ownerId, deviceId, spaceId, input.grant);
+    }
+    if (input.added) {
+      const [person] = await db
+        .select({ email: user.email })
+        .from(user)
+        .where(eq(user.id, input.userId));
+      if (!person)
+        throw HttpError.notFound("They aren't in this note any more.");
+      await this.assertAdded(
+        ownerId,
+        spaceId,
+        person.email,
+        input.role,
+        input.added,
+      );
+    }
+
     await db.transaction(async (tx) => {
+      // Whether they hold the key now decides what the change must bring
       const [before] = await tx
-        .select({ role: spaceMember.role })
+        .select({
+          role: spaceMember.role,
+          hasKey: sql<boolean>`exists (select 1 from space_grant g where g.space_id = ${spaceId} and g.user_id = ${input.userId} and g.epoch = (select epoch from space where id = ${spaceId}))`,
+        })
         .from(spaceMember)
         .where(
           and(
             eq(spaceMember.spaceId, spaceId),
             eq(spaceMember.userId, input.userId),
           ),
-        );
+        )
+        .for("update");
       if (!before)
         throw HttpError.notFound("They aren't in this note any more.");
+      // Re-granting a lower role at the same epoch would replace the grant their writes at this
+      // epoch verify under, so lowering a key holder goes through a rotation
+      if (before.hasKey && input.role < before.role)
+        throw HttpError.badRequest(
+          "Lowering someone's role moves the note to a new key. Update Cilica and try again.",
+          "lower_with_new_key",
+        );
+      if (before.hasKey && !input.grant)
+        throw HttpError.badRequest(
+          "They already have this note's key, so send it again for their new role.",
+          "grant_required",
+        );
+      if (!before.hasKey && input.grant)
+        throw HttpError.badRequest(
+          "They're still waiting for this note's key. Change their role without it; your device sends the key once they can take it.",
+          "waiting_for_key",
+        );
+      if (!before.hasKey && !input.added)
+        throw HttpError.badRequest(
+          "They're still waiting for this note's key, so sign that you're adding them with their new role. Update Cilica and try again.",
+          "statement_required",
+        );
+
+      // The new role, with the statement that names it
       await tx
         .update(spaceMember)
-        .set({ role: input.role })
+        .set({
+          role: input.role,
+          ...(input.added || before.role !== input.role
+            ? statementColumns(input.added ?? null)
+            : {}),
+        })
         .where(
           and(
             eq(spaceMember.spaceId, spaceId),
@@ -1089,7 +1250,7 @@ export class Sharing {
         },
         tx,
       );
-      await this.saveGrant(tx, deviceId, spaceId, input);
+      if (input.grant) await this.saveGrant(tx, deviceId, spaceId, input.grant);
     });
     await this.deps.realtime.sharesChanged(input.userId);
   }
@@ -1156,8 +1317,9 @@ export class Sharing {
 
   /**
    * Moves a shared space to its next epoch, from the owner's device: a grant for each member who
-   * keeps access (signed for their current role), the previous key chained under the new one,
-   * and the link's key re-wrapped when a link is on. Members left out wait for the key.
+   * keeps access (signed for their current role, or a lower one to lower them with the new key),
+   * the previous key chained under the new one, and the link's key re-wrapped when a link is on.
+   * Members left out wait for the key.
    */
   async rotate(
     ownerId: string,
@@ -1231,13 +1393,25 @@ export class Sharing {
     const finalOwner = newOwner ?? ownerId;
     const actor = await this.deps.keys.currentDevice(ownerId, deviceId);
     const seen = new Set<string>();
+    const lowered: Array<{ userId: string; from: number; role: number }> = [];
     for (const grant of input.grants) {
-      if (seen.has(grant.userId) || roles.get(grant.userId) !== grant.role)
+      const role = roles.get(grant.userId);
+      // A plain rotation may lower someone (never the owner): their grants at earlier epochs keep
+      // the role they wrote under, so what they wrote still verifies
+      const lowers =
+        !newOwner &&
+        role !== undefined &&
+        role !== ROLE.owner &&
+        grant.role < role &&
+        (SHAREABLE as readonly number[]).includes(grant.role);
+      if (seen.has(grant.userId) || (role !== grant.role && !lowers))
         throw HttpError.badRequest(
           "A key in this change is for someone who isn't in the note, or with the wrong role.",
           "bad_grant",
         );
       seen.add(grant.userId);
+      if (lowers)
+        lowered.push({ userId: grant.userId, from: role, role: grant.role });
       await this.deps.keys.assertGrant(shared.id, input.epoch, grant, actor);
     }
     if (!seen.has(finalOwner) || !seen.has(ownerId))
@@ -1292,6 +1466,26 @@ export class Sharing {
         epoch: input.epoch,
         wrappedPrevious: input.wrappedPrevious,
       });
+
+      // Lowered roles take effect with the new key; a statement names the old role, so it goes
+      for (const change of lowered) {
+        const [updated] = await tx
+          .update(spaceMember)
+          .set({ role: change.role, ...statementColumns(null) })
+          .where(
+            and(
+              eq(spaceMember.spaceId, shared.id),
+              eq(spaceMember.userId, change.userId),
+              eq(spaceMember.role, change.from),
+            ),
+          )
+          .returning({ userId: spaceMember.userId });
+        if (!updated)
+          throw HttpError.conflict(
+            "Someone's role in this note changed at the same time. Sync and try again.",
+            "role_conflict",
+          );
+      }
       if (link && input.link)
         await tx
           .update(shareLink)
@@ -1336,7 +1530,11 @@ export class Sharing {
               action: "share.rotate",
               targetType: "space",
               targetId: shared.id,
-              after: { epoch: input.epoch, members: input.grants.length },
+              after: {
+                epoch: input.epoch,
+                members: input.grants.length,
+                lowered: lowered.map(({ userId, role }) => ({ userId, role })),
+              },
             },
         tx,
       );
@@ -1638,6 +1836,7 @@ export class Sharing {
             userId,
             role: invite.role,
             addedBy: invite.invitedBy,
+            ...statementColumns(statementOf(invite)),
           })
           .onConflictDoNothing();
         await tx
@@ -1747,6 +1946,30 @@ function openInvite() {
     isNull(spaceInvite.cancelledAt),
     gt(spaceInvite.expiresAt, new Date()),
   );
+}
+
+/** A statement as the columns that keep it, all null for none. */
+function statementColumns(added: MemberStatement | null) {
+  return {
+    addedDevice: added?.deviceId ?? null,
+    addedAtMs: added?.atMs ?? null,
+    addedSignature: added?.signature ?? null,
+  };
+}
+
+/** The statement kept in a membership or invite, or `null` when it has none. */
+function statementOf(row: {
+  addedDevice: string | null;
+  addedAtMs: number | null;
+  addedSignature: Uint8Array | null;
+}): MemberStatement | null {
+  if (!row.addedDevice || row.addedAtMs === null || !row.addedSignature)
+    return null;
+  return {
+    deviceId: row.addedDevice,
+    atMs: row.addedAtMs,
+    signature: row.addedSignature,
+  };
 }
 
 /** People and links can be viewers or editors; ownership is only transferred. */

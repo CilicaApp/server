@@ -14,11 +14,20 @@ import {
   entitlementInputSchema,
   planInputSchema,
 } from "../src/plans/plan-admin.ts";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { KIND } from "../src/crypto/envelope.ts";
+import { ROLE } from "../src/crypto/signatures.ts";
+import {
+  BlobUploadSchema,
+  SnapshotSchema,
+} from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { webEditorCsp } from "../src/web-editor/routes.ts";
 import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
-import { readyAccount } from "./support/accounts.ts";
-import { b64, random } from "./support/client-keys.ts";
+import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
+import { b64, envelope, random } from "./support/client-keys.ts";
 import { registerPassword, signInWithPassword } from "./support/passwords.ts";
+import { startRealtime } from "./support/realtime.ts";
+import { addMember, PROTOBUF, pushDoc, share } from "./support/sharing.ts";
 
 // A small web editor build, as the app repo's `bun run build:web` writes one
 const build = mkdtempSync(join(tmpdir(), "cilica-web-editor-"));
@@ -37,8 +46,10 @@ writeFileSync(join(build, "secret.txt"), "not part of the build");
 
 const server = await createTestServer({ CILICA_WEB_EDITOR_DIR: build });
 const { services, app, request } = server;
+const realtime = startRealtime(server);
 afterAll(async () => {
   app.pages.stop();
+  await realtime.stop();
   await services.close();
 });
 
@@ -436,6 +447,285 @@ describe("shared notes in the browser", () => {
       "/app/assets/index-a1b2.js",
     );
     await services.settings.set("sharing.links", true, SYSTEM);
+  });
+});
+
+describe("a browser that opens only what's shared with it", () => {
+  /** Makes a device a browser, or a computer again. */
+  const platform = (deviceId: string, value: "web" | "macos") =>
+    services.db
+      .sql`UPDATE device SET platform = ${value} WHERE id = ${deviceId}`;
+
+  /** A refusal's status and code. */
+  const refusal = async (response: Response) => ({
+    status: response.status,
+    code: response.status === 403 ? (await body(response)).error.code : null,
+  });
+  const SHARED_ONLY = { status: 403, code: "web_editor_shared_only" };
+
+  let owner: ReadyAccount;
+  let guest: ReadyAccount;
+  let sharedId: string;
+  const personalDoc = Bun.randomUUIDv7();
+  const personalBlob = Bun.randomUUIDv7();
+  const pendingBlob = Bun.randomUUIDv7();
+
+  beforeAll(async () => {
+    // Someone without the web editor in their plan, with a note shared with them
+    owner = await readyAccount(server);
+    guest = await readyAccount(server);
+    sharedId = await share(owner);
+    await addMember(owner, sharedId, guest, ROLE.editor);
+    expect(
+      (await pushDoc(guest.api, guest.spaceId, personalDoc, guest.deviceId))
+        .status,
+    ).toBe(200);
+    await services.db
+      .sql`INSERT INTO sync_blob (id, space_id, size, status, author_device) VALUES (${personalBlob}, ${guest.spaceId}, 10, 'stored', ${guest.deviceId}), (${pendingBlob}, ${guest.spaceId}, 10, 'pending', ${guest.deviceId})`;
+    await withoutWebEditor(guest.userId);
+    await platform(guest.deviceId, "web");
+    services.webEditor.forget(guest.userId);
+  });
+  afterAll(async () => {
+    await platform(guest.deviceId, "macos");
+  });
+
+  test("is refused every route that reaches its personal space, with a reason", async () => {
+    expect(await services.webEditor.access(guest.userId)).toEqual({
+      state: "ready",
+      scope: "shared",
+    });
+    const sync = (path: string, init?: RequestInit) =>
+      guest.api(`/sync${path}`, init);
+    const routes: Array<[string, () => Promise<Response> | Response]> = [
+      [
+        "push",
+        () =>
+          pushDoc(guest.api, guest.spaceId, Bun.randomUUIDv7(), guest.deviceId),
+      ],
+      ["changes", () => sync(`/spaces/${guest.spaceId}/changes?since=0`)],
+      ["note log", () => sync(`/docs/${personalDoc}?after=0`)],
+      [
+        "snapshot",
+        () =>
+          sync(`/docs/${personalDoc}/snapshot`, {
+            method: "POST",
+            headers: PROTOBUF,
+            body: toBinary(
+              SnapshotSchema,
+              create(SnapshotSchema, {
+                seq: 1n,
+                envelope: envelope({
+                  kind: KIND.snapshot,
+                  spaceId: guest.spaceId,
+                  epoch: 0,
+                  objectId: personalDoc,
+                  deviceId: guest.deviceId,
+                }),
+              }),
+            ),
+          }),
+      ],
+      ["note delete", () => sync(`/docs/${personalDoc}`, { method: "DELETE" })],
+      [
+        "file upload",
+        () =>
+          sync("/blobs", {
+            method: "POST",
+            headers: PROTOBUF,
+            body: toBinary(
+              BlobUploadSchema,
+              create(BlobUploadSchema, {
+                spaceId: guest.spaceId,
+                blobId: Bun.randomUUIDv7(),
+                size: 10n,
+              }),
+            ),
+          }),
+      ],
+      [
+        "file confirm",
+        () => sync(`/blobs/${pendingBlob}/complete`, { method: "POST" }),
+      ],
+      ["file download", () => sync(`/blobs/${personalBlob}`)],
+      ["key chain", () => guest.api(`/spaces/${guest.spaceId}/chain`)],
+      [
+        "space rotation",
+        () =>
+          guest.api(`/spaces/${guest.spaceId}/rotate`, {
+            method: "POST",
+            json: {},
+          }),
+      ],
+      [
+        "account rotation",
+        () => guest.api("/keys/rotate", { method: "POST", json: {} }),
+      ],
+      ["task runner", () => guest.api("/tasks/runner")],
+      ["tasks", () => guest.api("/tasks/remote")],
+      [
+        "task key",
+        () =>
+          guest.api(`/tasks/remote/${Bun.randomUUIDv7()}`, {
+            method: "PUT",
+            json: {},
+          }),
+      ],
+    ];
+    for (const [name, send] of routes)
+      expect({ name, ...(await refusal(await send())) }).toEqual({
+        name,
+        ...SHARED_ONLY,
+      });
+    const refused = await body(await guest.api("/tasks/remote"));
+    expect(refused.error.message).toContain("Upgrade your plan");
+
+    // The spaces list leaves the personal space's key out
+    const spaces = await body(await guest.api("/spaces"));
+    expect(
+      spaces.spaces.map((row: { spaceId: string }) => row.spaceId),
+    ).toEqual([sharedId]);
+  });
+
+  test("keeps its account keys and everything shared with it", async () => {
+    expect((await guest.api("/keys")).status).toBe(200);
+    expect((await guest.api("/keys/handoff")).status).toBe(200);
+    expect((await guest.api("/shares")).status).toBe(200);
+    expect((await guest.api(`/shares/${sharedId}`)).status).toBe(200);
+    expect((await guest.api(`/spaces/${sharedId}/chain`)).status).toBe(200);
+    const docId = Bun.randomUUIDv7();
+    expect(
+      (await pushDoc(guest.api, sharedId, docId, guest.deviceId)).status,
+    ).toBe(200);
+    expect(
+      (await guest.api(`/sync/spaces/${sharedId}/changes?since=0`)).status,
+    ).toBe(200);
+    expect((await guest.api(`/sync/docs/${docId}?after=0`)).status).toBe(200);
+  });
+
+  test("its live connection follows shared notes, never the personal space", async () => {
+    const socket = await realtime.connect(guest.api);
+    const answer = async (ref: number) =>
+      (
+        await socket.waitFor(
+          (frame) =>
+            (frame.message.case === "ack" || frame.message.case === "error") &&
+            frame.message.value.ref === ref,
+        )
+      ).message;
+    socket.send({
+      ref: 1,
+      message: { case: "subscribe", value: { spaceIds: [guest.spaceId] } },
+    });
+    socket.send({
+      ref: 2,
+      message: { case: "subscribe", value: { docIds: [personalDoc] } },
+    });
+    socket.send({
+      ref: 3,
+      message: {
+        case: "append",
+        value: {
+          docId: personalDoc,
+          envelopes: [
+            envelope({
+              kind: KIND.docUpdate,
+              spaceId: guest.spaceId,
+              epoch: 0,
+              objectId: personalDoc,
+              deviceId: guest.deviceId,
+            }),
+          ],
+        },
+      },
+    });
+    socket.send({
+      ref: 4,
+      message: { case: "subscribe", value: { spaceIds: [sharedId] } },
+    });
+    for (const ref of [1, 2, 3]) {
+      const message = await answer(ref);
+      expect(message.case === "error" && message.value.code).toBe(
+        "web_editor_shared_only",
+      );
+    }
+    expect((await answer(4)).case).toBe("ack");
+
+    // Checked frame by frame: once the web editor is off, nothing more gets through
+    await services.settings.set("webEditor.enabled", false, SYSTEM);
+    socket.send({
+      ref: 5,
+      message: { case: "subscribe", value: { spaceIds: [sharedId] } },
+    });
+    const off = await answer(5);
+    expect(off.case === "error" && off.value.code).toBe(
+      "web_editor_unavailable",
+    );
+    socket.socket.close();
+  });
+
+  test("the same account's computer, and a browser whose plan includes the web editor, reach it", async () => {
+    // The guest's own computer
+    await platform(guest.deviceId, "macos");
+    expect(
+      (
+        await pushDoc(
+          guest.api,
+          guest.spaceId,
+          Bun.randomUUIDv7(),
+          guest.deviceId,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await guest.api(`/spaces/${guest.spaceId}/chain`)).status).toBe(
+      200,
+    );
+    expect((await guest.api("/tasks/remote")).status).toBe(200);
+    await platform(guest.deviceId, "web");
+
+    // A browser with the full web editor
+    const full = await readyAccount(server);
+    await platform(full.deviceId, "web");
+    try {
+      expect(await services.webEditor.access(full.userId)).toEqual({
+        state: "ready",
+        scope: "full",
+      });
+      expect(
+        (
+          await pushDoc(
+            full.api,
+            full.spaceId,
+            Bun.randomUUIDv7(),
+            full.deviceId,
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (await full.api(`/sync/spaces/${full.spaceId}/changes?since=0`)).status,
+      ).toBe(200);
+      expect((await full.api(`/spaces/${full.spaceId}/chain`)).status).toBe(
+        200,
+      );
+      expect((await full.api("/tasks/remote")).status).toBe(200);
+      const spaces = await body(await full.api("/spaces"));
+      expect(
+        spaces.spaces.map((row: { spaceId: string }) => row.spaceId),
+      ).toEqual([full.spaceId]);
+      const socket = await realtime.connect(full.api);
+      socket.send({
+        ref: 1,
+        message: { case: "subscribe", value: { spaceIds: [full.spaceId] } },
+      });
+      const ack = await socket.waitFor(
+        (frame) =>
+          frame.message.case === "ack" || frame.message.case === "error",
+      );
+      expect(ack.message.case).toBe("ack");
+      socket.socket.close();
+    } finally {
+      await platform(full.deviceId, "macos");
+    }
   });
 });
 

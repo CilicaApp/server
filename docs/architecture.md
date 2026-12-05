@@ -197,7 +197,7 @@ Throw `HttpError(status, code, message, headers?)` or a helper: `badRequest`, `u
 ### Sessions and devices (`src/http/session.ts`, `src/keys/routes.ts`, `src/sharing/actor.ts`)
 
 - `requireSession(auth)`: Better Auth's `getSession` on the request's bearer token or cookie (suspended accounts are refused). Sets `user` and `sessionId`.
-- `requireDevice(services)`: the `X-Cilica-Device` header must name a registered device of this account bound to this session (`Keys.deviceForSession`). A `web` platform device additionally needs the web editor open to the person (`WebEditorAccess.require`). Sets `deviceId`.
+- `requireDevice(services)`: the `X-Cilica-Device` header must name a registered device of this account bound to this session (`Keys.deviceForSession`). A `web` platform device additionally needs the web editor open to the person (`WebEditorAccess.require`). Sets `deviceId`, and for a browser `webScope` (`full` or `shared`). `requirePersonal` goes after it on routes that reach the personal space and refuses `shared` scope.
 - `requireActor(services)`: either a link session (`Authorization: Bearer cilica-link.…`, checked by `LinkAccess`) or session + device. Sets `actor: SyncActor`.
 - The AI gateway and runner routes have their own middleware for `x-api-key` and job tokens (see [gateways-and-tasks.md](gateways-and-tasks.md)).
 
