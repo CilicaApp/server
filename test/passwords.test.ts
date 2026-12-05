@@ -60,16 +60,24 @@ async function accountWithPassword(password = TEST_PASSWORD) {
   return { id, email, exportKey: registered.exportKey };
 }
 
-/** Puts a password unlock on the account, signed by `signer`, sealed to `publicKey`. */
+/**
+ * Puts a password unlock on the account, signed by `signer`, sealed to `publicKey`, with the
+ * password's `endorsement` when given.
+ */
 async function putPasswordUnlock(
   me: ReadyAccount,
   publicKey: Uint8Array = random(32),
   signer: SigningKey = me.accountKey,
+  endorsement?: { generation: number; signature: string },
 ) {
   const certificate = await passwordCertificate(signer, me.userId, publicKey);
   return me.api("/keys/password", {
     method: "PUT",
-    json: { certificate: b64(certificate), wrap: b64(random(180)) },
+    json: {
+      certificate: b64(certificate),
+      wrap: b64(random(180)),
+      endorsement,
+    },
   });
 }
 
@@ -335,10 +343,45 @@ describe("the password unlocking the account", () => {
     secrets.push(stored.wrap);
   });
 
+  test("keeps the password's endorsement of the current keys, as it came", async () => {
+    const me = await readyAccount(server);
+    const publicKey = random(32);
+
+    // Of another generation, or not a signature: refused
+    const later = { generation: 1, signature: b64(random(64)) };
+    const refused = await putPasswordUnlock(
+      me,
+      publicKey,
+      me.accountKey,
+      later,
+    );
+    expect(refused.status).toBe(400);
+    expect((await body(refused)).error.code).toBe("bad_endorsement");
+    const short = { generation: 0, signature: b64(random(32)) };
+    expect(
+      (await putPasswordUnlock(me, publicKey, me.accountKey, short)).status,
+    ).toBe(400);
+
+    // Of the current keys: handed back with the wrap
+    const endorsement = { generation: 0, signature: b64(random(64)) };
+    expect(
+      (await putPasswordUnlock(me, publicKey, me.accountKey, endorsement))
+        .status,
+    ).toBe(204);
+    expect((await body(await me.api("/keys/password"))).endorsement).toEqual(
+      endorsement,
+    );
+
+    // Set again without one, as clients from before endorsements do: dropped
+    expect((await putPasswordUnlock(me, publicKey)).status).toBe(204);
+    expect((await body(await me.api("/keys/password"))).endorsement).toBeNull();
+  });
+
   test("a rotation must carry it, for the same key", async () => {
     const me = await readyAccount(server);
     const publicKey = random(32);
-    await putPasswordUnlock(me, publicKey);
+    const endorsement = { generation: 0, signature: b64(random(64)) };
+    await putPasswordUnlock(me, publicKey, me.accountKey, endorsement);
     const next = await signingKey();
 
     // Left out: refused
@@ -372,6 +415,9 @@ describe("the password unlocking the account", () => {
     expect(ok.status).toBe(200);
     const stored = await body(await me.api("/keys/password"));
     expect(stored).toMatchObject({ wrap, generation: 1 });
+
+    // The endorsement stays: only the password can make a new one
+    expect(stored.endorsement).toEqual(endorsement);
   });
 
   test("resetting the password removes it, ends sessions and moves the keys on", async () => {

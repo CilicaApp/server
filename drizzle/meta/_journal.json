@@ -120,6 +120,13 @@
       "when": 1796438602586,
       "tag": "0016_device_removal_statement",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796439441458,
+      "tag": "0017_password_endorsement",
+      "breakpoints": true
     }
   ]
 }
