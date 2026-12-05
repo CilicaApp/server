@@ -14,6 +14,7 @@ import { MAX_ACTIVE_STREAMS } from "../src/transcription/relay.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { fakeFileStt, fakeStreamingStt, wav } from "./support/upstreams.ts";
+import { estimateSeconds } from "../src/transcription/relay.ts";
 
 const server = await createTestServer();
 const { services } = server;
@@ -372,5 +373,69 @@ describe("files", () => {
     const ticket = await me.api("/transcribe/ticket", { method: "POST" });
     expect(ticket.status).toBe(409);
     expect((await body(ticket)).error.code).toBe("wrong_transport");
+  });
+});
+
+describe("duration billed when the provider reports none", () => {
+  /** `wav(seconds)` with header fields changed: `[offset, bytes, value]`, little-endian. */
+  const forged = (
+    seconds: number,
+    ...fields: Array<[number, 2 | 4, number]>
+  ) => {
+    const bytes = wav(seconds);
+    const view = new DataView(bytes.buffer);
+    for (const [offset, size, value] of fields)
+      if (size === 2) view.setUint16(offset, value, true);
+      else view.setUint32(offset, value, true);
+    return bytes;
+  };
+
+  /** `wav(seconds)` with a chunk of `junk` bytes before its `fmt ` chunk. */
+  const withJunkChunk = (seconds: number, junk: Uint8Array) => {
+    const plain = wav(seconds);
+    const chunk = new Uint8Array(8 + junk.byteLength);
+    chunk.set(new TextEncoder().encode("JUNK"), 0);
+    new DataView(chunk.buffer).setUint32(4, junk.byteLength, true);
+    chunk.set(junk, 8);
+    const out = new Uint8Array(plain.byteLength + chunk.byteLength);
+    out.set(plain.subarray(0, 12), 0);
+    out.set(chunk, 12);
+    out.set(plain.subarray(12), 12 + chunk.byteLength);
+    return out;
+  };
+
+  /** Junk shaped like a `fmt ` body claiming a byte rate of 4 GB/s. */
+  const fakeFormat = new Uint8Array(16);
+  new DataView(fakeFormat.buffer).setUint32(4, 0xffff_ffff, true);
+
+  test.each([
+    ["an honest 16 kHz mono file", wav(10), 10],
+    [
+      "a byte rate claiming far more than the samples",
+      forged(10, [28, 4, 3_200_000]),
+      10,
+    ],
+    [
+      "a block size claiming more than the samples",
+      forged(10, [32, 2, 64]),
+      10,
+    ],
+    [
+      "a sample rate beyond any real one",
+      forged(10, [24, 4, 0xffff_ffff], [28, 4, 0xffff_ffff]),
+      Math.ceil(320_000 / (48_000 * 2 * 4)),
+    ],
+    ["a byte rate of zero", forged(10, [28, 4, 0]), 10],
+    ["another chunk before the format", withJunkChunk(10, fakeFormat), 10],
+    [
+      "a data chunk claiming fewer bytes than it holds",
+      forged(10, [40, 4, 2]),
+      10,
+    ],
+    ["a compressed format inside WAV", forged(10, [20, 2, 0x55]), 21],
+    ["not WAV at all", new Uint8Array(32_000), 2],
+    ["almost nothing", new Uint8Array(10), 1],
+  ] as const)("%s", async (_, bytes, seconds) => {
+    expect(await estimateSeconds(new Blob([bytes]))).toBe(seconds);
   });
 });

@@ -195,7 +195,7 @@ Exactly one enabled provider is the default (a partial unique index, `transcript
 
 ### File flow
 
-`TranscriptionRelay.transcribeFile` for `POST /api/v1/transcribe/file` (25 MiB body limit): admit, count a request, take slots, rebuild the form, send it with the server's key (`authorization: Bearer`, 120 s timeout, no redirects). 401/403 from upstream becomes 502 `upstream_key_refused`; a 3xx becomes 502; other statuses pass through with the provider's body. On success it meters the provider's reported duration (`usage.seconds` when `usage.type === "duration"`, or `duration`), or else an estimate from the file (exact for WAV from its header, 16 000 bytes/s otherwise, at least 1 s).
+`TranscriptionRelay.transcribeFile` for `POST /api/v1/transcribe/file` (25 MiB body limit): admit, count a request, take slots, rebuild the form, send it with the server's key (`authorization: Bearer`, 120 s timeout, no redirects). 401/403 from upstream becomes 502 `upstream_key_refused`; a 3xx becomes 502; other statuses pass through with the provider's body. On success it meters the provider's reported duration (`usage.seconds` when `usage.type === "duration"`, or `duration`), or else an estimate from the file, at least 1 s (`estimateSeconds`). Uncompressed WAV (PCM, float, A-law, µ-law, extensible) is measured from the bytes after its `data` chunk header at the slowest byte rate its `fmt ` fields give (sample rate × channels × sample size, sample rate × block size, the stated byte rate; capped at 48 kHz stereo 32-bit), so a header field that lies can only raise the bill, and the `data` chunk's stated size is ignored. The chunks are found by walking the first 4 KiB, not at fixed offsets. Anything else, compressed WAV included, is estimated at 16 000 bytes/s.
 
 The wrong endpoint for the provider's transport gives 409 `wrong_transport`. No usable default provider gives 503 `not_set_up` ("Choose another engine in Settings › Transcription").
 
@@ -241,7 +241,7 @@ The wrong endpoint for the provider's transport gives 409 `wrong_transport`. No 
 
 ### Tests
 
-`test/transcription.test.ts` (Soniox relay and metering, query filtering and key header, per-account and provider caps, forged tickets and plan/quota refusals, not cutting off over-quota streams, no provider, file relay with reported duration, transport mismatch), `test/providers.test.ts` (transcription provider admin, default handling, stream probe), `test/gateway-privacy.test.ts`. Fakes: `fakeStreamingStt`, `fakeFileStt` and `wav` in `test/support/upstreams.ts`.
+`test/transcription.test.ts` (Soniox relay and metering, query filtering and key header, per-account and provider caps, forged tickets and plan/quota refusals, not cutting off over-quota streams, no provider, file relay with reported duration, transport mismatch, the duration billed from forged WAV headers), `test/providers.test.ts` (transcription provider admin, default handling, stream probe), `test/gateway-privacy.test.ts`. Fakes: `fakeStreamingStt`, `fakeFileStt` and `wav` in `test/support/upstreams.ts`.
 
 ### Making changes
 

@@ -38,6 +38,12 @@ const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 /** Bytes per second assumed for compressed audio when the provider doesn't report a duration. */
 const COMPRESSED_BYTES_PER_SECOND = 16_000;
 
+/** Highest byte rate an uncompressed WAV is billed at: 48 kHz stereo, 32-bit samples. */
+const MAX_PCM_BYTES_PER_SECOND = 48_000 * 2 * 4;
+
+/** How much of a file's start is searched for a WAV's `fmt ` and `data` chunks. */
+const WAV_HEADER_SCAN = 4096;
+
 // ---------- Types ---------- //
 
 /** Per-connection state for a relayed stream. */
@@ -572,21 +578,73 @@ function reportedSeconds(text: string): number | undefined {
   }
 }
 
-/** Seconds of audio in a file: exact for WAV, estimated for compressed formats. Never below one. */
-async function estimateSeconds(file: Blob): Promise<number> {
-  const header = new DataView(await file.slice(0, 44).arrayBuffer());
-  const isWav =
-    header.byteLength >= 44 &&
-    header.getUint32(0, false) === 0x52494646 && // "RIFF"
-    header.getUint32(8, false) === 0x57415645; // "WAVE"
-  const bytesPerSecond = isWav
-    ? header.getUint32(28, true)
-    : COMPRESSED_BYTES_PER_SECOND;
-  const audioBytes = isWav ? file.size - 44 : file.size;
-  return Math.max(
-    1,
-    Math.ceil(audioBytes / (bytesPerSecond || COMPRESSED_BYTES_PER_SECOND)),
+/**
+ * Seconds of audio in a file, for billing when the provider reports none. Never below one.
+ *
+ * Uncompressed WAV is measured from the bytes after its header at the slowest rate any of the
+ * header's fields gives (sample rate × channels × sample size, sample rate × block size, and the
+ * stated byte rate), capped at `MAX_PCM_BYTES_PER_SECOND`, so a field that lies can only raise the
+ * bill. The `data` chunk's stated size isn't used. Everything else, compressed WAV included, is
+ * estimated at `COMPRESSED_BYTES_PER_SECOND`.
+ */
+export async function estimateSeconds(file: Blob): Promise<number> {
+  const header = new DataView(
+    await file.slice(0, WAV_HEADER_SCAN).arrayBuffer(),
   );
+  const pcm = pcmLayout(header);
+  const seconds = pcm
+    ? (file.size - pcm.dataStart) / pcm.bytesPerSecond
+    : file.size / COMPRESSED_BYTES_PER_SECOND;
+  return Math.max(1, Math.ceil(seconds));
+}
+
+/**
+ * Where an uncompressed WAV's samples start and the byte rate to bill them at, from its chunks
+ * among the first `WAV_HEADER_SCAN` bytes, or `undefined` when the file isn't one.
+ */
+function pcmLayout(
+  header: DataView,
+): { bytesPerSecond: number; dataStart: number } | undefined {
+  // "RIFF" <size> "WAVE", then chunks of <id> <size> <body>, padded to even lengths
+  if (
+    header.byteLength < 12 ||
+    header.getUint32(0, false) !== 0x52494646 || // "RIFF"
+    header.getUint32(8, false) !== 0x57415645 // "WAVE"
+  )
+    return undefined;
+  let bytesPerSecond: number | undefined;
+  for (let offset = 12; offset + 8 <= header.byteLength;) {
+    const id = header.getUint32(offset, false);
+    const size = header.getUint32(offset + 4, true);
+
+    // "data": the samples follow, at the rate the format chunk before it gave
+    if (id === 0x64617461)
+      return bytesPerSecond
+        ? { bytesPerSecond, dataStart: offset + 8 }
+        : undefined;
+
+    // "fmt ": only formats whose size follows from the header (PCM, float, A-law, µ-law,
+    // extensible), at the slowest rate its fields allow, ignoring any left at zero
+    if (id === 0x666d7420) {
+      if (size < 16 || offset + 24 > header.byteLength) return undefined;
+      const format = header.getUint16(offset + 8, true);
+      if (![1, 3, 6, 7, 0xfffe].includes(format)) return undefined;
+      const channels = header.getUint16(offset + 10, true);
+      const sampleRate = header.getUint32(offset + 12, true);
+      const byteRate = header.getUint32(offset + 16, true);
+      const blockAlign = header.getUint16(offset + 20, true);
+      const bitsPerSample = header.getUint16(offset + 22, true);
+      const rates = [
+        sampleRate * channels * Math.ceil(bitsPerSample / 8),
+        sampleRate * blockAlign,
+        byteRate,
+      ].filter((rate) => rate > 0);
+      if (rates.length === 0) return undefined;
+      bytesPerSecond = Math.min(...rates, MAX_PCM_BYTES_PER_SECOND);
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return undefined;
 }
 
 /** A close code the client may be sent: the provider's own, or 1011 for abnormal endings. */
