@@ -22,7 +22,12 @@ import {
   SnapshotSchema,
 } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import type { BlobStore, BlobTicket } from "../src/storage/blob-store.ts";
-import { BLOB_CHECK_QUEUE, blobKey, Sync } from "../src/sync/sync.ts";
+import {
+  BLOB_CHECK_QUEUE,
+  blobKey,
+  PENDING_UPLOAD_MS,
+  Sync,
+} from "../src/sync/sync.ts";
 import { createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { envelope, random } from "./support/client-keys.ts";
@@ -457,6 +462,7 @@ async function startUpload(
     blobId,
     status: ticket.status,
     url: (ticket.body as { url?: string }).url ?? "",
+    body: ticket.body,
   };
 }
 
@@ -493,21 +499,27 @@ describe("blob storage that can't guard uploads", () => {
   );
   const actor = () => ({ userId: me.userId, deviceId: me.deviceId });
 
-  test("each upload link queues a check for after it expires", async () => {
+  test("each upload link queues checks for after it expires and after the longest upload", async () => {
     const blobId = Bun.randomUUIDv7();
     await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
-    const [queued] = await services.db.sql`
-      SELECT run_at FROM job WHERE queue = ${BLOB_CHECK_QUEUE} AND payload->>'blobId' = ${blobId}`;
-    expect(new Date(queued.run_at).getTime()).toBeGreaterThan(
-      Date.now() + 15 * 60 * 1000,
+    const queued = await services.db.sql`
+      SELECT run_at FROM job WHERE queue = ${BLOB_CHECK_QUEUE} AND payload->>'blobId' = ${blobId}
+      ORDER BY run_at`;
+    const after = queued.map(
+      (row: { run_at: string }) => new Date(row.run_at).getTime() - Date.now(),
     );
+    expect(after.length).toBe(2);
+    expect(after[0]).toBeGreaterThan(15 * 60 * 1000);
+    expect(after[1]).toBeGreaterThan(PENDING_UPLOAD_MS - 60_000);
   });
 
   test("a pending upload larger than declared loses its bytes", async () => {
     const blobId = Bun.randomUUIDv7();
     await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
     await store.write(blobKey(me.spaceId, blobId), random(5000));
-    expect(await sync.checkBlob(blobId)).toBeTrue();
+    expect(await sync.checkBlob({ blobId, spaceId: me.spaceId })).toBe(
+      "oversized",
+    );
     expect(await store.size(blobKey(me.spaceId, blobId))).toBeNull();
   });
 
@@ -521,16 +533,46 @@ describe("blob storage that can't guard uploads", () => {
     expect(await sync.storageUsed(me.userId)).toBe(before + 10);
 
     // Unchanged, it stays
-    expect(await sync.checkBlob(blobId)).toBeFalse();
+    expect(await sync.checkBlob({ blobId, spaceId: me.spaceId })).toBeNull();
 
     // Replaced with more bytes while the link was still open, it goes
     await store.write(key, random(5000));
-    expect(await sync.checkBlob(blobId)).toBeTrue();
+    expect(await sync.checkBlob({ blobId, spaceId: me.spaceId })).toBe(
+      "replaced",
+    );
     expect(await sync.storageUsed(me.userId)).toBe(before);
     expect(await store.size(key)).toBeNull();
     await expect(sync.blobDownload(actor(), blobId)).rejects.toThrow();
   });
+
+  test("bytes that land after their upload was swept are removed later", async () => {
+    const blobId = Bun.randomUUIDv7();
+    const key = blobKey(me.spaceId, blobId);
+    await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
+    await ageUpload(blobId);
+    await sync.sweepPendingBlobs();
+
+    // A late upload through a link handed out before the sweep, then its check
+    await store.write(key, random(10));
+    const [queued] = await services.db.sql`
+      SELECT run_at FROM job WHERE queue = ${BLOB_CHECK_QUEUE}
+        AND payload->>'blobId' = ${blobId} AND payload->>'spaceId' = ${me.spaceId}
+      ORDER BY run_at DESC LIMIT 1`;
+    expect(new Date(queued.run_at).getTime()).toBeGreaterThan(
+      Date.now() + PENDING_UPLOAD_MS - 60_000,
+    );
+    expect(await sync.checkBlob({ blobId, spaceId: me.spaceId })).toBe(
+      "orphaned",
+    );
+    expect(await store.size(key)).toBeNull();
+  });
 });
+
+/** Makes a pending upload look as old as the sweep's limit. */
+async function ageUpload(blobId: string) {
+  await services.db.sql`
+    UPDATE sync_blob SET created_at = now() - interval '7 hours' WHERE id = ${blobId}`;
+}
 
 describe("plans", () => {
   test("without sync in the plan, writes are refused but reads still work", async () => {
@@ -589,6 +631,39 @@ describe("plans", () => {
     // A retry of the same upload keeps its one reservation
     expect((await startUpload(account, 600, first.blobId)).status).toBe(201);
     expect((await startUpload(account, 400)).status).toBe(201);
+  });
+
+  test("a retry must declare the size it reserved", async () => {
+    const account = await accountWithRoom(1000);
+    const first = await startUpload(account, 100);
+    const changed = await startUpload(account, 200, first.blobId);
+    expect(changed.status).toBe(409);
+    expect(String(changed.body)).toContain("blob_changed");
+  });
+
+  test("an unfinished upload stops holding room once swept, and its retry starts afresh", async () => {
+    const account = await accountWithRoom(1000);
+    const first = await startUpload(account, 600);
+    await ageUpload(first.blobId);
+
+    // Not yet swept: still held
+    expect((await startUpload(account, 600)).status).toBe(507);
+
+    // Swept: the room is free, and the same id can be uploaded again from the start
+    await services.sync.sweepPendingBlobs();
+    const retry = await startUpload(account, 600, first.blobId);
+    expect(retry.status).toBe(201);
+    const put = await server.app.hono.fetch(
+      new Request(retry.url, { method: "PUT", body: random(600) }),
+    );
+    expect(put.status).toBe(204);
+    expect(
+      (
+        await account.api(`/sync/blobs/${first.blobId}/complete`, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(204);
   });
 
   test("uploads started together can't overrun the quota between them", async () => {
