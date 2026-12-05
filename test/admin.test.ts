@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { FactorNotice } from "../src/account/factor-notice.ts";
 import { Access, PAGES, roleFor } from "../src/admin/access.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
@@ -397,7 +398,7 @@ describe("notice of an admin's first passkey or two-factor", () => {
     expect(sent).toEqual([]);
   });
 
-  test("only an admin's first passkey is emailed about", async () => {
+  test("only an admin's first passkey is emailed about, even when two arrive at once", async () => {
     const admin = await signIn("admin", { strong: false });
     const notice = new FactorNotice(
       services.db,
@@ -416,16 +417,33 @@ describe("notice of an admin's first passkey or two-factor", () => {
         deviceType: "multiDevice",
         backedUp: true,
       });
+    const subjects = async (fn: () => Promise<unknown>) =>
+      (await emailsDuring(fn)).map((email) => email.subject);
 
+    // Two registered at the same moment: one email between them
     await addPasskey();
-    const first = await emailsDuring(() => notice.added(admin.id, "passkey"));
-    expect(first.map((email) => email.subject)).toEqual([
+    await addPasskey();
+    expect(
+      await subjects(() =>
+        Promise.all([
+          notice.added(admin.id, "passkey"),
+          notice.added(admin.id, "passkey"),
+        ]),
+      ),
+    ).toEqual([expect.stringContaining("A passkey was added")]);
+
+    // Another one later isn't a first
+    await addPasskey();
+    expect(await subjects(() => notice.added(admin.id, "passkey"))).toEqual([]);
+
+    // Once they're all gone, the next one is a first again
+    await services.db.primary
+      .delete(passkey)
+      .where(eq(passkey.userId, admin.id));
+    await addPasskey();
+    expect(await subjects(() => notice.added(admin.id, "passkey"))).toEqual([
       expect.stringContaining("A passkey was added"),
     ]);
-    await addPasskey();
-    expect(await emailsDuring(() => notice.added(admin.id, "passkey"))).toEqual(
-      [],
-    );
   });
 });
 

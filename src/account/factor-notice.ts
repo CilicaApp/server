@@ -1,10 +1,14 @@
-import { count, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { AuditLog } from "../audit/audit-log.ts";
 import { ADMIN_ROLES } from "../auth/roles.ts";
 import type { Database } from "../db/database.ts";
-import { passkey, user } from "../db/schema/index.ts";
+import { lockFor } from "../db/locks.ts";
+import { auditEvent, passkey, user } from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
+
+/** The audit action a notice is recorded as, which also tells later notices what was covered. */
+const NOTICE = "admin.sign_in_factor_added";
 
 /** A way to sign in beyond a password. */
 export type SignInFactor = "passkey" | "two-factor";
@@ -24,7 +28,12 @@ export class FactorNotice {
     private readonly publicUrl: URL,
   ) {}
 
-  /** Notes that `factor` was just added to the account, emailing and auditing when it's a first. */
+  /**
+   * Notes that `factor` was just added to the account, emailing and auditing when it's a first.
+   * A passkey is a first unless a passkey that an earlier notice listed is still on the account,
+   * decided under a per-account lock: registering two at once still sends one email, and removing
+   * them all makes the next one a first again.
+   */
   async added(userId: string, factor: SignInFactor): Promise<void> {
     // Admins only
     const [person] = await this.db.primary
@@ -33,32 +42,68 @@ export class FactorNotice {
       .where(eq(user.id, userId));
     if (!person || !ADMIN_ROLES.includes(person.role as never)) return;
 
-    // Only the first passkey (two-factor is turned on once)
-    if (factor === "passkey") {
-      const [passkeys] = await this.db.primary
-        .select({ count: count() })
-        .from(passkey)
-        .where(eq(passkey.userId, userId));
-      if ((passkeys?.count ?? 0) > 1) return;
-    }
+    await this.db.primary.transaction(async (tx) => {
+      // One notice decision at a time per account
+      await lockFor(tx, `factor-notice:${userId}`);
 
-    // Tell them, in case it wasn't them, and keep a record
-    await this.outbox.send(
-      await this.templates.signInFactorAdded(
-        person.email,
-        factor,
-        new Date(),
-        new URL("/forgot-password", this.publicUrl).toString(),
-      ),
-    );
-    await this.audit.record(
-      { type: "user", id: userId },
-      {
-        action: "admin.sign_in_factor_added",
-        targetType: "user",
-        targetId: userId,
-        after: { factor },
-      },
-    );
+      // A passkey is covered when one the last notice listed is still there
+      let passkeyIds: string[] | undefined;
+      if (factor === "passkey") {
+        passkeyIds = (
+          await tx
+            .select({ id: passkey.id })
+            .from(passkey)
+            .where(eq(passkey.userId, userId))
+        ).map((row) => row.id);
+        const notices = await tx
+          .select({ after: auditEvent.after })
+          .from(auditEvent)
+          .where(
+            and(
+              eq(auditEvent.targetType, "user"),
+              eq(auditEvent.targetId, userId),
+              eq(auditEvent.action, NOTICE),
+            ),
+          )
+          .orderBy(desc(auditEvent.at));
+        const last = notices
+          .map((row) => noticeOf(row.after))
+          .find((notice) => notice.factor === "passkey");
+        const listed = new Set(last?.covers ?? []);
+        if (passkeyIds.length === 0 || passkeyIds.some((id) => listed.has(id)))
+          return;
+      }
+
+      // Keep a record, then tell them in case it wasn't them. A notice that can't be queued
+      // undoes the record, so the next factor tries again
+      await this.audit.record(
+        { type: "user", id: userId },
+        {
+          action: NOTICE,
+          targetType: "user",
+          targetId: userId,
+          // The passkeys this notice covers, by id (named so log redaction, which hides `key`, keeps it)
+          after: { factor, ...(passkeyIds ? { covers: passkeyIds } : {}) },
+        },
+        tx,
+      );
+      await this.outbox.send(
+        await this.templates.signInFactorAdded(
+          person.email,
+          factor,
+          new Date(),
+          new URL("/forgot-password", this.publicUrl).toString(),
+        ),
+      );
+    });
   }
+}
+
+/**
+ * What an earlier notice recorded. Audit values may come back as JSON text rather than an object,
+ * so either is read.
+ */
+function noticeOf(after: unknown): { factor?: string; covers?: string[] } {
+  const value = typeof after === "string" ? JSON.parse(after) : after;
+  return (value ?? {}) as { factor?: string; covers?: string[] };
 }
