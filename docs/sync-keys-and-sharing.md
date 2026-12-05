@@ -153,7 +153,7 @@ The password someone signs in with also unlocks their notes on a new computer or
 - **Rotation.** Required while on (see "Rotating the account keys"); the new wrap must name the same `public_key`.
 - Starting over deletes it with the rest of the account's keys.
 
-Trade-off: anyone who knows the password can unlock the notes, as with a passkey; and the server could try guesses against the record only by running OPAQUE against itself, so a server compromise exposes notes to an offline guessing attack slowed by Argon2id (64 MiB per guess). Every account has a password and it always unlocks, the same trade most password-based end-to-end encrypted services make; a server that learned the password some other way (a phishing page) could open the wrap.
+Trade-off: anyone who knows the password can unlock the notes, as with a passkey. The server itself, or anyone with its database and `CILICA_MASTER_KEY` (which seals the OPAQUE setup), can run OPAQUE against the stored record and test guesses offline against the wrap, one Argon2id (64 MiB, t=3, p=4) per guess and no attempt limit; a hit opens the account's keys. A copy of the database without the master key can't. The server also serves the pages where passwords are chosen, so a modified page could capture one. The defences are the password rules (`auth.passwordMinLength`, `auth.passwordBlockCommon`, checked on those pages) and the Argon2id cost; `auth.password` turns password sign-in and unlock off. Every account has a password and it always unlocks, the same trade most password-based end-to-end encrypted services make (client `docs/sync/crypto.md` §20).
 
 ## Passkey unlock
 
