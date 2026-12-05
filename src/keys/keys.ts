@@ -23,7 +23,8 @@ import {
   verifyEd25519,
   verifyRotation,
 } from "../crypto/signatures.ts";
-import type { Database } from "../db/database.ts";
+import type { Database, Db } from "../db/database.ts";
+import { lockActorId } from "../db/locks.ts";
 import {
   accountKey,
   accountKeyHandoff,
@@ -300,8 +301,6 @@ export class Keys {
       { ...input.personalSpace.grant, userId, role: ROLE.owner },
       { id: input.device.id, signPk: input.device.signPk },
     );
-    await this.assertNewDevice(input.device.id);
-
     await this.db.primary.transaction(async (tx) => {
       // Refuse a second set-up: account keys never change once published
       const inserted = await tx
@@ -314,6 +313,9 @@ export class Keys {
           "Encryption is already set up for this account. Add this device from one of your other devices, or use your recovery key.",
           "keys_exist",
         );
+
+      // The device's id is its own, and stays so until this commits
+      await this.assertNewDevice(input.device.id, tx);
 
       // Recovery wrap, first device, personal space with its owner grant
       await tx.insert(recoveryWrap).values({
@@ -384,9 +386,10 @@ export class Keys {
         "keys_missing",
       );
     await this.assertCertificate(userId, keys.signPk, input);
-    await this.assertNewDevice(input.id);
 
     await this.db.primary.transaction(async (tx) => {
+      // The device's id is its own, and stays so until this commits
+      await this.assertNewDevice(input.id, tx);
       await tx.insert(device).values({
         ...deviceRow(userId, input),
         generation: keys.generation,
@@ -1175,11 +1178,14 @@ export class Keys {
   /**
    * Throws 409 when a device with this id is already registered, or a link guest has it: clients
    * would read that guest's edits as this device's (crypto.md §16), as guests are refused a
-   * device's id.
+   * device's id. Locks the id for the rest of `tx`, so a guest can't take it before the device
+   * row commits.
    */
-  private async assertNewDevice(deviceId: string): Promise<void> {
+  private async assertNewDevice(deviceId: string, tx: Db): Promise<void> {
+    await lockActorId(tx, deviceId);
+
     // Another device
-    const [existing] = await this.db.primary
+    const [existing] = await tx
       .select({ id: device.id })
       .from(device)
       .where(eq(device.id, deviceId));
@@ -1191,7 +1197,7 @@ export class Keys {
     }
 
     // A link guest
-    const [guest] = await this.db.primary
+    const [guest] = await tx
       .select({ id: linkGuest.id })
       .from(linkGuest)
       .where(eq(linkGuest.id, deviceId));

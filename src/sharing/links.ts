@@ -7,6 +7,7 @@ import {
 } from "../crypto/signatures.ts";
 import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
 import type { Database } from "../db/database.ts";
+import { lockActorId } from "../db/locks.ts";
 import {
   device,
   linkGuest,
@@ -335,24 +336,28 @@ export class LinkAccess {
     if (!rate.allowed)
       throw HttpError.tooManyRequests(rate.retryAfterMs / 1000);
 
-    // Never a device's id, and never one another guest took meanwhile
-    const [taken] = await this.db.primary
-      .select({ id: device.id })
-      .from(device)
-      .where(eq(device.id, guestId));
-    if (taken) throw guestIdTaken();
-    const inserted = await this.db.primary
-      .insert(linkGuest)
-      .values({
-        id: guestId,
-        linkId: link.id,
-        spaceId: link.spaceId,
-        signPk,
-        certificate,
-      })
-      .onConflictDoNothing()
-      .returning({ id: linkGuest.id });
-    if (inserted.length === 0) throw guestIdTaken();
+    // Never a device's id, and never one another guest took meanwhile. The id is locked until
+    // this commits, so a device can't register with it in between
+    await this.db.primary.transaction(async (tx) => {
+      await lockActorId(tx, guestId);
+      const [taken] = await tx
+        .select({ id: device.id })
+        .from(device)
+        .where(eq(device.id, guestId));
+      if (taken) throw guestIdTaken();
+      const inserted = await tx
+        .insert(linkGuest)
+        .values({
+          id: guestId,
+          linkId: link.id,
+          spaceId: link.spaceId,
+          signPk,
+          certificate,
+        })
+        .onConflictDoNothing()
+        .returning({ id: linkGuest.id });
+      if (inserted.length === 0) throw guestIdTaken();
+    });
   }
 }
 

@@ -15,6 +15,8 @@ import {
   PushRequestSchema,
   SnapshotSchema,
 } from "../src/proto/cilica/sync/v1/sync_pb.ts";
+import { device, linkGuest } from "../src/db/schema/index.ts";
+import { lockActorId } from "../src/db/locks.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { startRealtime } from "./support/realtime.ts";
@@ -1339,6 +1341,56 @@ describe("links", () => {
     });
     expect(registered.status).toBe(409);
     expect((await body(registered)).error.code).toBe("device_id_taken");
+
+    // A guest and a device taking one new id at once wait for each other: while a device holds
+    // the id, a guest asking for it waits, then finds it taken
+    const contested = Bun.randomUUIDv7();
+    let guestAsked: Promise<{ response: Response }> | undefined;
+    await services.db.primary.transaction(async (tx) => {
+      await lockActorId(tx, contested);
+      guestAsked = openLink(linkId, linkKey, spaceId, true, contested);
+      await Bun.sleep(200);
+      await tx.insert(device).values({
+        id: contested,
+        userId: owner.userId,
+        name: "Racing Mac",
+        platform: "macos",
+        signPk: random(32),
+        encPk: random(32),
+        certificate: random(64),
+        certifiedAtMs: Date.now(),
+      });
+    });
+    expect((await guestAsked!).response.status).toBe(409);
+
+    // ...and the other way round
+    const contested2 = Bun.randomUUIDv7();
+    const racing = await certifiedDevice(
+      owner.userId,
+      owner.accountKey,
+      "Test Mac",
+      contested2,
+    );
+    let deviceAsked: Promise<Response> | undefined;
+    await services.db.primary.transaction(async (tx) => {
+      await lockActorId(tx, contested2);
+      deviceAsked = Promise.resolve(
+        request("/api/v1/devices/recovered", {
+          method: "POST",
+          headers: { authorization: `Bearer ${owner.token}` },
+          json: racing.json,
+        }),
+      );
+      await Bun.sleep(200);
+      await tx.insert(linkGuest).values({
+        id: contested2,
+        linkId,
+        spaceId,
+        signPk: random(32),
+        certificate: random(64),
+      });
+    });
+    expect((await deviceAsked!).status).toBe(409);
     expect(guest.session).toMatchObject({
       role: ROLE.editor,
       spaceId,
