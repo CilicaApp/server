@@ -282,7 +282,7 @@ export class Services implements ServiceParts {
     );
 
     // Encrypted sync data
-    const sync = new Sync(db, entitlements, blobStore);
+    const sync = new Sync(db, entitlements, blobStore, queue);
     const spaces = new SpaceEraser(db, blobStore);
 
     // Starting over, for someone who lost every way to unlock

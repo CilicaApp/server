@@ -13,8 +13,13 @@ import {
   syncRecord,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
+import type { JobQueue } from "../jobs/queue.ts";
 import type { Entitlements } from "../plans/entitlements.ts";
-import type { BlobStore, BlobTicket } from "../storage/blob-store.ts";
+import {
+  type BlobStore,
+  type BlobTicket,
+  TICKET_SECONDS,
+} from "../storage/blob-store.ts";
 import {
   assertReachesPersonal,
   type WebEditorScope,
@@ -42,6 +47,14 @@ const MAX_BLOB_BYTES = 512 * 1024 * 1024;
 
 /** Most updates returned by one document read. */
 const DOC_PAGE = 1000;
+
+// ---------- Jobs ---------- //
+
+/** Checks an upload's stored size once its link has expired, for stores that can't cap uploads. */
+export const BLOB_CHECK_QUEUE = "sync.checkBlob";
+
+/** How long after an upload link expires its check runs, to allow for clock skew. */
+const BLOB_CHECK_GRACE_MS = 60 * 1000;
 
 // ---------- Types ---------- //
 
@@ -131,6 +144,7 @@ export class Sync {
     private readonly db: Database,
     private readonly entitlements: Entitlements,
     private readonly blobs: BlobStore,
+    private readonly queue: JobQueue,
   ) {}
 
   /** Registers a listener for committed pushes. */
@@ -565,7 +579,11 @@ export class Sync {
 
   // ---------- Blobs ---------- //
 
-  /** Registers a blob upload and returns where to send the bytes. Over quota, refuses. */
+  /**
+   * Registers a blob upload and returns where to send the bytes. The declared size is reserved
+   * against the owner's quota until the upload is confirmed or swept, so uploads started together
+   * can't overrun it between them. Over quota, refuses.
+   */
   async startBlobUpload(
     actor: SyncActor,
     spaceId: string,
@@ -578,30 +596,64 @@ export class Sync {
     await this.assertCanWrite(access);
     if (size <= 0 || size > MAX_BLOB_BYTES)
       throw HttpError.badRequest("That file is too large to sync.");
-    await this.assertStorageRoom(access.ownerId, size);
+    const limit = (await this.entitlements.forUser(access.ownerId)).quotas
+      .storageBytes;
 
-    // Record the pending blob; a retry of the same upload gets a fresh ticket
-    const inserted = await this.db.primary
-      .insert(syncBlob)
-      .values({ id: blobId, spaceId, size, authorDevice: actor.deviceId })
-      .onConflictDoNothing()
-      .returning({ id: syncBlob.id });
-    if (inserted.length === 0) {
-      const [existing] = await this.db.primary
+    await this.db.primary.transaction(async (tx) => {
+      // One reservation at a time per owner, so two can't both take the last of the room
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`blob-room:${access.ownerId}`}, 0))`,
+      );
+
+      // Record the pending blob; a retry of the same upload keeps its reservation
+      const [existing] = await tx
         .select()
         .from(syncBlob)
         .where(eq(syncBlob.id, blobId));
-      if (
-        !existing ||
-        existing.spaceId !== spaceId ||
-        existing.status !== "pending"
-      )
+      if (existing) {
+        if (existing.spaceId !== spaceId || existing.status !== "pending")
+          throw HttpError.conflict(
+            "That file is already uploaded.",
+            "blob_exists",
+          );
+        return;
+      }
+      if (limit !== undefined) {
+        const [room] = await tx.execute<{ taken: string }>(
+          sql`SELECT ${this.bytesTaken(access.ownerId)} AS taken`,
+        );
+        if (Number(room?.taken ?? 0) + size > limit)
+          throw new HttpError(
+            507,
+            "storage_full",
+            "Your storage is full, so new files won't sync until you make room or upgrade. Text keeps syncing.",
+          );
+      }
+      const inserted = await tx
+        .insert(syncBlob)
+        .values({ id: blobId, spaceId, size, authorDevice: actor.deviceId })
+        .onConflictDoNothing()
+        .returning({ id: syncBlob.id });
+      if (inserted.length === 0)
         throw HttpError.conflict(
           "That file is already uploaded.",
           "blob_exists",
         );
-    }
-    return this.blobs.uploadTicket(blobKey(spaceId, blobId), size);
+    });
+
+    // Where the store can't cap or freeze uploads, look at what arrived once the link expires
+    const key = blobKey(spaceId, blobId);
+    if (!this.blobs.guardsUploads)
+      await this.queue.enqueue(
+        BLOB_CHECK_QUEUE,
+        { blobId },
+        {
+          runAt: new Date(
+            Date.now() + TICKET_SECONDS * 1000 + BLOB_CHECK_GRACE_MS,
+          ),
+        },
+      );
+    return this.blobs.uploadTicket(key, size);
   }
 
   /** Confirms an upload: checks the stored size matches what was declared and counts it. */
@@ -643,6 +695,48 @@ export class Sync {
         .set({ bytes: sql`${spaceSync.bytes} + ${stored}` })
         .where(eq(spaceSync.spaceId, row.spaceId));
     });
+  }
+
+  /**
+   * Holds an upload to its declared size once nobody can write to it any more, for stores whose
+   * links can't (`BLOB_CHECK_QUEUE`, queued with each upload link). A pending upload larger than
+   * declared loses its bytes. A stored blob whose size changed since it was confirmed was replaced
+   * through a link still open, so it is removed and its bytes uncounted. Returns whether anything
+   * was removed.
+   */
+  async checkBlob(blobId: string): Promise<boolean> {
+    const [row] = await this.db.primary
+      .select()
+      .from(syncBlob)
+      .where(eq(syncBlob.id, blobId));
+    if (!row) return false;
+    const key = blobKey(row.spaceId, blobId);
+    const stored = await this.blobs.size(key);
+
+    // Pending: the upload may still be confirmed, unless it is larger than declared
+    if (row.status === "pending") {
+      if (stored === null || stored <= row.size) return false;
+      await this.blobs.delete(key);
+      return true;
+    }
+
+    // Stored: it must still be what was confirmed and counted
+    if (stored === row.size) return false;
+    await this.db.primary.transaction(async (tx) => {
+      const removed = await tx
+        .delete(syncBlob)
+        .where(and(eq(syncBlob.id, blobId), eq(syncBlob.status, "stored")))
+        .returning({ size: syncBlob.size });
+      if (removed.length === 0) return;
+      await tx
+        .update(spaceSync)
+        .set({
+          bytes: sql`greatest(${spaceSync.bytes} - ${removed[0]!.size}, 0)`,
+        })
+        .where(eq(spaceSync.spaceId, row.spaceId));
+    });
+    await this.blobs.delete(key);
+    return true;
   }
 
   /** Where to download a stored blob from. */
@@ -794,21 +888,19 @@ export class Sync {
     }
   }
 
-  /** Refuses new blobs that would take the owner over their storage quota. Text keeps syncing. */
-  private async assertStorageRoom(
-    ownerId: string,
-    adding: number,
-  ): Promise<void> {
-    const limit = (await this.entitlements.forUser(ownerId)).quotas
-      .storageBytes;
-    if (limit === undefined) return;
-    if ((await this.storageUsed(ownerId)) + adding > limit) {
-      throw new HttpError(
-        507,
-        "storage_full",
-        "Your storage is full, so new files won't sync until you make room or upgrade. Text keeps syncing.",
-      );
-    }
+  /**
+   * Bytes an owner has taken or reserved, as one SQL expression so it reads a single snapshot:
+   * ciphertext stored across their spaces plus blob uploads started but not yet confirmed.
+   */
+  private bytesTaken(ownerId: string) {
+    return sql`(
+      SELECT coalesce(sum(${spaceSync.bytes}), 0) FROM ${spaceSync}
+      JOIN ${space} ON ${space.id} = ${spaceSync.spaceId} WHERE ${space.ownerId} = ${ownerId}
+    ) + (
+      SELECT coalesce(sum(${syncBlob.size}), 0) FROM ${syncBlob}
+      JOIN ${space} ON ${space.id} = ${syncBlob.spaceId}
+      WHERE ${space.ownerId} = ${ownerId} AND ${syncBlob.status} = 'pending'
+    )`;
   }
 
   /** Throws when an envelope's header doesn't match the request. */

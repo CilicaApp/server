@@ -21,6 +21,8 @@ import {
   SnapshotAckSchema,
   SnapshotSchema,
 } from "../src/proto/cilica/sync/v1/sync_pb.ts";
+import type { BlobStore, BlobTicket } from "../src/storage/blob-store.ts";
+import { BLOB_CHECK_QUEUE, blobKey, Sync } from "../src/sync/sync.ts";
 import { createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
 import { envelope, random } from "./support/client-keys.ts";
@@ -357,6 +359,45 @@ describe("blobs", () => {
     expect(put.status).toBe(413);
   });
 
+  test("a finished upload can't be replaced through its link", async () => {
+    const original = random(100);
+    const upload = await startUpload(me, 100);
+    const put = (body: Uint8Array) =>
+      server.app.hono.fetch(new Request(upload.url, { method: "PUT", body }));
+    expect((await put(original)).status).toBe(204);
+    expect(
+      (
+        await me.api(`/sync/blobs/${upload.blobId}/complete`, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(204);
+
+    // The link is still within its lifetime, but the bytes are final
+    const again = await put(random(100));
+    expect(again.status).toBe(409);
+    expect(
+      ((await again.json()) as { error: { code: string } }).error.code,
+    ).toBe("blob_exists");
+    const download = await get(`/blobs/${upload.blobId}`, BlobTicketSchema);
+    const fetched = await server.app.hono.fetch(
+      new Request(download.body!.url),
+    );
+    expect(
+      Buffer.from(await fetched.arrayBuffer()).equals(Buffer.from(original)),
+    ).toBeTrue();
+  });
+
+  test("of two uploads racing to one link, only one lands", async () => {
+    const upload = await startUpload(me, 4000);
+    const results = await Promise.all(
+      [random(4000), random(4000)].map((body) =>
+        server.app.hono.fetch(new Request(upload.url, { method: "PUT", body })),
+      ),
+    );
+    expect(results.map((res) => res.status).sort()).toEqual([204, 409]);
+  });
+
   test("tampered links are refused", async () => {
     const blobId = Bun.randomUUIDv7();
     const ticket = await call(
@@ -374,6 +415,120 @@ describe("blobs", () => {
         )
       ).status,
     ).toBe(403);
+  });
+});
+
+/** An account on a plan with `storageBytes` of room. */
+async function accountWithRoom(storageBytes: number): Promise<ReadyAccount> {
+  const account = await readyAccount(server);
+  const planId = `test-room-${storageBytes}`;
+  await services.db.primary
+    .insert(plan)
+    .values({
+      id: planId,
+      name: "Room",
+      features: { sync: true },
+      quotas: { storageBytes },
+    })
+    .onConflictDoNothing();
+  await services.db.primary.insert(entitlement).values({
+    subjectType: "user",
+    subjectId: account.userId,
+    planId,
+    source: "test",
+  });
+  return account;
+}
+
+/** Starts a blob upload as `account`, returning the status and, on success, the ticket URL. */
+async function startUpload(
+  account: ReadyAccount,
+  size: number,
+  blobId = Bun.randomUUIDv7(),
+) {
+  const ticket = await call(
+    "/blobs",
+    BlobUploadSchema,
+    { blobId, spaceId: account.spaceId, size: BigInt(size) },
+    BlobTicketSchema,
+    account,
+  );
+  return {
+    blobId,
+    status: ticket.status,
+    url: (ticket.body as { url?: string }).url ?? "",
+  };
+}
+
+describe("blob storage that can't guard uploads", () => {
+  /** Like S3: links can't cap an upload's size or stop it being replaced. */
+  class OpenStore implements BlobStore {
+    readonly guardsUploads = false;
+    readonly objects = new Map<string, Uint8Array>();
+    async uploadTicket(): Promise<BlobTicket> {
+      return { url: "https://storage.test/put", method: "PUT", headers: {} };
+    }
+    async downloadTicket(): Promise<BlobTicket> {
+      return { url: "https://storage.test/get", method: "GET", headers: {} };
+    }
+    async size(key: string) {
+      return this.objects.get(key)?.byteLength ?? null;
+    }
+    async read(key: string) {
+      return this.objects.get(key)!;
+    }
+    async write(key: string, data: Uint8Array) {
+      this.objects.set(key, data);
+    }
+    async delete(key: string) {
+      this.objects.delete(key);
+    }
+  }
+  const store = new OpenStore();
+  const sync = new Sync(
+    services.db,
+    services.entitlements,
+    store,
+    services.queue,
+  );
+  const actor = () => ({ userId: me.userId, deviceId: me.deviceId });
+
+  test("each upload link queues a check for after it expires", async () => {
+    const blobId = Bun.randomUUIDv7();
+    await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
+    const [queued] = await services.db.sql`
+      SELECT run_at FROM job WHERE queue = ${BLOB_CHECK_QUEUE} AND payload->>'blobId' = ${blobId}`;
+    expect(new Date(queued.run_at).getTime()).toBeGreaterThan(
+      Date.now() + 15 * 60 * 1000,
+    );
+  });
+
+  test("a pending upload larger than declared loses its bytes", async () => {
+    const blobId = Bun.randomUUIDv7();
+    await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
+    await store.write(blobKey(me.spaceId, blobId), random(5000));
+    expect(await sync.checkBlob(blobId)).toBeTrue();
+    expect(await store.size(blobKey(me.spaceId, blobId))).toBeNull();
+  });
+
+  test("a stored blob replaced through its link is removed and uncounted", async () => {
+    const blobId = Bun.randomUUIDv7();
+    const key = blobKey(me.spaceId, blobId);
+    await sync.startBlobUpload(actor(), me.spaceId, blobId, 10);
+    await store.write(key, random(10));
+    const before = await sync.storageUsed(me.userId);
+    await sync.finishBlobUpload(actor(), blobId);
+    expect(await sync.storageUsed(me.userId)).toBe(before + 10);
+
+    // Unchanged, it stays
+    expect(await sync.checkBlob(blobId)).toBeFalse();
+
+    // Replaced with more bytes while the link was still open, it goes
+    await store.write(key, random(5000));
+    expect(await sync.checkBlob(blobId)).toBeTrue();
+    expect(await sync.storageUsed(me.userId)).toBe(before);
+    expect(await store.size(key)).toBeNull();
+    await expect(sync.blobDownload(actor(), blobId)).rejects.toThrow();
   });
 });
 
@@ -421,29 +576,27 @@ describe("plans", () => {
   });
 
   test("over the storage quota, new files are refused", async () => {
-    const tight = await readyAccount(server);
-    await services.db.primary
-      .insert(plan)
-      .values({
-        id: "test-tiny",
-        name: "Tiny",
-        features: { sync: true },
-        quotas: { storageBytes: 1000 },
-      })
-      .onConflictDoNothing();
-    await services.db.primary.insert(entitlement).values({
-      subjectType: "user",
-      subjectId: tight.userId,
-      planId: "test-tiny",
-      source: "test",
-    });
-    const ticket = await call(
-      "/blobs",
-      BlobUploadSchema,
-      { blobId: Bun.randomUUIDv7(), spaceId: tight.spaceId, size: 5000n },
-      BlobTicketSchema,
-      tight,
-    );
-    expect(ticket.status).toBe(507);
+    const tight = await accountWithRoom(1000);
+    expect((await startUpload(tight, 5000)).status).toBe(507);
+  });
+
+  test("uploads not yet confirmed hold their room", async () => {
+    const account = await accountWithRoom(1000);
+    const first = await startUpload(account, 600);
+    expect(first.status).toBe(201);
+    expect((await startUpload(account, 600)).status).toBe(507);
+
+    // A retry of the same upload keeps its one reservation
+    expect((await startUpload(account, 600, first.blobId)).status).toBe(201);
+    expect((await startUpload(account, 400)).status).toBe(201);
+  });
+
+  test("uploads started together can't overrun the quota between them", async () => {
+    const account = await accountWithRoom(1000);
+    const statuses = await Promise.all(
+      Array.from({ length: 8 }, () => startUpload(account, 300)),
+    ).then((results) => results.map((result) => result.status));
+    expect(statuses.filter((status) => status === 201).length).toBe(3);
+    expect(statuses.filter((status) => status === 507).length).toBe(5);
   });
 });

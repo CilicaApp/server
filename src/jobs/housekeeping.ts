@@ -1,8 +1,9 @@
 import type { Services } from "../services.ts";
+import { BLOB_CHECK_QUEUE } from "../sync/sync.ts";
 
 /**
- * Small, continuous clean-up jobs (plan §15, "Housekeeping as jobs"). Each runs on a schedule in
- * small batches rather than as one large sweep, and is safe to run on any worker.
+ * Small, continuous clean-up jobs (plan §15, "Housekeeping as jobs"). Most run on a schedule in
+ * small batches rather than as one large sweep; each is safe to run on any worker.
  */
 export class Housekeeping {
   constructor(private readonly services: Services) {}
@@ -23,6 +24,14 @@ export class Housekeeping {
       "17 * * * *",
       "housekeeping.blobs",
     );
+
+    // Uploads checked again once their links expire, where blob storage can't cap them itself
+    queue.register<{ blobId: string }>(BLOB_CHECK_QUEUE, async (job) => {
+      if (await sync.checkBlob(job.payload.blobId))
+        logger.warn("removed an upload that didn't match its declared size", {
+          blobId: job.payload.blobId,
+        });
+    });
 
     // Password sign-ins that were started but never finished, and proofs never used
     queue.register("housekeeping.passwordTickets", async () => {

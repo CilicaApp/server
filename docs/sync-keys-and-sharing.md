@@ -235,7 +235,9 @@ After commit, `SyncListener`s run (realtime fans out `spaceChanged` and `updates
 
 **Deleting a note body (`DELETE /api/v1/sync/docs/:doc`, editor, not link sessions).** Takes a change number, deletes the log, clears the snapshot (and resets `snapshot_seq` to 0, so a revived note reads back from its new updates) and marks the head `deleted`, so other devices see it in their next pull.
 
-**Blobs.** `POST /api/v1/sync/blobs` (editor, not link sessions, size 1 byte to 512 MiB, under quota) inserts a `pending` row and returns a ticket. The device uploads straight to the ticket URL, then calls `POST /api/v1/sync/blobs/:blob/complete`: the server reads the stored size, deletes the upload if it's larger than declared, otherwise marks it `stored` and counts the bytes (only the confirmation that flips it from `pending` counts them, so two at once don't count twice). `GET /api/v1/sync/blobs/:blob` returns a download ticket. `Sync.sweepPendingBlobs` removes uploads left pending over 24 hours (job `housekeeping.blobs`, hourly at :17).
+**Blobs.** `POST /api/v1/sync/blobs` (editor, not link sessions, size 1 byte to 512 MiB, under quota) inserts a `pending` row and returns a ticket; asking again for the same pending blob gives a fresh ticket without reserving its size twice. The device uploads straight to the ticket URL, then calls `POST /api/v1/sync/blobs/:blob/complete`: the server reads the stored size, deletes the upload if it's larger than declared, otherwise marks it `stored` and counts the bytes (only the confirmation that flips it from `pending` counts them, so two at once don't count twice). `GET /api/v1/sync/blobs/:blob` returns a download ticket. `Sync.sweepPendingBlobs` removes uploads left pending over 24 hours (job `housekeeping.blobs`, hourly at :17).
+
+A stored blob is final. On disk, the upload endpoint refuses a second upload to a key that already holds one (409 `blob_exists`, also when two race). S3's pre-signed links can't refuse a replacement or cap the size, so with a store whose `guardsUploads` is false every ticket also queues `sync.checkBlob` for when the link has expired (15 minutes plus a minute's grace): `Sync.checkBlob` deletes the bytes of a pending upload larger than declared, and removes a stored blob whose size no longer matches what was confirmed (row, bytes and its count). A same-size replacement isn't caught there; it fails the reader's decryption like any tampered envelope.
 
 ### Blob storage
 
@@ -248,7 +250,7 @@ The bytes are already ciphertext (crypto.md §8); keys are opaque paths.
 
 ### Quotas and usage
 
-`Sync.storageUsed(ownerId)` sums `space_sync.bytes` over every space the person owns (shared spaces count against their owner). `assertStorageRoom` refuses only **new blobs** past the plan's `quotas.storageBytes` (507 `storage_full`); text keeps syncing. Plans and entitlements are covered in [admin-and-management.md](admin-and-management.md).
+`Sync.storageUsed(ownerId)` sums `space_sync.bytes` over every space the person owns (shared spaces count against their owner). Only **new blobs** are refused past the plan's `quotas.storageBytes` (507 `storage_full`); text keeps syncing. The check in `startBlobUpload` counts the stored bytes plus the declared size of every upload still `pending` in the owner's spaces, so an upload holds its room from the ticket until it is confirmed or swept. It runs under a per-owner advisory lock (`blob-room:<owner>`), so uploads started at once can't each see the same free room. Plans and entitlements are covered in [admin-and-management.md](admin-and-management.md).
 
 ### Conflicts as the server sees them
 

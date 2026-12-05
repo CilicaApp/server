@@ -1,4 +1,4 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { S3Client } from "bun";
 import type { Config } from "../config.ts";
@@ -12,7 +12,14 @@ export interface BlobTicket {
 }
 
 /** How long upload and download links stay valid. */
-const TICKET_SECONDS = 15 * 60;
+export const TICKET_SECONDS = 15 * 60;
+
+/** Why the disk store refused an upload. */
+export class UploadRefused extends Error {
+  constructor(readonly reason: "too_large" | "exists") {
+    super(`upload refused: ${reason}`);
+  }
+}
 
 /**
  * Stores encrypted blobs (plan §8). Bytes never pass through the API when storage can be reached
@@ -22,6 +29,12 @@ const TICKET_SECONDS = 15 * 60;
  * Keys are opaque paths such as `blobs/<space>/<blob>`; the bytes are already ciphertext.
  */
 export interface BlobStore {
+  /**
+   * True when the store itself cuts an upload off at its declared size and refuses to replace
+   * bytes already uploaded. When false (S3's pre-signed links can do neither), `Sync` checks each
+   * upload's stored size again once its link has expired.
+   */
+  readonly guardsUploads: boolean;
   /** A link the device uploads to. */
   uploadTicket(key: string, size: number): Promise<BlobTicket>;
   /** A link the device downloads from. */
@@ -49,6 +62,7 @@ export async function createBlobStore(config: Config): Promise<BlobStore> {
 
 /** Blob storage in any S3-compatible service, through `Bun.s3`. */
 export class S3BlobStore implements BlobStore {
+  readonly guardsUploads = false;
   private readonly client: S3Client;
 
   constructor(config: Config) {
@@ -116,6 +130,8 @@ export class S3BlobStore implements BlobStore {
  * `/blob-data/<key>` with an expiry and an HMAC, checked by `verifyLink`.
  */
 export class DiskBlobStore implements BlobStore {
+  readonly guardsUploads = true;
+
   constructor(
     private readonly root: string,
     private readonly publicUrl: URL,
@@ -174,31 +190,41 @@ export class DiskBlobStore implements BlobStore {
     return { key, maxBytes };
   }
 
-  /** Streams an upload to disk, refusing more bytes than the link allows. */
+  /**
+   * Streams an upload to disk. Throws `UploadRefused` past the bytes the link allows, or when the
+   * key already holds a finished upload: an uploaded blob is never replaced.
+   */
   async receive(
     key: string,
     body: ReadableStream<Uint8Array>,
     maxBytes: number,
   ): Promise<number> {
+    // An uploaded blob is final; refuse early rather than after streaming it all
     const path = this.path(key);
+    if (await Bun.file(path).exists()) throw new UploadRefused("exists");
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${Bun.randomUUIDv7()}.part`;
-    const writer = Bun.file(temporary).writer();
-    let written = 0;
     try {
       // Copy chunk by chunk, stopping as soon as the size limit is passed
-      for await (const chunk of body) {
-        written += chunk.byteLength;
-        if (written > maxBytes) throw new Error("too large");
-        writer.write(chunk);
+      const writer = Bun.file(temporary).writer();
+      let written = 0;
+      try {
+        for await (const chunk of body) {
+          written += chunk.byteLength;
+          if (written > maxBytes) throw new UploadRefused("too_large");
+          writer.write(chunk);
+        }
+      } finally {
+        await writer.end();
       }
-      await writer.end();
-      await rename(temporary, path);
+
+      // Link rather than rename, so of two uploads racing only the first lands
+      await link(temporary, path).catch((error: NodeJS.ErrnoException) => {
+        throw error.code === "EEXIST" ? new UploadRefused("exists") : error;
+      });
       return written;
-    } catch (error) {
-      await writer.end();
+    } finally {
       await rm(temporary, { force: true });
-      throw error;
     }
   }
 

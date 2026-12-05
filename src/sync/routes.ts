@@ -23,7 +23,7 @@ import {
   SnapshotSchema,
 } from "../proto/cilica/sync/v1/sync_pb.ts";
 import type { Services } from "../services.ts";
-import { DiskBlobStore } from "../storage/blob-store.ts";
+import { DiskBlobStore, UploadRefused } from "../storage/blob-store.ts";
 
 /** Protobuf content type for every sync request and response. */
 const PROTOBUF = "application/x-protobuf";
@@ -290,7 +290,7 @@ export function syncRoutes(services: Services): Hono<AppEnv> {
 /**
  * The disk store's upload and download endpoint, mounted at `/blob-data` when blobs
  * live on disk. Links carry their own signature instead of a session, expire, and cut uploads off
- * at the declared size.
+ * at the declared size. A finished upload is never replaced.
  */
 export function diskBlobRoutes(disk: DiskBlobStore): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
@@ -307,13 +307,21 @@ export function diskBlobRoutes(disk: DiskBlobStore): Hono<AppEnv> {
         "This upload link has expired. Start the upload again.",
       );
     if (!c.req.raw.body) throw HttpError.badRequest("The upload is empty.");
-    await disk.receive(link.key, c.req.raw.body, link.maxBytes).catch(() => {
-      throw new HttpError(
-        413,
-        "too_large",
-        "The file is larger than declared.",
-      );
-    });
+    await disk
+      .receive(link.key, c.req.raw.body, link.maxBytes)
+      .catch((error) => {
+        if (!(error instanceof UploadRefused)) throw error;
+        throw error.reason === "exists"
+          ? HttpError.conflict(
+              "That file is already uploaded. Confirm the upload instead.",
+              "blob_exists",
+            )
+          : new HttpError(
+              413,
+              "too_large",
+              "The file is larger than declared.",
+            );
+      });
     return c.body(null, 204);
   });
 
