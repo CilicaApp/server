@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { FactorNotice } from "../src/account/factor-notice.ts";
 import { Access, PAGES, roleFor } from "../src/admin/access.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
+import { passkey } from "../src/db/schema/index.ts";
+import type { Email } from "../src/email/mailer.ts";
 import { uuidv7Floor } from "../src/manage/insights.ts";
 import { PAGE_CSP } from "../src/web/bundle.ts";
 import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
@@ -340,6 +343,89 @@ describe("the signed-in admin", () => {
       }),
     );
     expect(response.status).toBe(403);
+  });
+});
+
+describe("notice of an admin's first passkey or two-factor", () => {
+  /** Collects what the outbox is asked to send while `fn` runs. */
+  async function emailsDuring(fn: () => Promise<unknown>): Promise<Email[]> {
+    const sent: Email[] = [];
+    const send = services.outbox.send;
+    services.outbox.send = async (email: Email) => {
+      sent.push(email);
+    };
+    try {
+      await fn();
+    } finally {
+      services.outbox.send = send;
+    }
+    return sent;
+  }
+
+  test("turning on two-factor emails an admin what happened and what to do, and audits it", async () => {
+    const owner = await signIn("owner", { strong: false });
+    let secret = "";
+    const sent = await emailsDuring(async () => {
+      secret = await enableTwoFactor(request, owner.email, {
+        cookie: owner.cookie,
+      });
+    });
+    expect(sent).toHaveLength(1);
+    const [email] = sent;
+    expect(email!.to).toBe(owner.email);
+    expect(email!.subject).toContain("Two-factor sign-in was turned on");
+    expect(email!.text).toContain(
+      "If it wasn't, someone else has your password",
+    );
+    expect(email!.text).toContain(`${TEST_ORIGIN}/forgot-password`);
+    // Nothing that would help someone sign in
+    expect(email!.text).not.toContain(secret);
+    expect(email!.html).not.toContain(secret);
+
+    const [event] = await services.audit.list({ targetId: owner.id, limit: 1 });
+    expect(event).toMatchObject({
+      action: "admin.sign_in_factor_added",
+      after: { factor: "two-factor" },
+    });
+  });
+
+  test("people who aren't admins get no email", async () => {
+    const person = await signIn("user", { strong: false });
+    const sent = await emailsDuring(() =>
+      enableTwoFactor(request, person.email, { cookie: person.cookie }),
+    );
+    expect(sent).toEqual([]);
+  });
+
+  test("only an admin's first passkey is emailed about", async () => {
+    const admin = await signIn("admin", { strong: false });
+    const notice = new FactorNotice(
+      services.db,
+      services.audit,
+      services.outbox,
+      services.templates,
+      new URL(TEST_ORIGIN),
+    );
+    const addPasskey = () =>
+      services.db.primary.insert(passkey).values({
+        id: Bun.randomUUIDv7(),
+        userId: admin.id,
+        publicKey: "key",
+        credentialID: Bun.randomUUIDv7(),
+        counter: 0,
+        deviceType: "multiDevice",
+        backedUp: true,
+      });
+
+    await addPasskey();
+    const first = await emailsDuring(() => notice.added(admin.id, "passkey"));
+    expect(first.map((email) => email.subject)).toEqual([
+      expect.stringContaining("A passkey was added"),
+    ]);
+    await addPasskey();
+    expect(await emailsDuring(() => notice.added(admin.id, "passkey"))).toEqual(
+      [],
+    );
   });
 });
 

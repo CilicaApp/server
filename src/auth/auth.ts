@@ -22,6 +22,7 @@ import type { PasswordUnlock } from "../keys/password-unlock.ts";
 import type { Entitlements } from "../plans/entitlements.ts";
 import type { Settings } from "../settings/settings.ts";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
+import type { SignInFactor } from "../account/factor-notice.ts";
 import { desktopSignIn } from "./desktop-sign-in.ts";
 import { type OpaquePasswords, opaquePasswords } from "./opaque.ts";
 import { ADMIN_ROLES } from "./roles.ts";
@@ -97,6 +98,11 @@ export interface AuthDependencies {
    * transaction it waits for the commit. Live connections opened with the session close here.
    */
   onSessionEnded(session: { id: string; userId: string }): Promise<void>;
+  /**
+   * Runs once a passkey is added or two-factor turned on, through Better Auth. An admin's first
+   * one is emailed about here (`FactorNotice`).
+   */
+  onSignInFactorAdded(userId: string, factor: SignInFactor): Promise<void>;
 }
 
 /**
@@ -323,16 +329,22 @@ export async function createAuth(deps: AuthDependencies) {
         }
       }),
 
-      // A changed password: the old password's unlock goes, and the keys move on, as after a reset.
-      // Whoever else knew the old password (often why it's changed) could have opened them, and so
-      // could a server that kept the old wrap and guessed the old password offline. Their device
-      // seals the new keys to the new password next
+      // What follows a request that succeeded
       after: createAuthMiddleware(async (ctx) => {
-        if (ctx.path !== "/change-password") return;
         const returned = ctx.context.returned;
         const userId = ctx.context.session?.user.id;
         if (!returned || returned instanceof Error || !userId) return;
-        await deps.passwordUnlock.remove(userId, "changed");
+
+        // A changed password: the old password's unlock goes, and the keys move on, as after a
+        // reset. Whoever else knew the old password (often why it's changed) could have opened
+        // them, and so could a server that kept the old wrap and guessed the old password offline.
+        // Their device seals the new keys to the new password next
+        if (ctx.path === "/change-password")
+          await deps.passwordUnlock.remove(userId, "changed");
+
+        // A passkey added
+        if (ctx.path === "/passkey/verify-registration")
+          await deps.onSignInFactorAdded(userId, "passkey");
       }),
     },
 
@@ -361,6 +373,16 @@ export async function createAuth(deps: AuthDependencies) {
           after: (user) =>
             deps.onAccountCreated({ id: user.id, email: user.email }),
         },
+        // Two-factor turned on: these endpoints update the account only to do that
+        update: {
+          after: async (user, context) => {
+            if (
+              TWO_FACTOR_ON_PATHS.has(context?.path ?? "") &&
+              (user as { twoFactorEnabled?: boolean }).twoFactorEnabled
+            )
+              await deps.onSignInFactorAdded(user.id, "two-factor");
+          },
+        },
       },
     },
   } satisfies BetterAuthOptions;
@@ -385,6 +407,13 @@ interface SessionLookup {
 }
 
 // ---------- How sessions signed in ---------- //
+
+/** Endpoints that turn two-factor on (and update the account for nothing else). */
+const TWO_FACTOR_ON_PATHS = new Set([
+  "/two-factor/enable",
+  "/two-factor/verify-totp",
+  "/two-factor/verify-otp",
+]);
 
 /** Endpoints that add a passkey or turn two-factor on. */
 const ENROLMENT_PATHS = new Set([

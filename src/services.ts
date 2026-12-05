@@ -1,5 +1,6 @@
 import { Accounts } from "./account/accounts.ts";
 import { Organizations } from "./account/organizations.ts";
+import { FactorNotice } from "./account/factor-notice.ts";
 import { AccountPurge } from "./account/purge.ts";
 import { ApiKeys } from "./manage/api-keys.ts";
 import { PlanAdmin } from "./plans/plan-admin.ts";
@@ -212,6 +213,13 @@ export class Services implements ServiceParts {
     // keeps Better Auth's own in-memory count
     const entitlements = new Entitlements(db);
     const passkeys = new PasskeyUnlock(db, audit);
+    const factorNotice = new FactorNotice(
+      db,
+      audit,
+      outbox,
+      templates,
+      config.publicUrl,
+    );
     const passwordUnlock = new PasswordUnlock(db, audit);
     const passwords = await OpaquePasswords.create({
       db,
@@ -245,6 +253,16 @@ export class Services implements ServiceParts {
           ),
       // A session that ends closes the sockets it opened, on every node
       onSessionEnded: (session) => hub.control({ sessionId: session.id }),
+      // An admin hears about their first passkey or two-factor; a notice that can't be queued is
+      // logged, never a failed enrolment for a factor that's saved
+      onSignInFactorAdded: (userId, factor) =>
+        factorNotice.added(userId, factor).catch((error) =>
+          logger.error("sign-in factor notice not queued", {
+            userId,
+            factor,
+            error,
+          }),
+        ),
       rateLimitStore: config.isClustered
         ? new AuthRateLimitStore(limiter)
         : undefined,

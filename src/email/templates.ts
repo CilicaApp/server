@@ -124,6 +124,44 @@ export class EmailTemplates {
     );
   }
 
+  /**
+   * Tells an admin their account got its first passkey, or turned two-factor on. Whoever holds only
+   * the password (a reset through the mailbox, a guess) could add one to reach the dashboard, so
+   * the person hears about it and knows what to do if it wasn't them. Says what and when, nothing
+   * more.
+   */
+  async signInFactorAdded(
+    to: string,
+    factor: "passkey" | "two-factor",
+    at: Date,
+    resetUrl: string,
+  ): Promise<Email> {
+    const name = await this.serverName();
+    const what =
+      factor === "passkey"
+        ? {
+            subject: `A passkey was added to your ${name} account`,
+            done: `A passkey was added to your ${name} admin account on ${at.toUTCString()}.`,
+            undo: "remove the passkey you don't recognise in the Cilica app, or ask another admin of this server to suspend your account until you can",
+          }
+        : {
+            subject: `Two-factor sign-in was turned on for your ${name} account`,
+            done: `Two-factor sign-in was turned on for your ${name} admin account on ${at.toUTCString()}.`,
+            undo: "ask another admin of this server to turn off two-factor for your account, so you can set it up again yourself",
+          };
+    return actionEmail(
+      to,
+      what.subject,
+      [
+        what.done,
+        "If this was you, there's nothing to do.",
+        `If it wasn't, someone else has your password. Choose a new password now, which signs everyone out, then ${what.undo}.`,
+      ],
+      { label: "Choose a new password", url: resetUrl },
+      "You got this email because it's sent whenever an admin account adds its first passkey or turns on two-factor sign-in.",
+    );
+  }
+
   /** Invites someone to create an account on this server. */
   async invite(to: string, url: string, inviter?: string): Promise<Email> {
     const name = await this.serverName();

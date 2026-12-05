@@ -50,4 +50,5 @@ export const auth = await createAuth({
   entitlements: new Entitlements(db),
   onAccountCreated: async () => {},
   onSessionEnded: async () => {},
+  onSignInFactorAdded: async () => {},
 });
