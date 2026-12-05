@@ -67,11 +67,11 @@ Order and notable wiring in `Services.create`:
 2. `Database.open`, `SecretBox.create(masterKey, previousMasterKey)`, `AuditLog`, `Settings`.
 3. `JobQueue` (on the primary's raw `Bun.sql` client), `Mailer`, `EmailOutbox`, `EmailTemplates`.
 4. `Limiter`: `ValkeyLimiter` when `VALKEY_URL` is set, else `LocalLimiter`.
-5. `PasskeyUnlock`, then Better Auth (`createAuth` in `src/auth/auth.ts`), with `AuthRateLimitStore` over the limiter only when clustered.
+5. `Hub` (`ValkeyHub` or `LocalHub`), so sessions that end can close their sockets from the start. `PasskeyUnlock`, then Better Auth (`createAuth` in `src/auth/auth.ts`), with `AuthRateLimitStore` over the limiter only when clustered and `onSessionEnded` sending `{ sessionId }` revocations through the hub.
 6. `Capabilities`, `Entitlements`, `Accounts`, `Keys`, the blob store, then the web editor: `WebEditorFiles` (a folder, or the release installed in blob storage), `WebEditorAccess` and `WebEditorUpdates` (which hooks `Settings.onChange` so turning the editor on queues its install in the same transaction), then `Sync`, `LinkAccess`, `KeyRelays`.
-7. `Hub` (`ValkeyHub` or `LocalHub`) and `Realtime`.
-8. `ApiKeys`, `Webhooks`, `PlanAdmin`, `Organizations`, `AccountPurge`.
-9. `Sharing`, `Moderation`; realtime gets sharing's presence policy, the web editor learns that people with shared access may open it.
+7. `Realtime` (over the hub, with `Keys` to check a socket's session on every frame).
+8. `ApiKeys`, `Webhooks`, `PlanAdmin`, `Organizations`.
+9. `Sharing`, `Moderation`; realtime gets sharing's presence policy, the web editor learns that people with shared access may open it. Then `AccountPurge` and `KeyReset`, which take a person out of shared spaces through sharing.
 10. AI and transcription: one `CircuitBreaker` and one `UpstreamPolicy` shared by `AiGateway` and `TranscriptionRelay`, `Metering`, `AiProviders`, `TranscriptionProviders`.
 11. Remote tasks: `RunnerBinary.locate`, `RunnerKeys`, `JobTokens`, `RemoteTasks`.
 

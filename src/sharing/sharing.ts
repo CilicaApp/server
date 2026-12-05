@@ -154,6 +154,12 @@ export type AddedPerson =
     }
   | { noAccount: { email: string; canSignUp: boolean } };
 
+/** A shared space someone left by `leaveAll`, and its owner, who owes it a new key. */
+export interface LeftSpace {
+  spaceId: string;
+  ownerId: string;
+}
+
 /** The services sharing builds on. */
 export interface SharingDeps {
   db: Database;
@@ -1311,6 +1317,49 @@ export class Sharing {
     await this.deps.realtime.revoke({ spaceId, userId });
     await this.deps.realtime.sharesChanged(userId);
     await this.deps.realtime.sharesChanged(shared.ownerId);
+  }
+
+  /**
+   * Takes someone out of every shared space they're in but don't own, all at once: their account
+   * is being deleted, or they started over and their old keys are gone. As when a person is
+   * removed, their grants go and each space is marked for a new key, since their devices may still
+   * hold the current one. Runs in the caller's transaction; hand what it returns to
+   * `afterLeavingAll` once that commits.
+   */
+  async leaveAll(userId: string, tx: Db): Promise<LeftSpace[]> {
+    // The spaces someone else owns that they're in
+    const left = await tx
+      .select({ spaceId: space.id, ownerId: space.ownerId })
+      .from(spaceMember)
+      .innerJoin(space, eq(space.id, spaceMember.spaceId))
+      .where(and(eq(spaceMember.userId, userId), ne(space.ownerId, userId)));
+    if (left.length === 0) return [];
+
+    // Out of each, with a new key owed
+    const ids = left.map((row) => row.spaceId);
+    await tx
+      .delete(spaceMember)
+      .where(
+        and(eq(spaceMember.userId, userId), inArray(spaceMember.spaceId, ids)),
+      );
+    await tx
+      .delete(spaceGrant)
+      .where(
+        and(eq(spaceGrant.userId, userId), inArray(spaceGrant.spaceId, ids)),
+      );
+    await tx
+      .update(space)
+      .set({ rotationNeeded: true })
+      .where(inArray(space.id, ids));
+    return left;
+  }
+
+  /** After `leaveAll` committed: their live access ends and each owner hears a new key is owed. */
+  async afterLeavingAll(userId: string, left: LeftSpace[]): Promise<void> {
+    for (const { spaceId } of left)
+      await this.deps.realtime.revoke({ spaceId, userId });
+    for (const ownerId of new Set(left.map((row) => row.ownerId)))
+      await this.deps.realtime.sharesChanged(ownerId);
   }
 
   // ---------- Keys ---------- //

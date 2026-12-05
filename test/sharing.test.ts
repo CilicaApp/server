@@ -1415,6 +1415,68 @@ describe("links", () => {
     ownerSocket.socket.close();
   });
 
+  test("a guest stops showing presence once the link only lets people view", async () => {
+    // A note of its own, with an editing link and a guest following it
+    const host = await readyAccount(server);
+    const hostSpace = await share(host);
+    const note = Bun.randomUUIDv7();
+    await pushDoc(host.api, hostSpace, note, host.deviceId);
+    const { linkKey, linkId } = await makeLink(host, hostSpace, ROLE.editor);
+    const guest = await openLink(linkId, linkKey, hostSpace, true);
+    const socket = await connect(guest.call);
+    socket.send({
+      ref: 1,
+      message: { case: "subscribe", value: { docIds: [note] } },
+    });
+    await socket.waitFor(
+      (f) => f.message.case === "ack" && f.message.value.ref === 1,
+    );
+
+    // The owner lowers the link to view
+    const lowered = await host.api(`/shares/${hostSpace}/link`, {
+      method: "PUT",
+      json: {
+        role: ROLE.viewer,
+        certificate: b64(
+          await linkCertificate(
+            host.deviceKey,
+            host.deviceId,
+            hostSpace,
+            linkId,
+            ROLE.viewer,
+            linkKey.publicKey,
+          ),
+        ),
+      },
+    });
+    expect(lowered.status).toBe(200);
+
+    // The guest's key no longer shows them to others
+    socket.send({
+      ref: 2,
+      message: {
+        case: "presence",
+        value: {
+          docId: note,
+          envelope: envelope({
+            kind: KIND.presence,
+            spaceId: hostSpace,
+            epoch: 0,
+            objectId: note,
+            deviceId: guest.guest!.id,
+          }),
+        },
+      },
+    });
+    const refused = await socket.waitFor(
+      (f) => f.message.case === "error" && f.message.value.ref === 2,
+    );
+    expect(refused.message.case === "error" && refused.message.value.code).toBe(
+      "forbidden",
+    );
+    socket.socket.close();
+  });
+
   test("a view link reads without an account, but can't write or show presence", async () => {
     // The space was owed a new key; rotate it first (no link is on now)
     const roster = await body(await owner.api(`/shares/${spaceId}`));

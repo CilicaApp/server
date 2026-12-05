@@ -80,6 +80,12 @@ export interface AuthDependencies {
    * commit.
    */
   onAccountCreated(account: { id: string; email: string }): Promise<void>;
+  /**
+   * Runs once a session has ended, however it ended: signing out, revoking it, a password reset
+   * or change, suspension, removing a device, or an admin signing someone out. Inside a
+   * transaction it waits for the commit. Live connections opened with the session close here.
+   */
+  onSessionEnded(session: { id: string; userId: string }): Promise<void>;
 }
 
 /**
@@ -285,8 +291,15 @@ export async function createAuth(deps: AuthDependencies) {
       }),
     },
 
-    // Enforce the sign-up policy again wherever an account is created, as defence in depth
+    // Enforce the sign-up policy again wherever an account is created, as defence in depth, and
+    // close what a session left open wherever it ends (every path deletes it through Better Auth)
     databaseHooks: {
+      session: {
+        delete: {
+          after: (session) =>
+            deps.onSessionEnded({ id: session.id, userId: session.userId }),
+        },
+      },
       user: {
         create: {
           before: async (user) => {
