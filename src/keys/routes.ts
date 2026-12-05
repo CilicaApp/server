@@ -321,7 +321,7 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.body(null, 204);
   });
   routes.delete("/keys/password", device, async (c) => {
-    await password.remove(c.get("user").id, "unverified", true);
+    await password.remove(c.get("user").id, "unverified");
     return c.body(null, 204);
   });
 

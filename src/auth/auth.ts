@@ -167,7 +167,7 @@ export async function createAuth(deps: AuthDependencies) {
           .update(schema.user)
           .set({ emailVerified: true })
           .where(eq(schema.user.id, user.id));
-        await deps.passwordUnlock.remove(user.id, "reset", true);
+        await deps.passwordUnlock.remove(user.id, "reset");
       },
     },
     emailVerification: {
@@ -332,7 +332,7 @@ export async function createAuth(deps: AuthDependencies) {
         const returned = ctx.context.returned;
         const userId = ctx.context.session?.user.id;
         if (!returned || returned instanceof Error || !userId) return;
-        await deps.passwordUnlock.remove(userId, "changed", true);
+        await deps.passwordUnlock.remove(userId, "changed");
       }),
     },
 

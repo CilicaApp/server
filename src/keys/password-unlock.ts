@@ -135,13 +135,12 @@ export class PasswordUnlock {
 
   /**
    * Stops the password unlocking the account. `reason` says why for the audit log: a device found
-   * its certificate doesn't verify, or the password changed or was reset. When it unlocked and `rotate` is set, the
+   * its certificate doesn't verify, or the password changed or was reset. When it unlocked, the
    * account is marked for a rotation, which the next desktop device online carries out.
    */
   async remove(
     userId: string,
     reason: "unverified" | "changed" | "reset",
-    rotate: boolean,
   ): Promise<void> {
     await this.db.primary.transaction(async (tx) => {
       // Remove it, noting whether there was one
@@ -152,18 +151,17 @@ export class PasswordUnlock {
       if (removed.length === 0) return;
 
       // Whoever knew the old password could have opened the old bundle
-      if (rotate)
-        await tx
-          .update(accountKey)
-          .set({ rotationPending: true })
-          .where(eq(accountKey.userId, userId));
+      await tx
+        .update(accountKey)
+        .set({ rotationPending: true })
+        .where(eq(accountKey.userId, userId));
       await this.audit.record(
         { type: "user", id: userId },
         {
           action: "password.unlock_remove",
           targetType: "user",
           targetId: userId,
-          before: { reason, rotate },
+          before: { reason },
         },
         tx,
       );
