@@ -422,6 +422,8 @@ export class Services implements ServiceParts {
         breaker,
         policy,
         logger: logger.child({ component: "transcription" }),
+        devices: keys,
+        hub,
       },
       config.masterKey,
     );

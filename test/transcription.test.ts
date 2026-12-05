@@ -8,7 +8,12 @@ import {
 } from "bun:test";
 import { eq } from "drizzle-orm";
 import { SYSTEM } from "../src/audit/audit-log.ts";
-import { entitlement, plan, usageEvent } from "../src/db/schema/index.ts";
+import {
+  entitlement,
+  plan,
+  session,
+  usageEvent,
+} from "../src/db/schema/index.ts";
 import { type SocketData, SocketRouter } from "../src/http/sockets.ts";
 import { MAX_ACTIVE_STREAMS } from "../src/transcription/relay.ts";
 import { body, createTestServer } from "./harness.ts";
@@ -320,6 +325,59 @@ describe("live streams", () => {
     await stream.waitFor((text) => text.includes("a transcript"));
     stream.socket.send("");
     expect((await stream.closed).code).toBe(1000);
+  });
+
+  test("signing out closes the stream, on every node, through the hub", async () => {
+    await useProvider("soniox");
+    const me = await readyAccount(server);
+    const stream = await openStream(me);
+    await stream.waitFor((text) => text.includes("hello"));
+    const signedOut = await server.request("/api/auth/sign-out", {
+      method: "POST",
+      headers: { authorization: `Bearer ${me.token}` },
+    });
+    expect(signedOut.status).toBe(200);
+    const closed = await stream.closed;
+    expect(closed.code).toBe(4403);
+    expect(closed.reason).toBe("This device was signed out");
+  });
+
+  test("a ticket asked for by a session that has since ended opens nothing", async () => {
+    await useProvider("soniox");
+    const me = await readyAccount(server);
+    const issued = await body(
+      await me.api("/transcribe/ticket", { method: "POST" }),
+    );
+    await server.request("/api/auth/sign-out", {
+      method: "POST",
+      headers: { authorization: `Bearer ${me.token}` },
+    });
+    const refused = await fetch(
+      `http://localhost:${listener.port}/api/v1/transcribe/stream?ticket=${issued.ticket}`,
+    );
+    expect(refused.status).toBe(401);
+    expect((await body(refused)).error.message).toContain("signed out");
+  });
+
+  test("a stream whose session ended without word from the hub closes at its next check", async () => {
+    await useProvider("soniox");
+    const me = await readyAccount(server);
+    const stream = await openStream(me);
+    await stream.waitFor((text) => text.includes("hello"));
+
+    // The session goes behind Better Auth's back, so no control message is sent
+    await db.delete(session).where(eq(session.userId, me.userId));
+    stream.socket.send(new Uint8Array(3200));
+    await Bun.sleep(100);
+    expect(stream.socket.readyState).toBe(WebSocket.OPEN);
+
+    // Once the check is due, the next audio finds it signed out
+    const relay = services.transcription as unknown as {
+      connections: Set<{ data: { checkedAt: number } }>;
+    };
+    for (const ws of relay.connections) ws.data.checkedAt = 0;
+    stream.socket.send(new Uint8Array(3200));
+    expect((await stream.closed).code).toBe(4403);
   });
 
   test("without a provider, the app is told to pick another engine", async () => {

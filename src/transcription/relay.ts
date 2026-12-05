@@ -1,6 +1,7 @@
 import type { Server, ServerWebSocket } from "bun";
 import { type TicketHolder, Tickets } from "../crypto/tickets.ts";
 import { type ErrorBody, HttpError } from "../http/errors.ts";
+import type { Keys } from "../keys/keys.ts";
 import type { CircuitBreaker } from "../limits/circuit-breaker.ts";
 import type { Lease, Limiter } from "../limits/limiter.ts";
 import type { Logger } from "../logger.ts";
@@ -9,6 +10,12 @@ import {
   type UpstreamPolicy,
 } from "../providers/upstream.ts";
 import type { PinnedHost } from "../net/pinned-host.ts";
+import {
+  ACCESS_ENDED,
+  type Hub,
+  type Revocation,
+  SIGNED_OUT,
+} from "../realtime/hub.ts";
 import type { Admission, Metering } from "../usage/metering.ts";
 import {
   FILE_FIELDS,
@@ -44,12 +51,24 @@ const MAX_PCM_BYTES_PER_SECOND = 48_000 * 2 * 4;
 /** How much of a file's start is searched for a WAV's `fmt ` and `data` chunks. */
 const WAV_HEADER_SCAN = 4096;
 
+/**
+ * How often a stream checks again that its device is still signed in, on top of the hub's word
+ * when a session ends. Audio arrives many times a second, so not on every frame.
+ */
+const SIGNED_IN_CHECK_MS = 30_000;
+
 // ---------- Types ---------- //
 
 /** Per-connection state for a relayed stream. */
 export interface TranscriptionConnection {
   /** Tells transcription sockets apart from realtime ones on the same listener. */
   kind: "transcription";
+  /** Who opened it, and the session the ticket was asked with: the stream lasts only as long. */
+  userId: string;
+  deviceId: string;
+  sessionId: string;
+  /** When the device was last found still signed in. */
+  checkedAt: number;
   admission: Admission;
   providerId: string;
   dialect: StreamDialect;
@@ -101,9 +120,13 @@ export class TranscriptionRelay {
     private readonly policy: UpstreamPolicy,
     private readonly logger: Logger,
     private readonly tickets: Tickets,
+    private readonly devices: Pick<Keys, "stillSignedIn">,
   ) {}
 
-  /** Builds the relay, deriving its ticket key from the master key. */
+  /**
+   * Builds the relay, deriving its ticket key from the master key. It listens on the hub for
+   * sessions that ended and devices removed, on every node, and closes their streams.
+   */
   static async create(
     parts: {
       providers: TranscriptionProviders;
@@ -112,10 +135,12 @@ export class TranscriptionRelay {
       breaker: CircuitBreaker;
       policy: UpstreamPolicy;
       logger: Logger;
+      devices: Pick<Keys, "stillSignedIn">;
+      hub: Pick<Hub, "onControl">;
     },
     masterKey: Uint8Array<ArrayBuffer>,
   ): Promise<TranscriptionRelay> {
-    return new TranscriptionRelay(
+    const relay = new TranscriptionRelay(
       parts.providers,
       parts.metering,
       parts.limiter,
@@ -123,7 +148,10 @@ export class TranscriptionRelay {
       parts.policy,
       parts.logger,
       await Tickets.create(masterKey, "transcription-tickets", parts.limiter),
+      parts.devices,
     );
+    parts.hub.onControl((message) => relay.applyRevocation(message));
+    return relay;
   }
 
   // ---------- Tickets ---------- //
@@ -163,9 +191,16 @@ export class TranscriptionRelay {
       const holder = await this.tickets.redeem(
         url.searchParams.get("ticket") ?? bearer(request.headers),
       );
-      if (!holder)
+      if (!holder?.sessionId)
         throw HttpError.unauthorized(
           "This stream's ticket has expired. Ask for a new one.",
+        );
+
+      // The device is still signed in with the session that asked for the ticket
+      const { userId, deviceId, sessionId } = holder;
+      if (!(await this.devices.stillSignedIn(userId, deviceId, sessionId)))
+        throw HttpError.unauthorized(
+          "This device was signed out. Sign in again to transcribe.",
         );
 
       // Plan, quota and limits
@@ -192,6 +227,10 @@ export class TranscriptionRelay {
       );
       const data: TranscriptionConnection = {
         kind: "transcription",
+        userId,
+        deviceId,
+        sessionId,
+        checkedAt: Date.now(),
         admission,
         providerId: active.provider.id,
         dialect,
@@ -252,6 +291,12 @@ export class TranscriptionRelay {
       if (upstream.bufferedAmount > MAX_BUFFERED_BYTES)
         return this.finish(ws, 1011, "The transcription service fell behind.");
 
+      // Now and then, check the device is still signed in, in case the hub's word was lost
+      if (Date.now() - data.checkedAt > SIGNED_IN_CHECK_MS) {
+        data.checkedAt = Date.now();
+        void this.recheck(ws);
+      }
+
       // The first message may carry the provider's settings, rewritten with the server's key
       if (
         !data.sentFirst &&
@@ -267,6 +312,34 @@ export class TranscriptionRelay {
       this.finish(ws, 1000, "");
     },
   };
+
+  // ---------- Access ---------- //
+
+  /**
+   * Applies a hub control message to this node's streams: a session that ended (signed out,
+   * revoked, suspended, password reset) or a removed device closes its streams. Space and link
+   * messages don't concern transcription.
+   */
+  private applyRevocation(message: Revocation): void {
+    for (const ws of this.connections) {
+      const ended =
+        ("sessionId" in message && ws.data.sessionId === message.sessionId) ||
+        ("deviceId" in message && ws.data.deviceId === message.deviceId);
+      if (ended) this.finish(ws, ACCESS_ENDED, SIGNED_OUT);
+    }
+  }
+
+  /** Closes a stream whose device is no longer signed in with the session it opened with. */
+  private async recheck(
+    ws: ServerWebSocket<TranscriptionConnection>,
+  ): Promise<void> {
+    // A database hiccup doesn't cut a meeting off; the next check decides
+    const { userId, deviceId, sessionId } = ws.data;
+    const signedIn = await this.devices
+      .stillSignedIn(userId, deviceId, sessionId)
+      .catch(() => true);
+    if (!signedIn) this.finish(ws, ACCESS_ENDED, SIGNED_OUT);
+  }
 
   /** Closes every stream when the node shuts down; the app reconnects to another node. */
   async drain(): Promise<void> {
