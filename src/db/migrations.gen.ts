@@ -16,6 +16,7 @@ import m12 from "../../drizzle/0012_password_unlock.sql" with { type: "file" };
 import m13 from "../../drizzle/0013_share_member_statements.sql" with { type: "file" };
 import m14 from "../../drizzle/0014_drop_device_code.sql" with { type: "file" };
 import m15 from "../../drizzle/0015_session_sign_in.sql" with { type: "file" };
+import m16 from "../../drizzle/0016_device_removal_statement.sql" with { type: "file" };
 
 /** Every migration file, as embedded paths, keyed by the name drizzle expects. */
 export const MIGRATION_FILES: Record<string, string> = {
@@ -37,4 +38,5 @@ export const MIGRATION_FILES: Record<string, string> = {
   "0013_share_member_statements.sql": m13,
   "0014_drop_device_code.sql": m14,
   "0015_session_sign_in.sql": m15,
+  "0016_device_removal_statement.sql": m16,
 };

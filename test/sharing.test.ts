@@ -34,6 +34,7 @@ import {
   linkKeys,
   memberStatement,
   random,
+  removalStatement,
   rotationStatement,
   signingKey,
   type SigningKey,
@@ -1673,7 +1674,17 @@ describe("removing a device rotates the account keys", () => {
 
     // Remove the third device, then rotate
     expect(
-      (await me.api(`/devices/${thirdId}`, { method: "DELETE" })).status,
+      (
+        await me.api(`/devices/${thirdId}`, {
+          method: "DELETE",
+          json: await removalStatement(
+            me.deviceKey,
+            me.deviceId,
+            me.userId,
+            thirdId,
+          ),
+        })
+      ).status,
     ).toBe(200);
     const next = await signingKey();
     const nextEnc = random(32);

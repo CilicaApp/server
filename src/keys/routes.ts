@@ -399,10 +399,17 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
     return c.json({ ok: true });
   });
 
-  // Removing a device
+  // Removing a device, with this device's signed statement that it did (crypto.md §21)
   routes.delete("/devices/:id", device, async (c) => {
-    await keys.revoke(c.get("user").id, c.get("deviceId"), c.req.param("id"));
-    await services.realtime.revoke({ deviceId: c.req.param("id") });
+    const id = c.req.param("id");
+    if (!uuid.safeParse(id).success)
+      throw HttpError.notFound("That device isn't on this account.");
+    const body = await parse(
+      z.object({ atMs: z.number().int().positive(), signature: b64 }),
+      c.req.raw,
+    );
+    await keys.revoke(c.get("user").id, c.get("deviceId"), id, body);
+    await services.realtime.revoke({ deviceId: id });
     return c.json({ ok: true });
   });
 
@@ -486,6 +493,10 @@ export function keyDirectoryJson(status: Awaited<ReturnType<Keys["status"]>>) {
       signPk: enc(row.signPk),
       encPk: enc(row.encPk),
       certificate: enc(row.certificate),
+      removal: row.removal && {
+        ...row.removal,
+        signature: enc(row.removal.signature),
+      },
     })),
   };
 }

@@ -7,6 +7,7 @@ import {
   certifiedDevice,
   grant,
   random,
+  removalStatement,
   type SigningKey,
   signingKey,
 } from "./support/client-keys.ts";
@@ -166,25 +167,68 @@ describe("adding a device", () => {
     // Device approval is gone
     expect((await api("/devices/approvals", tokenA)).status).toBe(404);
 
+    // Removing it needs the removing device's signature over this very removal
+    const remove = (json: unknown) =>
+      api(`/devices/${id}`, tokenA, {
+        method: "DELETE",
+        device: deviceA.json.id,
+        json,
+      });
+    expect((await remove(undefined)).status).toBe(400);
+    const statement = await removalStatement(
+      deviceA.key,
+      deviceA.json.id,
+      userId,
+      id,
+    );
+    const refusals = [
+      // Signed by another key, or for another device
+      await removalStatement(stranger, deviceA.json.id, userId, id),
+      await removalStatement(
+        deviceA.key,
+        deviceA.json.id,
+        userId,
+        deviceA.json.id,
+      ),
+      // Its time changed
+      { ...statement, atMs: statement.atMs + 1 },
+    ];
+    for (const json of refusals) {
+      const refused = await remove(json);
+      expect(refused.status).toBe(400);
+      expect((await body(refused)).error.code).toBe("removal_signature");
+    }
+    expect((await api("/me", tokenB)).status).toBe(200);
+
     // Removing it ends its session
-    expect(
-      (
-        await api(`/devices/${id}`, tokenA, {
-          method: "DELETE",
-          device: deviceA.json.id,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await remove(statement)).status).toBe(200);
     expect((await api("/me", tokenB)).status).toBe(401);
 
-    // It leaves the device list but stays in the directory, so its earlier writes still verify
+    // It leaves the device list but stays in the directory, with the statement, so clients can
+    // check who removed it and its earlier writes still verify
     const after = await body(await api("/keys", tokenA));
     expect(after.devices.map((row: { id: string }) => row.id)).not.toContain(
       id,
     );
-    expect(after.removedDevices.map((row: { id: string }) => row.id)).toContain(
-      id,
+    const removed = after.removedDevices.find(
+      (row: { id: string }) => row.id === id,
     );
+    expect(removed.removal).toEqual({
+      deviceId: deviceA.json.id,
+      atMs: statement.atMs,
+      signature: statement.signature,
+    });
+
+    // A device that isn't on the account can't be removed
+    expect(
+      (
+        await api(`/devices/not-a-device`, tokenA, {
+          method: "DELETE",
+          device: deviceA.json.id,
+          json: statement,
+        })
+      ).status,
+    ).toBe(404);
   });
 });
 

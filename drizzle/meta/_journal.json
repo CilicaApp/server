@@ -113,6 +113,13 @@
       "when": 1796435333052,
       "tag": "0015_session_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796438602586,
+      "tag": "0016_device_removal_statement",
+      "breakpoints": true
     }
   ]
 }

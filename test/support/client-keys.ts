@@ -5,6 +5,7 @@
  */
 import {
   deviceCertificateMessage,
+  deviceRemovalMessage,
   ROLE,
   shareMemberMessage,
   spaceGrantMessage,
@@ -172,6 +173,28 @@ export async function memberStatement(
     }),
   );
   return { deviceId, atMs, signature: b64(signature) };
+}
+
+/**
+ * A device's signed statement that it removed `deviceId` from the account (crypto.md §21), as the
+ * body of `DELETE /devices/:id`.
+ */
+export async function removalStatement(
+  signerKey: SigningKey,
+  signerDeviceId: string,
+  accountId: string,
+  deviceId: string,
+  atMs = Date.now(),
+) {
+  const signature = await signerKey.sign(
+    deviceRemovalMessage({
+      accountId,
+      deviceId,
+      signerDeviceId,
+      signedAtMs: atMs,
+    }),
+  );
+  return { atMs, signature: b64(signature) };
 }
 
 /** Builds a content envelope with a real header (crypto.md §7) and random ciphertext. */
