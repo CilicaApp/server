@@ -148,7 +148,7 @@ Admins set up AI and transcription providers with an address and an API key. `sr
 
 Violations throw `UpstreamAddressError`, whose message is for the admin. At save time it becomes a 400 `invalid_provider`; at call time a 502 `upstream_unavailable`.
 
-`reachOf` (`src/net/private-address.ts`) resolves with `Bun.dns.lookup` (literal IPs skip the lookup) and returns `private` if **any** address is in 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16 (cloud metadata), 100.64/10, 0/8, `::1`, `fc00::/7`, `fe80::/10` or `::`. IPv4-mapped IPv6 addresses are checked as IPv4. Webhooks use the same function.
+`reachOf` (`src/net/private-address.ts`) resolves with `Bun.dns.lookup` (literal IPs skip the lookup) and returns `private` if **any** address is private by `isPrivateAddress`: 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16 (cloud metadata), 100.64/10, 0/8, `fc00::/7` or `fe80::/10`. An IPv6 address that carries an IPv4 one is judged by that IPv4 address, in any spelling (URLs turn `[::ffff:127.0.0.1]` into `[::ffff:7f00:1]`): IPv4-mapped `::ffff:0:0/96`, IPv4-compatible `::/96` (which covers `::1` and `::`), NAT64 `64:ff9b::/96` and 6to4 `2002::/16`. Local-use NAT64 `64:ff9b:1::/48` and Teredo `2001::/32`, whose targets the address doesn't show, count as private, as does anything that doesn't parse. Webhooks use the same function.
 
 ### Security and privacy
 
