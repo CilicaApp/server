@@ -7,8 +7,10 @@ import {
 import type { Server, ServerWebSocket } from "bun";
 import { z } from "zod";
 import { KIND, readEnvelopeHeader } from "../crypto/envelope.ts";
+import { ROLE } from "../crypto/signatures.ts";
 import { Tickets } from "../crypto/tickets.ts";
 import { HttpError } from "../http/errors.ts";
+import type { Keys } from "../keys/keys.ts";
 import type { Limiter } from "../limits/limiter.ts";
 import type { Logger } from "../logger.ts";
 import {
@@ -47,6 +49,8 @@ export interface Connection {
   userId: string | null;
   /** The device, or for a link session the guest (or anonymous viewer) id. */
   deviceId: string;
+  /** The session a device's socket was opened with; `null` for a link session. */
+  sessionId: string | null;
   /** The device is a browser, held to the web editor's access on every frame. */
   browser: boolean;
   /** The link a link session came through. */
@@ -64,14 +68,11 @@ export interface Connection {
 /** One server message, in the shape `create` accepts. */
 type ServerMessage = MessageInitShape<typeof ServerFrameSchema>["message"];
 
-/** Prefix of the ticket holder for a link session, which has no account. */
-const LINK_HOLDER = "link:";
-
-/** Prefix of the ticket holder for a browser, before its account id. */
-const BROWSER_HOLDER = "web:";
-
 /** Close code for a connection whose access ended. */
 const ACCESS_ENDED = 4403;
+
+/** Close reason for a device's socket whose session ended or no longer counts. */
+const SIGNED_OUT = "This device was signed out";
 
 /** Topic names. */
 const topic = {
@@ -104,6 +105,7 @@ export class Realtime {
     private readonly tickets: Tickets,
     private readonly links: LinkAccess,
     private readonly webEditor: Pick<WebEditorAccess, "require">,
+    private readonly devices: Pick<Keys, "stillSignedIn">,
   ) {
     // Revoked access, from this node or another, ends here too
     hub.onControl((message) => this.applyRevocation(message));
@@ -131,7 +133,8 @@ export class Realtime {
 
   /**
    * Builds the realtime service, deriving the ticket key from the master key. `webEditor` decides
-   * what a browser's socket may still reach, frame by frame.
+   * what a browser's socket may still reach, and `devices` whether a device is still signed in,
+   * frame by frame.
    */
   static async create(
     sync: Sync,
@@ -141,6 +144,7 @@ export class Realtime {
     links: LinkAccess,
     limiter: Limiter,
     webEditor: Pick<WebEditorAccess, "require">,
+    devices: Pick<Keys, "stillSignedIn">,
   ): Promise<Realtime> {
     return new Realtime(
       sync,
@@ -149,6 +153,7 @@ export class Realtime {
       await Tickets.create(masterKey, "realtime-tickets", limiter),
       links,
       webEditor,
+      devices,
     );
   }
 
@@ -167,7 +172,8 @@ export class Realtime {
 
   /**
    * Ends live access that was taken away, on every node: a member's (or everyone's) in a space,
-   * every session through a link, or every connection of a removed device. The server's own checks already refuse them; this stops what
+   * every session through a link, every connection of a removed device, or every connection
+   * opened with a session that ended. The server's own checks already refuse them; this stops what
    * is still subscribed.
    */
   async revoke(message: Revocation): Promise<void> {
@@ -188,6 +194,13 @@ export class Realtime {
       if ("deviceId" in message) {
         if (!ws.data.linkId && ws.data.deviceId === message.deviceId)
           ws.close(ACCESS_ENDED, "This device was removed from the account");
+        continue;
+      }
+
+      // A session that ended (signed out, revoked, suspended, password reset) closes its sockets
+      if ("sessionId" in message) {
+        if (ws.data.sessionId === message.sessionId)
+          ws.close(ACCESS_ENDED, SIGNED_OUT);
         continue;
       }
 
@@ -223,15 +236,14 @@ export class Realtime {
 
   /**
    * A ticket that lets this device, or link session, open one connection within the next minute.
-   * A browser's ticket says so, so its socket is held to the web editor's access.
+   * A device's ticket names the session it asked with (`sessionId`), so the socket lasts only as
+   * long as that session; a browser's says so, so its socket is held to the web editor's access.
    */
-  ticket(actor: SyncActor): string {
-    const userId = actor.link
-      ? `${LINK_HOLDER}${actor.link.id}:${actor.link.guest ? 1 : 0}`
-      : actor.webScope
-        ? `${BROWSER_HOLDER}${actor.userId}`
-        : actor.userId!;
-    return this.tickets.issue({ userId, deviceId: actor.deviceId });
+  ticket(actor: SyncActor, sessionId?: string): string {
+    return this.tickets.issue({
+      userId: Holder.encode(actor, sessionId),
+      deviceId: actor.deviceId,
+    });
   }
 
   /**
@@ -250,22 +262,17 @@ export class Realtime {
         "This connection link has expired. Ask for a new one.",
         { status: 401 },
       );
-    const link = who.userId.startsWith(LINK_HOLDER)
-      ? who.userId.slice(LINK_HOLDER.length).split(":")
-      : null;
-    const browser = who.userId.startsWith(BROWSER_HOLDER);
+    const holder = Holder.decode(who.userId);
+    if (!holder)
+      return new Response(
+        "This connection link has expired. Ask for a new one.",
+        { status: 401 },
+      );
     const upgraded = server.upgrade(request, {
       data: {
         kind: "realtime",
-        userId: link
-          ? null
-          : browser
-            ? who.userId.slice(BROWSER_HOLDER.length)
-            : who.userId,
+        ...holder,
         deviceId: who.deviceId,
-        browser,
-        linkId: link?.[0] ?? null,
-        guest: link?.[1] === "1",
         topics: new Set<string>(),
         docSpaces: new Map<string, string>(),
         allowance: FRAMES_PER_SECOND,
@@ -428,8 +435,12 @@ export class Realtime {
           ) {
             throw HttpError.badRequest("That presence message isn't valid.");
           }
-          // Only people with an identity others can check, where the server and plan allow it
-          if (ws.data.linkId && !ws.data.guest)
+          // Only people with an identity others can check, where the server and plan allow it. A
+          // guest's key only counts while the link still lets people edit
+          if (
+            actor.link &&
+            !(actor.link.guest && actor.link.role >= ROLE.editor)
+          )
             throw HttpError.forbidden(
               "Viewing through a link doesn't show you to others.",
             );
@@ -475,22 +486,33 @@ export class Realtime {
   // ---------- Helpers ---------- //
 
   /**
-   * Who a socket acts as: its device, or its link session while the link is still on (a link
-   * turned off closes the socket). A browser is held to the web editor's access as it is now, so
-   * turning it off or a plan that no longer includes it refuses the frame, and a plan that opens
-   * only what's shared keeps it out of the personal space.
+   * Who a socket acts as: its device while it's still signed in with the session that opened the
+   * socket, or its link session while the link is still on. Either ending closes the socket. A
+   * browser is held to the web editor's access as it is now, so turning it off or a plan that no
+   * longer includes it refuses the frame, and a plan that opens only what's shared keeps it out of
+   * the personal space.
    */
   private async actor(
     ws: ServerWebSocket<Connection>,
   ): Promise<SyncActor | null> {
-    if (!ws.data.linkId)
+    if (!ws.data.linkId) {
+      const { userId, deviceId, sessionId } = ws.data;
+      if (
+        !userId ||
+        !sessionId ||
+        !(await this.devices.stillSignedIn(userId, deviceId, sessionId))
+      ) {
+        ws.close(ACCESS_ENDED, SIGNED_OUT);
+        return null;
+      }
       return {
-        userId: ws.data.userId,
-        deviceId: ws.data.deviceId,
+        userId,
+        deviceId,
         webScope: ws.data.browser
-          ? await this.webEditor.require(ws.data.userId!)
+          ? await this.webEditor.require(userId)
           : undefined,
       };
+    }
     const link = await this.links.active(ws.data.linkId);
     if (!link) {
       ws.close(ACCESS_ENDED, "This link was turned off");
@@ -558,6 +580,51 @@ export class Realtime {
     return this.connections.size;
   }
 }
+
+/** Who a socket belongs to, as its ticket carries it. */
+type HolderFields = Pick<
+  Connection,
+  "userId" | "sessionId" | "browser" | "linkId" | "guest"
+>;
+
+/**
+ * Packs who a ticket is for into the ticket's holder id, and unpacks it again: `link:<link>:<0|1>`
+ * for a link session (the digit says whether it has a guest key), `web:<account>:<session>` for a
+ * browser and `app:<account>:<session>` for any other device. Account and session ids are UUIDs,
+ * so the separators never collide.
+ */
+const Holder = {
+  /** The holder id for an actor; a device's needs the session it asked with. */
+  encode(actor: SyncActor, sessionId?: string): string {
+    if (actor.link) return `link:${actor.link.id}:${actor.link.guest ? 1 : 0}`;
+    if (!actor.userId || !sessionId)
+      throw new Error("A device's ticket needs its account and session");
+    return `${actor.webScope ? "web" : "app"}:${actor.userId}:${sessionId}`;
+  },
+
+  /** The socket fields a holder id stands for, or `null` when it can't be read. */
+  decode(id: string): HolderFields | null {
+    const [kind, first, second, ...rest] = id.split(":");
+    if (!first || !second || rest.length > 0) return null;
+    if (kind === "link")
+      return {
+        userId: null,
+        sessionId: null,
+        browser: false,
+        linkId: first,
+        guest: second === "1",
+      };
+    if (kind === "web" || kind === "app")
+      return {
+        userId: first,
+        sessionId: second,
+        browser: kind === "web",
+        linkId: null,
+        guest: false,
+      };
+    return null;
+  },
+};
 
 /** Encodes a server frame. */
 function frame(message: ServerMessage): Uint8Array {

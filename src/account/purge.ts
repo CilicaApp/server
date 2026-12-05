@@ -5,6 +5,7 @@ import type { Database } from "../db/database.ts";
 import { entitlement, member, space, user } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { JobQueue } from "../jobs/queue.ts";
+import type { Sharing } from "../sharing/sharing.ts";
 import type { SpaceEraser } from "../sync/erase.ts";
 
 /** The ban reason that marks an account waiting to be deleted. */
@@ -20,13 +21,15 @@ const QUEUE = "account.purge";
  * first so nothing new arrives meanwhile.
  *
  * Shared spaces the person owned go with them; other members keep whatever their devices already
- * hold. Their own copies on their devices are never touched.
+ * hold. Shared spaces they were in are marked for a new key, as when someone leaves. Their own
+ * copies on their devices are never touched.
  */
 export class AccountPurge {
   constructor(
     private readonly db: Database,
     private readonly auth: Auth,
     private readonly spaces: SpaceEraser,
+    private readonly sharing: Pick<Sharing, "leaveAll" | "afterLeavingAll">,
     private readonly queue: JobQueue,
     private readonly audit: AuditLog,
   ) {}
@@ -130,15 +133,21 @@ export class AccountPurge {
     ).map((row) => row.id);
     await this.spaces.erase(spaces);
 
-    // Entitlements point at the account by id only; everything else cascades from the account
-    await this.db.primary
-      .delete(entitlement)
-      .where(
-        and(
-          eq(entitlement.subjectType, "user"),
-          eq(entitlement.subjectId, userId),
-        ),
-      );
-    await this.db.primary.delete(user).where(eq(user.id, userId));
+    // Shared spaces they were in owe a new key. Entitlements point at the account by id only;
+    // everything else cascades from the account
+    const left = await this.db.primary.transaction(async (tx) => {
+      const left = await this.sharing.leaveAll(userId, tx);
+      await tx
+        .delete(entitlement)
+        .where(
+          and(
+            eq(entitlement.subjectType, "user"),
+            eq(entitlement.subjectId, userId),
+          ),
+        );
+      await tx.delete(user).where(eq(user.id, userId));
+      return left;
+    });
+    await this.sharing.afterLeavingAll(userId, left);
   }
 }

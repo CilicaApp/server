@@ -6,7 +6,6 @@ import {
   boolean,
   integer,
   index,
-  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const user = pgTable("user", {
@@ -43,6 +42,8 @@ export const session = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     activeOrganizationId: text("active_organization_id"),
     impersonatedBy: text("impersonated_by"),
+    signInMethod: text("sign_in_method"),
+    signedInAt: timestamp("signed_in_at"),
   },
   (table) => [index("session_userId_idx").on(table.userId)],
 );
@@ -84,26 +85,6 @@ export const verification = pgTable(
       .notNull(),
   },
   (table) => [index("verification_identifier_idx").on(table.identifier)],
-);
-
-export const deviceCode = pgTable(
-  "device_code",
-  {
-    id: text("id").primaryKey(),
-    deviceCode: text("device_code").notNull(),
-    userCode: text("user_code").notNull(),
-    userId: text("user_id"),
-    expiresAt: timestamp("expires_at").notNull(),
-    status: text("status").notNull(),
-    lastPolledAt: timestamp("last_polled_at"),
-    pollingInterval: integer("polling_interval"),
-    clientId: text("client_id"),
-    scope: text("scope"),
-  },
-  (table) => [
-    uniqueIndex("deviceCode_deviceCode_uidx").on(table.deviceCode),
-    uniqueIndex("deviceCode_userCode_uidx").on(table.userCode),
-  ],
 );
 
 export const passkey = pgTable(

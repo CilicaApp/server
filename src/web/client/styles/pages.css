@@ -465,7 +465,7 @@ strong {
   }
 }
 
-/* A raised card, like the sign-in request on /device */
+/* A raised card, like the sign-in request on /desktop-sign-in */
 .card {
   display: grid;
   gap: var(--space-4);
@@ -979,42 +979,10 @@ strong {
   color: var(--ink);
 }
 
-/* ───────── Device code and server address ───────── */
+/* ───────── Server address ───────── */
 
-.user-code {
-  margin: var(--space-3) 0 var(--space-4);
-  padding: var(--space-5) var(--space-4);
-  border-radius: calc(var(--radius-lg) * var(--sq));
-  background: var(--bg-raised);
-  box-shadow:
-    inset 0 0 0 0.5px var(--line-strong),
-    var(--shadow-sm);
-  text-align: center;
-  font-size: 34px;
-  line-height: 40px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum", "case", "cv05", "cv08";
-  white-space: nowrap;
-}
-.step h1 + .user-code {
-  margin-top: var(--space-4);
-}
-.card .user-code {
-  margin: 0;
-  padding: var(--space-4) 0 var(--space-1);
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-  border-top: 0.5px solid var(--line-strong);
-}
 .card + .next-card {
   margin-top: var(--space-4);
-}
-.user-code + .lead {
-  margin-bottom: var(--space-3);
-  color: var(--ink);
 }
 .address {
   display: flex;
@@ -1042,7 +1010,6 @@ strong {
   .button,
   .icon-button,
   .notice,
-  .user-code,
   .address,
   .code-box,
   .next-card,
@@ -1063,10 +1030,6 @@ strong {
   /* 16px keeps iOS from zooming into the field */
   .input input {
     font-size: 16px;
-  }
-  .user-code {
-    font-size: 28px;
-    letter-spacing: 0.06em;
   }
   .code-box {
     width: 36px;

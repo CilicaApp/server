@@ -8,7 +8,10 @@ import {
   recoveryWrap,
   session,
   space,
+  spaceMember,
+  user,
 } from "../src/db/schema/index.ts";
+import { ROLE } from "../src/crypto/signatures.ts";
 import type { Email } from "../src/email/mailer.ts";
 import { FRESH_SIGN_IN_MS } from "../src/keys/reset.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
@@ -20,9 +23,17 @@ import {
   signingKey,
 } from "./support/client-keys.ts";
 import { registerPassword, signInWithPassword } from "./support/passwords.ts";
+import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
+import { startRealtime } from "./support/realtime.ts";
+import { addMember, share } from "./support/sharing.ts";
 
-const { services, request } = await createTestServer();
-afterAll(() => services.close());
+const server = await createTestServer();
+const { services, request } = server;
+const realtime = startRealtime(server);
+afterAll(async () => {
+  await realtime.stop();
+  await services.close();
+});
 
 // Emails are collected instead of sent
 const sent: Email[] = [];
@@ -85,7 +96,7 @@ function api(
 async function ageSessions(userId: string) {
   await services.db.primary
     .update(session)
-    .set({ createdAt: new Date(Date.now() - FRESH_SIGN_IN_MS - 60_000) })
+    .set({ signedInAt: new Date(Date.now() - FRESH_SIGN_IN_MS - 60_000) })
     .where(eq(session.userId, userId));
 }
 
@@ -192,5 +203,79 @@ describe("starting over", () => {
       json: { confirm: "start over" },
     });
     expect(again.status).toBe(409);
+  });
+});
+
+describe("leaving shared notes with the old keys", () => {
+  /** An owner sharing a note with `member`, who has a socket open; returns the note's space. */
+  async function sharedWith(member: ReadyAccount) {
+    const owner = await readyAccount(server);
+    const spaceId = await share(owner);
+    await addMember(owner, spaceId, member, ROLE.editor);
+    return spaceId;
+  }
+
+  /** Whether the shared space owes a new key, and whether `userId` is still in it. */
+  async function standing(spaceId: string, userId: string) {
+    const db = services.db.primary;
+    const [row] = await db
+      .select({ rotationNeeded: space.rotationNeeded })
+      .from(space)
+      .where(eq(space.id, spaceId));
+    const members = await db
+      .select()
+      .from(spaceMember)
+      .where(
+        and(eq(spaceMember.spaceId, spaceId), eq(spaceMember.userId, userId)),
+      );
+    return { rotationNeeded: row?.rotationNeeded, member: members.length > 0 };
+  }
+
+  test("starting over takes the person out, owes a new key and closes their sockets", async () => {
+    const member = await readyAccount(server);
+    const spaceId = await sharedWith(member);
+    const socket = await realtime.connect(member.api);
+    expect(await standing(spaceId, member.userId)).toEqual({
+      rotationNeeded: false,
+      member: true,
+    });
+
+    const done = await member.api("/keys/start-over", {
+      method: "POST",
+      json: { confirm: "start over" },
+    });
+    expect(done.status).toBe(200);
+    expect(await standing(spaceId, member.userId)).toEqual({
+      rotationNeeded: true,
+      member: false,
+    });
+    for (let i = 0; i < 100 && socket.closed() === null; i++)
+      await Bun.sleep(20);
+    expect(socket.closed()).toBe(4403);
+  });
+
+  test("deleting the account owes a new key in the shared notes they were in", async () => {
+    const member = await readyAccount(server);
+    const spaceId = await sharedWith(member);
+    services.purge.registerWorker(async () => {});
+
+    await services.purge.schedule(member.userId, SYSTEM);
+    services.queue.start();
+    try {
+      for (let i = 0; i < 250; i++) {
+        const [left] = await services.db.primary
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.id, member.userId));
+        if (!left) break;
+        await Bun.sleep(20);
+      }
+    } finally {
+      await services.queue.stop();
+    }
+    expect(await standing(spaceId, member.userId)).toEqual({
+      rotationNeeded: true,
+      member: false,
+    });
   });
 });

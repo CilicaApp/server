@@ -429,6 +429,27 @@ describe("the password unlocking the account", () => {
     expect(audit.map((row) => row.action)).toContain("password.unlock_remove");
   });
 
+  test("changing the password removes it and moves the keys on, as a reset does", async () => {
+    const me = await readyAccount(server);
+    await putPasswordUnlock(me);
+
+    // The person proves the old password and registers a new one
+    const { proof } = await passwordProof(request, me.email);
+    const changed = await request("/api/auth/change-password", {
+      method: "POST",
+      headers: { authorization: `Bearer ${me.token}` },
+      json: {
+        currentPassword: proof,
+        newPassword: (await registerPassword(request, "another new one")).value,
+      },
+    });
+    expect(changed.status).toBe(200);
+
+    // The old password's unlock is gone and a rotation is owed; this device still works
+    expect((await me.api("/keys/password")).status).toBe(404);
+    expect((await body(await me.api("/keys"))).rotationPending).toBe(true);
+  });
+
   test("a device can remove one it can't verify, which moves the keys on", async () => {
     const me = await readyAccount(server);
     await putPasswordUnlock(me);

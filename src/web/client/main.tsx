@@ -10,7 +10,6 @@ import {
   getCapabilities,
 } from "./api.ts";
 import { DesktopSignInPage } from "./pages/DesktopSignIn.tsx";
-import { DevicePage } from "./pages/Device.tsx";
 import { GetTheAppPage } from "./pages/GetTheApp.tsx";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/Password.tsx";
 import { SharedLinkPage } from "./pages/Shared.tsx";
@@ -26,7 +25,6 @@ import { Button, Loading, Notice, ServerContext, Shell, Step } from "./ui.tsx";
 const TITLES: Record<string, (server: string) => string> = {
   "/signin": (server) => `Sign in to ${server}`,
   "/signup": (server) => `Create an account on ${server}`,
-  "/device": () => "Sign in to Cilica",
   "/desktop-sign-in": () => "Sign in to Cilica",
   "/forgot-password": () => "Reset your password",
   "/reset-password": () => "Choose a new password",
@@ -44,8 +42,6 @@ function Page({ path, params }: { path: string; params: URLSearchParams }) {
   switch (path) {
     case "/signup":
       return <SignUpPage params={params} />;
-    case "/device":
-      return <DevicePage params={params} />;
     case "/desktop-sign-in":
       return <DesktopSignInPage params={params} />;
     case "/forgot-password":

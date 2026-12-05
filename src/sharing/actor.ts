@@ -8,9 +8,9 @@ import type { SyncActor } from "../sync/sync.ts";
 import type { WebEditorScope } from "../web-editor/access.ts";
 import { LINK_TOKEN_PREFIX } from "./links.ts";
 
-/** Request variables after `requireActor`. */
+/** Request variables after `requireActor`. `sessionId` is set for a device, not a link session. */
 export interface ActorEnv extends AppEnv {
-  Variables: AppEnv["Variables"] & { actor: SyncActor };
+  Variables: AppEnv["Variables"] & { actor: SyncActor; sessionId?: string };
 }
 
 /**

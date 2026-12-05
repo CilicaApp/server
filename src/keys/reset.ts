@@ -14,12 +14,13 @@ import {
   session,
   space,
   spaceGrant,
-  spaceMember,
   user,
 } from "../db/schema/index.ts";
 import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import { HttpError } from "../http/errors.ts";
+import type { Realtime } from "../realtime/realtime.ts";
+import type { LeftSpace, Sharing } from "../sharing/sharing.ts";
 import type { SpaceEraser } from "../sync/erase.ts";
 import type { Keys } from "./keys.ts";
 import type { PasskeyUnlock } from "./passkeys.ts";
@@ -59,6 +60,8 @@ export class KeyReset {
     private readonly keys: Keys,
     private readonly passkeys: PasskeyUnlock,
     private readonly spaces: SpaceEraser,
+    private readonly sharing: Pick<Sharing, "leaveAll" | "afterLeavingAll">,
+    private readonly realtime: Pick<Realtime, "revoke">,
     private readonly audit: AuditLog,
     private readonly outbox: EmailOutbox,
     private readonly templates: EmailTemplates,
@@ -86,9 +89,10 @@ export class KeyReset {
 
   /**
    * Deletes everything encrypted with the account's keys, and the keys: spaces it owns with their
-   * notes and files, its memberships of other people's spaces, devices, the recovery wrap, the
-   * passkey and password unlocks, and relays. Ends every other session, since those devices are gone.
-   * The next device to sign in sets up encryption afresh.
+   * notes and files, its memberships of other people's spaces (each marked for a new key, since
+   * its old devices may still hold it), devices, the recovery wrap, the passkey and password
+   * unlocks, and relays. Ends every other session and closes every device's sockets, since those
+   * devices are gone. The next device to sign in sets up encryption afresh.
    */
   async startOver(
     userId: string,
@@ -130,16 +134,15 @@ export class KeyReset {
     await this.spaces.erase(owned);
 
     // Keys, devices and memberships together, with the audit entry
+    let devices: { id: string }[] = [];
+    let left: LeftSpace[] = [];
     await this.db.primary.transaction(async (tx) => {
-      const devices = await tx
+      devices = await tx
         .delete(device)
         .where(eq(device.userId, userId))
         .returning({ id: device.id });
+      left = await this.sharing.leaveAll(userId, tx);
       await tx.delete(spaceGrant).where(eq(spaceGrant.userId, userId));
-      const memberships = await tx
-        .delete(spaceMember)
-        .where(eq(spaceMember.userId, userId))
-        .returning({ spaceId: spaceMember.spaceId });
       await tx.delete(passkeyUnlock).where(eq(passkeyUnlock.userId, userId));
       await tx.delete(passwordUnlock).where(eq(passwordUnlock.userId, userId));
       await tx.delete(keyRelay).where(eq(keyRelay.userId, userId));
@@ -164,12 +167,16 @@ export class KeyReset {
           after: {
             spaces: owned.length,
             devices: devices.length,
-            memberships: memberships.length,
+            memberships: left.length,
           },
         },
         tx,
       );
     });
+
+    // Their devices' sockets close, and the owners of what they left owe it a new key
+    for (const { id } of devices) await this.realtime.revoke({ deviceId: id });
+    await this.sharing.afterLeavingAll(userId, left);
 
     // Sign out everywhere else through Better Auth, so cached copies end too
     const others = await this.db.primary

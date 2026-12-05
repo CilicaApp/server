@@ -5,6 +5,11 @@ import { uuidv7Floor } from "../src/manage/insights.ts";
 import { PAGE_CSP } from "../src/web/bundle.ts";
 import { body, createTestServer, TEST_ORIGIN, uniqueEmail } from "./harness.ts";
 import { registerPassword, signInWithPassword } from "./support/passwords.ts";
+import {
+  enableTwoFactor,
+  markTwoFactorSignIn,
+  totp,
+} from "./support/two-factor.ts";
 
 const server = await createTestServer();
 const { services, app, request } = server;
@@ -30,15 +35,16 @@ async function signIn(
     SYSTEM,
   );
   const response = await signInWithPassword(request, email);
-  if (options.strong !== false)
-    await services.db.primary.execute(
-      `UPDATE "user" SET two_factor_enabled = true WHERE id = '${id}'`,
-    );
-  const cookie = response.headers
+  if (options.strong !== false) await markTwoFactorSignIn(services, id);
+  return { id, email, cookie: cookieOf(response) };
+}
+
+/** The session cookies a response set, as a `cookie` header. */
+function cookieOf(response: Response): string {
+  return response.headers
     .getSetCookie()
     .map((value) => value.split(";")[0])
     .join("; ");
-  return { id, email, cookie };
 }
 
 describe("the dashboard link on the account pages", () => {
@@ -192,13 +198,132 @@ describe("the signed-in admin", () => {
   test("an expired dashboard sign-in says so", async () => {
     const owner = await signIn("owner");
     await services.db.primary.execute(
-      `UPDATE session SET created_at = created_at - interval '13 hours' WHERE user_id = '${owner.id}'`,
+      `UPDATE session SET signed_in_at = signed_in_at - interval '13 hours' WHERE user_id = '${owner.id}'`,
     );
     const me = await request("/api/admin/me", {
       headers: { cookie: owner.cookie },
     });
     expect(me.status).toBe(401);
     expect((await body(me)).error.code).toBe("admin_session_expired");
+  });
+
+  test("a password-only sign-in must confirm it's them, even when the account has two-factor", async () => {
+    // A reset password signs in with only that, whatever the account has set up
+    const owner = await signIn("owner", { strong: false });
+    await services.db.primary.execute(
+      `UPDATE "user" SET two_factor_enabled = true WHERE id = '${owner.id}'`,
+    );
+    const me = await body(
+      await request("/api/admin/me", { headers: { cookie: owner.cookie } }),
+    );
+    expect(me.signInMethod).toBe("password");
+    for (const path of ["/api/admin/overview", "/api/admin/admins"]) {
+      const refused = await request(path, {
+        headers: { cookie: owner.cookie },
+      });
+      expect(refused.status).toBe(403);
+      expect((await body(refused)).error.code).toBe("step_up_required");
+    }
+  });
+
+  test("a real two-factor sign-in is recorded on its session and opens the dashboard", async () => {
+    const owner = await signIn("owner", { strong: false });
+    const secret = await enableTwoFactor(request, owner.email, {
+      cookie: owner.cookie,
+    });
+
+    // Password first, then the code
+    const first = await signInWithPassword(request, owner.email);
+    expect((await body(first)).twoFactorRedirect).toBe(true);
+    const verified = await request("/api/auth/two-factor/verify-totp", {
+      method: "POST",
+      headers: { cookie: cookieOf(first) },
+      json: { code: totp(secret, Date.now() + 30_000) },
+    });
+    expect(verified.status).toBe(200);
+    const cookie = cookieOf(verified);
+
+    const me = await body(
+      await request("/api/admin/me", { headers: { cookie } }),
+    );
+    expect(me.signInMethod).toBe("two-factor");
+    expect(
+      (await request("/api/admin/overview", { headers: { cookie } })).status,
+    ).toBe(200);
+  });
+
+  test("turning on two-factor doesn't make the session that did it any stronger", async () => {
+    const owner = await signIn("owner", { strong: false });
+    await enableTwoFactor(request, owner.email, { cookie: owner.cookie });
+    const rows = await services.db.primary.execute(
+      `SELECT sign_in_method FROM session WHERE user_id = '${owner.id}'`,
+    );
+    expect(rows.map((row) => row.sign_in_method)).toEqual(["password"]);
+  });
+
+  test("an admin with a passkey or two-factor adds another only from a session that used one", async () => {
+    const owner = await signIn("owner", { strong: false });
+    await services.db.primary.execute(
+      `UPDATE "user" SET two_factor_enabled = true WHERE id = '${owner.id}'`,
+    );
+    for (const [path, json] of [
+      ["/api/auth/two-factor/enable", { password: "x" }],
+      ["/api/auth/passkey/generate-register-options", undefined],
+    ] as const) {
+      const refused = await request(path, {
+        method: json ? "POST" : "GET",
+        headers: { cookie: owner.cookie },
+        json,
+      });
+      expect(refused.status).toBe(403);
+      expect((await body(refused)).code).toBe("STRONG_SIGN_IN_REQUIRED");
+    }
+
+    // Once it signed in with one, it may
+    await markTwoFactorSignIn(services, owner.id);
+    expect(
+      (
+        await request("/api/auth/passkey/generate-register-options", {
+          headers: { cookie: owner.cookie },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  test("nobody sets their own session's sign-in method", async () => {
+    const owner = await signIn("owner", { strong: false });
+    await request("/api/auth/update-session", {
+      method: "POST",
+      headers: { cookie: owner.cookie },
+      json: { signInMethod: "passkey", signedInAt: new Date().toISOString() },
+    });
+    const rows = await services.db.primary.execute(
+      `SELECT sign_in_method FROM session WHERE user_id = '${owner.id}'`,
+    );
+    expect(rows.map((row) => row.sign_in_method)).toEqual(["password"]);
+  });
+
+  test("only owners change email settings, since password resets go by email", async () => {
+    const admin = await signIn("admin");
+    const owner = await signIn("owner");
+    const put = (cookie: string, key: string, value: unknown) =>
+      request(`/api/admin/settings/${key}`, {
+        method: "PUT",
+        headers: { cookie },
+        json: { value },
+      });
+
+    const refused = await put(admin.cookie, "email.from", "x@example.com");
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error.message).toContain("Only owners");
+    expect((await put(admin.cookie, "server.name", "Admin's")).status).toBe(
+      204,
+    );
+    expect(
+      (await put(owner.cookie, "email.from", "x@example.com")).status,
+    ).toBe(204);
+    expect(await services.settings.get("email.from")).toBe("x@example.com");
+    await services.settings.set("email.from", "", SYSTEM);
   });
 
   test("writes from another origin are refused", async () => {

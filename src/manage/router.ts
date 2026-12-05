@@ -4,6 +4,11 @@ import { z } from "zod";
 import type { Actor } from "../audit/audit-log.ts";
 import { SERVER_VERSION } from "../capabilities/capabilities.ts";
 import { ADMIN_ROLES, type AdminRole } from "../auth/auth.ts";
+import {
+  isStrongSignIn,
+  signedInAtOf,
+  signInMethodOf,
+} from "../auth/sign-in-method.ts";
 import { sha256Hex } from "../crypto/secret-box.ts";
 import { idempotencyRecord } from "../db/schema/index.ts";
 import type { AppEnv } from "../http/app.ts";
@@ -41,7 +46,7 @@ interface ManageEnv extends AppEnv {
  * - **Management API** (`/api/manage/v1`): API keys with scopes, optional request signing and IP
  *   allow-lists, idempotency keys on writes, and an OpenAPI document.
  * - **Admin API** (`/api/admin`), used by the dashboard: a signed-in admin whose role grants the
- *   scope, with passkey or two-factor set up, a sign-in from the last 12 hours, and a fresh
+ *   scope, whose session signed in with a passkey or two-factor in the last 12 hours, and a fresh
  *   sign-in for destructive actions. Its writes must come from the dashboard's own origin.
  *
  * Both run the same handlers, so the dashboard and the API can never drift apart.
@@ -127,6 +132,7 @@ export class ManagementRouter {
         role: admin.role,
         scopes: ROLE_SCOPES[admin.role],
         signedInAt: admin.signedInAt.toISOString(),
+        signInMethod: admin.signInMethod,
         expiresAt: new Date(at + ADMIN_SESSION_MS).toISOString(),
         freshUntil: new Date(at + STEP_UP_MS).toISOString(),
         signIn: admin.signIn,
@@ -136,14 +142,22 @@ export class ManagementRouter {
       });
     });
 
-    // Signed in, as an admin, recently, with a passkey or two-factor
+    // Signed in, as an admin, recently, and this session with a passkey or two-factor: what the
+    // account has set up isn't enough, since a reset password signs in with only that. An admin
+    // who has one but signed in without it confirms it's them (the dashboard's step-up)
     routes.use("*", async (c, next) => {
       const admin = await this.adminSession(c.req.raw.headers);
-      if (admin.signIn.passkeys === 0 && !admin.signIn.twoFactor) {
+      if (!isStrongSignIn(admin.signInMethod)) {
+        if (admin.signIn.passkeys === 0 && !admin.signIn.twoFactor)
+          throw new HttpError(
+            403,
+            "strong_sign_in_required",
+            "Set up a passkey or two-factor sign-in before using the dashboard.",
+          );
         throw new HttpError(
           403,
-          "strong_sign_in_required",
-          "Set up a passkey or two-factor sign-in before using the dashboard.",
+          "step_up_required",
+          "Confirm it's you with your passkey or two-factor code to use the dashboard.",
         );
       }
 
@@ -166,8 +180,9 @@ export class ManagementRouter {
   }
 
   /**
-   * The signed-in admin behind a dashboard request: who they are, their role, when they signed in
-   * and how they can sign in. Throws unless they're an admin who signed in within 12 hours.
+   * The signed-in admin behind a dashboard request: who they are, their role, when and how this
+   * session signed in, and how the account can sign in. Throws unless they're an admin who signed
+   * in within 12 hours.
    */
   private async adminSession(headers: Headers) {
     const session = await this.services.auth.api.getSession({ headers });
@@ -176,7 +191,7 @@ export class ManagementRouter {
     const role = session.user.role as AdminRole | undefined;
     if (!role || !ADMIN_ROLES.includes(role))
       throw HttpError.forbidden("This account isn't an admin of this server.");
-    const signedInAt = new Date(session.session.createdAt);
+    const signedInAt = signedInAtOf(session.session);
     if (Date.now() - signedInAt.getTime() > ADMIN_SESSION_MS)
       throw new HttpError(
         401,
@@ -189,6 +204,7 @@ export class ManagementRouter {
       name: session.user.name,
       role,
       signedInAt,
+      signInMethod: signInMethodOf(session.session.signInMethod),
       signIn: await this.signInMethods(
         session.user.id,
         session.user.twoFactorEnabled ?? false,

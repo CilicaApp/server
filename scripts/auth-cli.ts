@@ -49,4 +49,5 @@ export const auth = await createAuth({
   passwordUnlock: new PasswordUnlock(db, audit),
   entitlements: new Entitlements(db),
   onAccountCreated: async () => {},
+  onSessionEnded: async () => {},
 });

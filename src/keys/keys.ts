@@ -34,6 +34,8 @@ import {
   spaceEpochChain,
   spaceGrant,
   spaceMember,
+  session,
+  user,
 } from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import {
@@ -436,6 +438,34 @@ export class Keys {
         .where(eq(device.id, deviceId));
     }
     return row;
+  }
+
+  /**
+   * Whether a device is still signed in with a session, for connections that outlive the request
+   * that opened them: the device is on the account and bound to the session, the session hasn't
+   * ended or expired, and the account isn't suspended.
+   */
+  async stillSignedIn(
+    userId: string,
+    deviceId: string,
+    sessionId: string,
+  ): Promise<boolean> {
+    const [row] = await this.db.primary
+      .select({ id: device.id })
+      .from(device)
+      .innerJoin(session, eq(session.id, device.sessionId))
+      .innerJoin(user, eq(user.id, device.userId))
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          eq(device.sessionId, sessionId),
+          isNull(device.revokedAt),
+          gt(session.expiresAt, new Date()),
+          sql`${user.banned} is not true`,
+        ),
+      );
+    return row !== undefined;
   }
 
   /** A fresh challenge for re-attaching a device to a new session: timestamp then MAC. */

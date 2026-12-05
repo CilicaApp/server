@@ -47,14 +47,20 @@ export interface Me {
   expiresAt: string;
   /** Until when destructive actions go through without signing in again. */
   freshUntil: string;
+  /** How the account can sign in. */
   signIn: { passkeys: number; twoFactor: boolean; password: boolean };
+  /** How this session signed in; the dashboard needs a passkey or two-factor. */
+  signInMethod: "password" | "passkey" | "two-factor";
   /** The server's name, version and the address apps connect to, for the sidebar's server menu. */
   serverName: string;
   serverVersion: string;
   publicUrl: string;
 }
 
-/** Whether an admin has a passkey or two-factor, which the admin API requires. */
+/**
+ * Whether an admin has a passkey or two-factor set up. The admin API needs this session to have
+ * signed in with one; without either, the dashboard offers to set one up.
+ */
 export function hasStrongSignIn(me: Me): boolean {
   return me.signIn.passkeys > 0 || me.signIn.twoFactor;
 }

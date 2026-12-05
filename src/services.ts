@@ -197,6 +197,15 @@ export class Services implements ServiceParts {
       ? new ValkeyLimiter(config.env.VALKEY_URL)
       : new LocalLimiter();
 
+    // Live updates and access that ended reach every node through the hub: Valkey when there's
+    // more than one node. Ended sessions use it from the start, so it comes before accounts
+    const hub = config.env.VALKEY_URL
+      ? new ValkeyHub(
+          config.env.VALKEY_URL,
+          logger.child({ component: "realtime" }),
+        )
+      : new LocalHub();
+
     // Accounts and the public description of this server. Plans and passkeys that unlock come
     // first: Better Auth checks organisation seats, and removing a passkey through it marks the
     // account for a rotation. Sign-in limits share the nodes' count when clustered; a single node
@@ -234,6 +243,8 @@ export class Services implements ServiceParts {
               error,
             }),
           ),
+      // A session that ends closes the sockets it opened, on every node
+      onSessionEnded: (session) => hub.control({ sessionId: session.id }),
       rateLimitStore: config.isClustered
         ? new AuthRateLimitStore(limiter)
         : undefined,
@@ -287,19 +298,6 @@ export class Services implements ServiceParts {
     const sync = new Sync(db, entitlements, blobStore, queue);
     const spaces = new SpaceEraser(db, blobStore);
 
-    // Starting over, for someone who lost every way to unlock
-    const keyReset = new KeyReset(
-      db,
-      auth,
-      keys,
-      passkeys,
-      spaces,
-      audit,
-      outbox,
-      templates,
-      config.publicUrl,
-    );
-
     // Links people open without an account
     const links = await LinkAccess.create(
       db,
@@ -315,13 +313,7 @@ export class Services implements ServiceParts {
       (await webEditor.files.available()) ? {} : null,
     );
 
-    // Live updates, fanned out through Valkey when there's more than one node
-    const hub = config.env.VALKEY_URL
-      ? new ValkeyHub(
-          config.env.VALKEY_URL,
-          logger.child({ component: "realtime" }),
-        )
-      : new LocalHub();
+    // Live updates (the hub, made earlier, fans them out)
     const realtime = await Realtime.create(
       sync,
       hub,
@@ -330,13 +322,13 @@ export class Services implements ServiceParts {
       links,
       limiter,
       webEditor,
+      keys,
     );
 
-    // Administration: management API keys, plans, organisations, account deletion
+    // Administration: management API keys, plans, organisations (account deletion follows sharing)
     const apiKeys = new ApiKeys(db, box, audit);
     const planAdmin = new PlanAdmin(db, audit);
     const organizations = new Organizations(db, entitlements, audit);
-    const purge = new AccountPurge(db, auth, spaces, queue, audit);
     const reseal = new Reseal(
       db,
       box,
@@ -377,6 +369,23 @@ export class Services implements ServiceParts {
     capabilities.register("linkSharing", () => sharing.feature("linkSharing"));
     capabilities.register("collaboration", () =>
       sharing.feature("collaboration"),
+    );
+
+    // Deleting an account, and starting over for someone who lost every way to unlock: both leave
+    // the shared spaces the person was in, which then owe a new key
+    const purge = new AccountPurge(db, auth, spaces, sharing, queue, audit);
+    const keyReset = new KeyReset(
+      db,
+      auth,
+      keys,
+      passkeys,
+      spaces,
+      sharing,
+      realtime,
+      audit,
+      outbox,
+      templates,
+      config.publicUrl,
     );
 
     // AI gateway and cloud transcription: providers, metering, and limits shared across nodes

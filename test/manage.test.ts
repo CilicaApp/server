@@ -8,6 +8,7 @@ import { entitlementInputSchema } from "../src/plans/plan-admin.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import { readyAccount } from "./support/accounts.ts";
 import { registerPassword, signInWithPassword } from "./support/passwords.ts";
+import { markTwoFactorSignIn } from "./support/two-factor.ts";
 
 const server = await createTestServer({
   CILICA_WEBHOOKS_ALLOW_PRIVATE: "true",
@@ -226,7 +227,7 @@ describe("admin dashboard door", () => {
   /** Signs in as a provisioned account and returns its session cookie. */
   async function signIn(role: "owner" | "support" | "user") {
     const email = uniqueEmail(role);
-    await services.accounts.provision(
+    const { id } = await services.accounts.provision(
       {
         email,
         name: role,
@@ -237,6 +238,7 @@ describe("admin dashboard door", () => {
     );
     const response = await signInWithPassword(request, email);
     return {
+      id,
       email,
       cookie: response.headers
         .getSetCookie()
@@ -264,9 +266,7 @@ describe("admin dashboard door", () => {
 
   test("roles limit what an admin can do", async () => {
     const support = await signIn("support");
-    await services.db.primary.execute(
-      `UPDATE "user" SET two_factor_enabled = true WHERE email = '${support.email}'`,
-    );
+    await markTwoFactorSignIn(services, support.id);
     expect(
       (
         await request("/api/admin/accounts", {
@@ -284,9 +284,7 @@ describe("admin dashboard door", () => {
 
   test("destructive actions need a fresh sign-in", async () => {
     const owner = await signIn("owner");
-    await services.db.primary.execute(
-      `UPDATE "user" SET two_factor_enabled = true WHERE email = '${owner.email}'`,
-    );
+    await markTwoFactorSignIn(services, owner.id);
     const target = await services.accounts.provision(
       { email: uniqueEmail(), name: "Target", sendInvite: false },
       SYSTEM,
@@ -294,7 +292,7 @@ describe("admin dashboard door", () => {
 
     // Age the sign-in past the step-up window
     await services.db.primary.execute(
-      `UPDATE session SET created_at = created_at - interval '10 minutes' WHERE user_id = (SELECT id FROM "user" WHERE email = '${owner.email}')`,
+      `UPDATE session SET signed_in_at = signed_in_at - interval '10 minutes' WHERE user_id = '${owner.id}'`,
     );
     const stale = await request(`/api/admin/accounts/${target.id}`, {
       method: "DELETE",
@@ -311,6 +309,37 @@ describe("handing out power", () => {
       await services.apiKeys.createKey(serviceAccountId, { scopes }, SYSTEM)
     ).key;
   }
+
+  test("settings:write alone can't change email settings", async () => {
+    const writer = await keyWith("settings:write");
+    const refused = await manage(
+      "/settings/email.from",
+      { method: "PUT", json: { value: "x@example.com" } },
+      writer,
+    );
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error.message).toContain("Only owners");
+    const owner = await keyWith("settings:write", "admins:manage");
+    expect(
+      (
+        await manage(
+          "/settings/email.from",
+          { method: "PUT", json: { value: "x@example.com" } },
+          owner,
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await manage(
+          "/settings/server.name",
+          { method: "PUT", json: { value: "Writer's" } },
+          writer,
+        )
+      ).status,
+    ).toBe(204);
+    await services.settings.set("email.from", "", SYSTEM);
+  });
 
   test("accounts:write alone can't give anyone an admin role", async () => {
     const writer = await keyWith("accounts:write");

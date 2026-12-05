@@ -6,6 +6,7 @@ import {
 } from "better-auth/api";
 import { timingSafeEqual } from "node:crypto";
 import * as z from "zod";
+import { signedInAtOf, signInMethodOf } from "./sign-in-method.ts";
 
 /**
  * Desktop sign-in by redirect (OAuth authorization code with PKCE, RFC 7636, for native apps as
@@ -20,7 +21,11 @@ import * as z from "zod";
  * Better Auth has no built-in flow that turns a browser approval into a separate session for a
  * first-party app (`one-time-token` hands over the browser's own session, and `oauth-provider`
  * issues OAuth tokens rather than sessions). So this plugin adds two endpoints and mints the
- * session the same way `deviceAuthorization` does.
+ * session through Better Auth's own `createSession`.
+ *
+ * The app's session is the browser's sign-in carried over, not a new one: it keeps the browser
+ * session's sign-in time and method, and ends no later than it would. So an old or password-only
+ * browser session can't hand the app a fresher or stronger one.
  */
 export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
   const codeLifetimeMs = options.codeLifetimeSeconds * 1000;
@@ -69,7 +74,7 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
           if (body.code_challenge_method !== "S256") {
             throw refusal(
               "DESKTOP_UNSUPPORTED_CHALLENGE",
-              "This version of the Cilica app can't sign in this way. Update the app, or use a code instead.",
+              "This version of the Cilica app can't sign in this way. Update the app and try again.",
             );
           }
           if (
@@ -89,14 +94,19 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
             return ctx.json({ redirect: redirect.href });
           }
 
-          // A one-use code, stored only as its hash, tied to the person, the challenge and the address
+          // A one-use code, stored only as its hash, tied to the person, the challenge, the address
+          // and the sign-in it carries over
           const code = randomToken();
+          const parent = ctx.context.session.session as SignedInSession;
           await ctx.context.internalAdapter.createVerificationValue({
             identifier: await codeIdentifier(code),
             value: JSON.stringify({
               userId: ctx.context.session.user.id,
               challenge: body.code_challenge,
               redirectUri: body.redirect_uri,
+              signInMethod: signInMethodOf(parent.signInMethod),
+              signedInAt: signedInAtOf(parent).toISOString(),
+              expiresAt: new Date(parent.expiresAt).toISOString(),
             } satisfies PendingCode),
             expiresAt: new Date(Date.now() + codeLifetimeMs),
           });
@@ -108,9 +118,9 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
       // ---------- Token ---------- //
 
       /**
-       * The app swaps the code its listener received, with the PKCE verifier, for a session. The
-       * response has the same shape as `/device/token`, so the app handles both alike. Errors use
-       * OAuth's `{ error, error_description }`, the description written for people.
+       * The app swaps the code its listener received, with the PKCE verifier, for a session, as
+       * OAuth's `{ access_token, token_type, expires_in }`. Errors use OAuth's
+       * `{ error, error_description }`, the description written for people.
        */
       desktopSignInToken: createAuthEndpoint(
         "/desktop/token",
@@ -182,9 +192,25 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
             );
           }
 
-          // The app's own session, made as device authorization makes one
+          // The app's own session, carrying over the browser's sign-in: its time (Better Auth's own
+          // freshness checks read `createdAt`), its method, and no later end
+          const signedInAt = new Date(pending.signedInAt);
+          const expiresAt = new Date(
+            Math.min(
+              Date.now() + ctx.context.sessionConfig.expiresIn * 1000,
+              new Date(pending.expiresAt).getTime(),
+            ),
+          );
           const session = await ctx.context.internalAdapter.createSession(
             user.id,
+            false,
+            {
+              signInMethod: pending.signInMethod,
+              signedInAt,
+              createdAt: signedInAt,
+              expiresAt,
+            },
+            true,
           );
           if (!session) {
             throw new APIError("INTERNAL_SERVER_ERROR", {
@@ -225,11 +251,24 @@ export interface DesktopSignInOptions {
 
 // ---------- Checks ---------- //
 
-/** What is kept for a code until the app swaps it. */
+/** What is kept for a code until the app swaps it: the request, and the sign-in it carries over. */
 interface PendingCode {
   userId: string;
   challenge: string;
   redirectUri: string;
+  signInMethod: string;
+  /** ISO time the browser session signed in. */
+  signedInAt: string;
+  /** ISO time the browser session ends. */
+  expiresAt: string;
+}
+
+/** The fields of the browser's session the app's session carries over. */
+interface SignedInSession {
+  signInMethod?: string | null;
+  signedInAt?: Date | string | null;
+  createdAt: Date | string;
+  expiresAt: Date | string;
 }
 
 /** An S256 challenge: a base64url SHA-256, without padding. */
@@ -269,7 +308,10 @@ function parsePending(value: string): PendingCode | null {
     if (
       typeof parsed.userId === "string" &&
       typeof parsed.challenge === "string" &&
-      typeof parsed.redirectUri === "string"
+      typeof parsed.redirectUri === "string" &&
+      typeof parsed.signInMethod === "string" &&
+      !Number.isNaN(Date.parse(parsed.signedInAt ?? "")) &&
+      !Number.isNaN(Date.parse(parsed.expiresAt ?? ""))
     ) {
       return parsed as PendingCode;
     }
@@ -328,7 +370,7 @@ function refusal(code: string, message: string): APIError {
   return new APIError("BAD_REQUEST", { code, message });
 }
 
-/** An OAuth-style error for the app, like device authorization's. */
+/** An OAuth-style error for the app (RFC 6749 §5.2). */
 function oauthError(error: string, description: string): APIError {
   const status = error === "access_denied" ? "FORBIDDEN" : "BAD_REQUEST";
   return new APIError(status, { error, error_description: description });

@@ -1,6 +1,9 @@
 import { create, toBinary } from "@bufbuild/protobuf";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { SYSTEM } from "../src/audit/audit-log.ts";
 import { KIND } from "../src/crypto/envelope.ts";
+import { session } from "../src/db/schema/index.ts";
 import { PushRequestSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
@@ -180,6 +183,37 @@ describe("realtime", () => {
     c.socket.close();
   });
 
+  test("signing out closes the connections that session opened", async () => {
+    const other = await readyAccount(server);
+    const socket = await realtime.connect(other.api);
+    const signedOut = await server.request("/api/auth/sign-out", {
+      method: "POST",
+      headers: { authorization: `Bearer ${other.token}` },
+      json: {},
+    });
+    expect(signedOut.status).toBe(200);
+    await closedWith(socket, 4403);
+  });
+
+  test("suspending an account closes its connections", async () => {
+    const other = await readyAccount(server);
+    const socket = await realtime.connect(other.api);
+    await services.accounts.suspend(other.userId, "Testing", SYSTEM);
+    await closedWith(socket, 4403);
+  });
+
+  test("a socket whose session ended out of sight closes on its next message", async () => {
+    // The session goes without a word to realtime, as an expiry would
+    const other = await readyAccount(server);
+    const socket = await realtime.connect(other.api);
+    await services.db.primary
+      .delete(session)
+      .where(eq(session.userId, other.userId));
+    socket.send({ ref: 1, message: { case: "ping", value: {} } });
+    await closedWith(socket, 4403);
+    expect(socket.frames.some((f) => f.message.case === "pong")).toBe(false);
+  });
+
   test("removing a device closes its open connections", async () => {
     // A second account, so removing its device leaves the shared one alone
     const other = await readyAccount(server);
@@ -203,3 +237,12 @@ describe("realtime", () => {
     expect(await closed).toBe(4403);
   });
 });
+
+/** Waits for a socket to close, and checks it closed with `code`. */
+async function closedWith(
+  socket: Awaited<ReturnType<typeof realtime.connect>>,
+  code: number,
+): Promise<void> {
+  for (let i = 0; i < 100 && socket.closed() === null; i++) await Bun.sleep(20);
+  expect(socket.closed()).toBe(code);
+}
