@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { KIND } from "../src/crypto/envelope.ts";
+import { Tickets } from "../src/crypto/tickets.ts";
 import { session } from "../src/db/schema/index.ts";
+import { LocalLimiter } from "../src/limits/limiter.ts";
 import { PushRequestSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
@@ -75,6 +77,27 @@ describe("realtime", () => {
       `http://localhost:${listener.port}/api/v1/realtime?ticket=${ticket}`,
     );
     expect(reused.status).toBe(401);
+  });
+
+  test("tickets asked for in the same millisecond are different, and each opens once", async () => {
+    // Fixed clock: without a nonce these would be the same ticket, and the second would be spent
+    const holder = { userId: me.userId, deviceId: me.deviceId, sessionId: "s" };
+    const tickets = await Tickets.create(
+      crypto.getRandomValues(new Uint8Array(32)),
+      "realtime-tickets",
+      new LocalLimiter(),
+    );
+    const now = Date.now;
+    const fixed = now();
+    Date.now = () => fixed;
+    const first = tickets.issue(holder);
+    const second = tickets.issue(holder);
+    Date.now = now;
+
+    expect(first).not.toBe(second);
+    expect(await tickets.redeem(first)).not.toBeNull();
+    expect(await tickets.redeem(second)).not.toBeNull();
+    expect(await tickets.redeem(second)).toBeNull();
   });
 
   test("a forged ticket can't open a connection", async () => {

@@ -36,10 +36,16 @@ export class Tickets {
     return new Tickets(await deriveKey(masterKey, purpose), purpose, limiter);
   }
 
-  /** A ticket for this device, valid for the next minute. */
+  /**
+   * A ticket for this device, valid for the next minute. A random nonce makes every ticket
+   * different, so two asked for in the same millisecond don't use each other up.
+   */
   issue(holder: TicketHolder): string {
     const session = holder.sessionId ?? NO_SESSION;
-    const body = `${holder.userId}.${holder.deviceId}.${session}.${Date.now() + TICKET_MS}`;
+    const nonce = Buffer.from(
+      crypto.getRandomValues(new Uint8Array(12)),
+    ).toString("base64url");
+    const body = `${holder.userId}.${holder.deviceId}.${session}.${Date.now() + TICKET_MS}.${nonce}`;
     return `${Buffer.from(body).toString("base64url")}.${hmacHex(this.key, body)}`;
   }
 
@@ -73,8 +79,14 @@ export class Tickets {
     if (!safeEqual(mac, hmacHex(this.key, body))) return null;
 
     // Then the expiry
-    const [userId, deviceId, session, expires] = body.split(".");
-    if (!userId || !deviceId || !session || Number(expires) < Date.now())
+    const [userId, deviceId, session, expires, nonce] = body.split(".");
+    if (
+      !userId ||
+      !deviceId ||
+      !session ||
+      !nonce ||
+      Number(expires) < Date.now()
+    )
       return null;
     return {
       userId,
