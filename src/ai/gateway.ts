@@ -14,7 +14,11 @@ import {
   type AiProviders,
   type ResolvedModel,
 } from "./providers.ts";
-import { estimateInputTokens, UsageMeter } from "./usage-meter.ts";
+import {
+  estimateInputTokens,
+  type TokenUsage,
+  UsageMeter,
+} from "./usage-meter.ts";
 
 // ---------- Limits ---------- //
 
@@ -180,6 +184,13 @@ export class AiGateway {
       streaming ? STREAM_HEADERS_TIMEOUT_MS : PLAIN_HEADERS_TIMEOUT_MS,
     );
 
+    // Metered from here on: a request that reached the provider costs something, however it ends
+    const meter = UsageMeter.for(
+      resolved.protocol,
+      streaming,
+      estimateInputTokens(body),
+    );
+
     let upstream: Response;
     try {
       upstream = await host.fetch(this.endpoint(resolved, host.url), {
@@ -190,8 +201,10 @@ export class AiGateway {
         body: JSON.stringify(this.rewrite(resolved, body, streaming)),
       });
     } catch {
-      // A client that went away isn't the provider's fault
-      if (!request.signal.aborted) this.breaker.failed(provider.id);
+      // A client that went away isn't the provider's fault, but the provider may have worked
+      if (request.signal.aborted)
+        await this.record(admission, resolved, meter.finish());
+      else this.breaker.failed(provider.id);
       throw new HttpError(
         502,
         "upstream_unavailable",
@@ -239,11 +252,6 @@ export class AiGateway {
     }
 
     // Success: stream the reply back, metering it, and settle up when it ends
-    const meter = UsageMeter.for(
-      resolved.protocol,
-      streaming,
-      resolved.protocol === "openai" ? estimateInputTokens(body) : 0,
-    );
     const reader = upstream.body!.getReader();
     let settled = false;
     const settle = async (providerFailed: boolean) => {
@@ -252,18 +260,7 @@ export class AiGateway {
       if (providerFailed) this.breaker.failed(provider.id);
       else this.breaker.succeeded(provider.id);
       await lease.release();
-      const tokens = meter.finish();
-      const units = tokens.input + tokens.output;
-      if (units === 0) return;
-      await this.metering.record(admission, {
-        resource: model.id,
-        units,
-        credits: Math.ceil(
-          (tokens.input * model.inputCreditsPerMTok +
-            tokens.output * model.outputCreditsPerMTok) /
-            1_000_000,
-        ),
-      });
+      await this.record(admission, resolved, meter.finish());
     };
     const relayed = new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -296,6 +293,23 @@ export class AiGateway {
   }
 
   // ---------- Helpers ---------- //
+
+  /** Records the tokens one request used against the model's prices. */
+  private async record(
+    admission: Admission,
+    { model }: ResolvedModel,
+    tokens: TokenUsage,
+  ): Promise<void> {
+    await this.metering.record(admission, {
+      resource: model.id,
+      units: tokens.input + tokens.output,
+      credits: Math.ceil(
+        (tokens.input * model.inputCreditsPerMTok +
+          tokens.output * model.outputCreditsPerMTok) /
+          1_000_000,
+      ),
+    });
+  }
 
   /** Fails fast while the provider's circuit is open. */
   private assertAvailable(resolved: ResolvedModel): void {

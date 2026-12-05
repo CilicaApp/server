@@ -11,8 +11,11 @@ export interface SeenRequest {
   body: any;
 }
 
-/** How a fake AI provider answers. */
-export type AiMode = "ok" | "fail" | "refuse" | "hold";
+/**
+ * How a fake AI provider answers. `hold` sends half a reply (or, unstreamed, nothing) until
+ * `release()`; `quiet` streams nothing but a comment until then.
+ */
+export type AiMode = "ok" | "fail" | "refuse" | "hold" | "quiet";
 
 /** A fake AI provider with controls. */
 export interface FakeAi {
@@ -89,7 +92,8 @@ export function fakeAi(protocol: "anthropic" | "openai"): FakeAi {
       if (request.method === "GET")
         return Response.json({ data: [{ id: "upstream-model" }] });
 
-      // Plain replies
+      // Plain replies, held whole
+      if (!body.stream && fake.mode === "hold") await gate;
       if (!body.stream)
         return Response.json(
           protocol === "anthropic"
@@ -151,7 +155,9 @@ export function fakeAi(protocol: "anthropic" | "openai"): FakeAi {
       return new Response(
         fake.mode === "hold"
           ? heldStream(head, tail, gate)
-          : heldStream(head, tail, Promise.resolve()),
+          : fake.mode === "quiet"
+            ? heldStream([": waiting\n\n"], [...head, ...tail], gate)
+            : heldStream(head, tail, Promise.resolve()),
         { headers: { "content-type": "text/event-stream" } },
       );
     },

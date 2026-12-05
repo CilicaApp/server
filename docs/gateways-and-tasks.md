@@ -60,8 +60,8 @@ Timeouts: 60 s for a streamed reply to start (`STREAM_HEADERS_TIMEOUT_MS`), 10 m
 - Streams are read one SSE line at a time; only the unfinished line is held. A non-streamed reply is held until it ends, parsed, then dropped.
 - Anthropic: input = `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` from `message_start` (or the whole reply's `usage`); output from the last `message_delta`.
 - OpenAI: `prompt_tokens` and `completion_tokens` from `usage`.
-- If a stream is cut off before the provider reports usage (the person pressed stop, or the connection dropped), output is estimated as streamed characters / 4, and OpenAI input from `estimateInputTokens(body)` (message text / 4). Stopping a reply is therefore not free, because providers bill for what they generated.
-- Credits: `ceil((input * inputCreditsPerMTok + output * outputCreditsPerMTok) / 1_000_000)`, recorded with `resource` = public model id and `units` = input + output tokens. Nothing is recorded when units is 0.
+- If a reply is cut off before the provider reports usage (the person pressed stop, or the connection dropped), output is estimated as streamed characters / 4, and input, for either protocol, from `estimateInputTokens(body)`: the characters of the system prompt, message text, tool calls and results, and tool definitions, / 4, at least 1 (images aren't counted). That covers an Anthropic stream stopped before `message_start`, and a request the client abandons before the provider's reply even starts (the fetch is aborted with `request.signal`; only input is billed then). Every request that reached the provider is therefore metered, and stopping a reply is not free, because providers bill for what they generated.
+- Credits: `ceil((input * inputCreditsPerMTok + output * outputCreditsPerMTok) / 1_000_000)`, recorded with `resource` = public model id and `units` = input + output tokens (`AiGateway.record`).
 
 Usage is recorded before the stream closes, so the app's next look at usage already includes it.
 
@@ -117,7 +117,7 @@ The capabilities document's `ai` entry comes from `AiProviders.feature()`: the m
 
 ### Tests
 
-`test/ai-gateway.test.ts` (relays for both protocols, `x-api-key` sign-in, tool refusal, metering stopped replies, key refusal, plan and quota refusals, crossing the allowance mid-reply, usage warning header, concurrency cap, circuit breaker, usage through the management API), `test/providers.test.ts` (provider and model admin, sealed keys, connection test, address and key validation, cascade delete), `test/gateway-privacy.test.ts`. Fake providers are in `test/support/upstreams.ts` (`fakeAi`).
+`test/ai-gateway.test.ts` (relays for both protocols, `x-api-key` sign-in, tool refusal, metering stopped replies (also before any usage arrives, and abandoned plain replies), the input estimate, key refusal, plan and quota refusals, crossing the allowance mid-reply, usage warning header, concurrency cap, circuit breaker, usage through the management API), `test/providers.test.ts` (provider and model admin, sealed keys, connection test, address and key validation, cascade delete), `test/gateway-privacy.test.ts`. Fake providers are in `test/support/upstreams.ts` (`fakeAi`).
 
 ### Making changes
 

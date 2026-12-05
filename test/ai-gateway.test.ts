@@ -10,6 +10,7 @@ import {
 import { MAX_ACTIVE_REQUESTS } from "../src/ai/gateway.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
+import { estimateInputTokens } from "../src/ai/usage-meter.ts";
 import { fakeAi } from "./support/upstreams.ts";
 
 const server = await createTestServer();
@@ -308,6 +309,54 @@ describe("AI gateway", () => {
     expect(row).toMatchObject({ units: 120 + 100, credits: 120 + 200 });
   });
 
+  test("a reply stopped before the provider reports usage is metered from the request", async () => {
+    const me = await readyAccount(server);
+    anthropic.mode = "quiet";
+    const response = await messages(me, {
+      system: "s".repeat(40),
+      messages: [{ role: "user", content: "x".repeat(400) }],
+    });
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    anthropic.mode = "ok";
+    anthropic.release();
+
+    // 440 characters of prompt, about 110 tokens, and nothing generated
+    for (let tries = 0; tries < 50 && (await usage(me)).length === 0; tries++)
+      await Bun.sleep(20);
+    const [row] = await usage(me);
+    expect(row).toMatchObject({ units: 110, credits: 110 });
+  });
+
+  test("a plain reply abandoned before it arrives is metered from the request", async () => {
+    const me = await readyAccount(server);
+    anthropic.mode = "hold";
+    const gone = new AbortController();
+    const sent = anthropic.seen.length;
+    const pending = me.api("/ai/anthropic/v1/messages", {
+      method: "POST",
+      headers: { "anthropic-version": "2026-10-21" },
+      signal: gone.signal,
+      json: {
+        model: "gw-smart",
+        max_tokens: 100,
+        messages: [{ role: "user", content: "x".repeat(400) }],
+      },
+    });
+    for (let tries = 0; tries < 50 && anthropic.seen.length === sent; tries++)
+      await Bun.sleep(20);
+    gone.abort();
+    await pending.catch(() => undefined);
+    anthropic.mode = "ok";
+    anthropic.release();
+
+    for (let tries = 0; tries < 50 && (await usage(me)).length === 0; tries++)
+      await Bun.sleep(20);
+    const [row] = await usage(me);
+    expect(row).toMatchObject({ units: 100, credits: 100 });
+  });
+
   test("the provider refusing the server's key is reported as the admin's problem", async () => {
     const me = await readyAccount(server);
     anthropic.mode = "refuse";
@@ -460,5 +509,63 @@ describe("plans, quotas and limits", () => {
     expect(now.storageBytes).toBeGreaterThanOrEqual(0);
     expect((await body(await read("?period=2020-01"))).aiCredits).toBe(0);
     expect((await read("?period=2020-13")).status).toBe(400);
+  });
+});
+
+describe("input estimate for replies cut off early", () => {
+  test.each([
+    [
+      "a plain message",
+      { messages: [{ role: "user", content: "x".repeat(40) }] },
+      10,
+    ],
+    [
+      "Anthropic's system blocks, tool calls and results, without images",
+      {
+        system: [{ type: "text", text: "s".repeat(40) }],
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "t".repeat(40) },
+              {
+                type: "image",
+                source: { type: "base64", data: "i".repeat(4000) },
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "a",
+                name: "n",
+                input: { q: "q".repeat(32) },
+              },
+            ],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "a",
+                content: [{ type: "text", text: "r".repeat(40) }],
+              },
+            ],
+          },
+        ],
+      },
+      40,
+    ],
+    [
+      "tool definitions",
+      { tools: [{ name: "n".repeat(30) }], messages: [] }, // 42 characters as JSON
+      11,
+    ],
+    ["nothing at all", {}, 1],
+  ] as const)("%s", (_, request, tokens) => {
+    expect(estimateInputTokens(request as Record<string, any>)).toBe(tokens);
   });
 });

@@ -15,8 +15,10 @@ const CHARS_PER_TOKEN = 4;
  * a plain JSON response is held until it ends, then parsed and dropped.
  *
  * When a stream ends early (the person stopped the reply, or the connection dropped) the
- * provider never sends its final count, so the meter estimates from how much text arrived.
- * Providers still bill for what they generated, so stopping a reply isn't free.
+ * provider never sends its final count, so the meter estimates output from how much text arrived
+ * and input from the request (`estimateInputTokens`), even when the reply was stopped before the
+ * provider said anything. Providers still bill for what they generated, so stopping a reply isn't
+ * free.
  */
 export abstract class UsageMeter {
   protected input = 0;
@@ -163,14 +165,38 @@ class OpenAiMeter extends UsageMeter {
   }
 }
 
-/** Estimates prompt tokens from the text in a Chat Completions request, for cut-off streams. */
+/**
+ * Estimates prompt tokens from the text in a request, for replies cut off before the provider
+ * reports usage: the system prompt, message text, tool calls and results, and tool definitions.
+ * Images and other attachments aren't counted. Never less than one token, so a request that
+ * reached the provider is always metered.
+ */
 export function estimateInputTokens(body: Record<string, any>): number {
+  let total = textOf(body.system) + jsonLength(body.tools);
+  for (const message of Array.isArray(body.messages) ? body.messages : [])
+    total += textOf(message?.content);
+  return Math.max(1, Math.ceil(total / CHARS_PER_TOKEN));
+}
+
+/**
+ * Characters of text in a prompt or message content: a string, or parts holding text, a tool
+ * call's input (Anthropic `tool_use`) or a tool's result (`tool_result`).
+ */
+function textOf(content: unknown): number {
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
   let total = 0;
-  for (const message of Array.isArray(body.messages) ? body.messages : []) {
-    const content = message?.content;
-    if (typeof content === "string") total += content.length;
-    else if (Array.isArray(content))
-      for (const part of content) total += chars(part?.text);
+  for (const part of content) {
+    total += chars(part?.text);
+    if (part?.type === "tool_use") total += jsonLength(part.input);
+    if (part?.type === "tool_result") total += textOf(part.content);
   }
-  return Math.ceil(total / CHARS_PER_TOKEN);
+  return total;
+}
+
+/** Length of a value written as JSON, or 0 when there is none. */
+function jsonLength(value: unknown): number {
+  return value === undefined || value === null
+    ? 0
+    : JSON.stringify(value).length;
 }
