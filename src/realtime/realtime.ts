@@ -21,7 +21,7 @@ import {
 import type { LinkAccess } from "../sharing/links.ts";
 import type { SpaceAccess, Sync, SyncActor } from "../sync/sync.ts";
 import type { WebEditorAccess } from "../web-editor/access.ts";
-import type { Hub, Revocation } from "./hub.ts";
+import { ACCESS_ENDED, type Hub, type Revocation, SIGNED_OUT } from "./hub.ts";
 
 // ---------- Limits ---------- //
 
@@ -67,12 +67,6 @@ export interface Connection {
 
 /** One server message, in the shape `create` accepts. */
 type ServerMessage = MessageInitShape<typeof ServerFrameSchema>["message"];
-
-/** Close code for a connection whose access ended. */
-const ACCESS_ENDED = 4403;
-
-/** Close reason for a device's socket whose session ended or no longer counts. */
-const SIGNED_OUT = "This device was signed out";
 
 /** Topic names. */
 const topic = {

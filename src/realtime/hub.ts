@@ -37,6 +37,12 @@ export type Revocation =
   | { deviceId: string }
   | { sessionId: string };
 
+/** Close code for a socket whose access ended. */
+export const ACCESS_ENDED = 4403;
+
+/** Close reason for a device's socket whose session ended or no longer counts. */
+export const SIGNED_OUT = "This device was signed out";
+
 /** In-process fan-out for a single node. */
 export class LocalHub implements Hub {
   private server: Server<unknown> | undefined;
