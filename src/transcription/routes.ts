@@ -29,6 +29,7 @@ export function transcriptionRoutes(services: Services): Hono<AppEnv> {
       await services.transcription.ticket({
         userId: c.get("user").id,
         deviceId: c.get("deviceId"),
+        sessionId: c.get("sessionId"),
       }),
     ),
   );

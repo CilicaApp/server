@@ -241,8 +241,9 @@ export class Realtime {
    */
   ticket(actor: SyncActor, sessionId?: string): string {
     return this.tickets.issue({
-      userId: Holder.encode(actor, sessionId),
+      userId: Holder.encode(actor),
       deviceId: actor.deviceId,
+      sessionId: actor.link ? null : (sessionId ?? null),
     });
   }
 
@@ -262,7 +263,7 @@ export class Realtime {
         "This connection link has expired. Ask for a new one.",
         { status: 401 },
       );
-    const holder = Holder.decode(who.userId);
+    const holder = Holder.decode(who.userId, who.sessionId);
     if (!holder)
       return new Response(
         "This connection link has expired. Ask for a new one.",
@@ -589,24 +590,23 @@ type HolderFields = Pick<
 
 /**
  * Packs who a ticket is for into the ticket's holder id, and unpacks it again: `link:<link>:<0|1>`
- * for a link session (the digit says whether it has a guest key), `web:<account>:<session>` for a
- * browser and `app:<account>:<session>` for any other device. Account and session ids are UUIDs,
- * so the separators never collide.
+ * for a link session (the digit says whether it has a guest key), `web:<account>` for a browser
+ * and `app:<account>` for any other device. A device's ticket also carries the session it asked
+ * with, which its socket needs.
  */
 const Holder = {
-  /** The holder id for an actor; a device's needs the session it asked with. */
-  encode(actor: SyncActor, sessionId?: string): string {
+  /** The holder id for an actor. */
+  encode(actor: SyncActor): string {
     if (actor.link) return `link:${actor.link.id}:${actor.link.guest ? 1 : 0}`;
-    if (!actor.userId || !sessionId)
-      throw new Error("A device's ticket needs its account and session");
-    return `${actor.webScope ? "web" : "app"}:${actor.userId}:${sessionId}`;
+    if (!actor.userId) throw new Error("A device's ticket needs its account");
+    return `${actor.webScope ? "web" : "app"}:${actor.userId}`;
   },
 
-  /** The socket fields a holder id stands for, or `null` when it can't be read. */
-  decode(id: string): HolderFields | null {
+  /** The socket fields a holder id and session stand for, or `null` when they can't be read. */
+  decode(id: string, sessionId: string | null): HolderFields | null {
     const [kind, first, second, ...rest] = id.split(":");
-    if (!first || !second || rest.length > 0) return null;
-    if (kind === "link")
+    if (!first || rest.length > 0) return null;
+    if (kind === "link" && second)
       return {
         userId: null,
         sessionId: null,
@@ -614,10 +614,10 @@ const Holder = {
         linkId: first,
         guest: second === "1",
       };
-    if (kind === "web" || kind === "app")
+    if ((kind === "web" || kind === "app") && !second && sessionId)
       return {
         userId: first,
-        sessionId: second,
+        sessionId,
         browser: kind === "web",
         linkId: null,
         guest: false,

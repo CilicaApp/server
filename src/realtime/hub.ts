@@ -14,7 +14,7 @@ export interface Hub {
   attach(server: Server<unknown>): void;
   /** Tells every node, this one included, to act on access that ended (see `Revocation`). */
   control(message: Revocation): Promise<void>;
-  /** Sets what this node does with a control message. */
+  /** Adds something this node does with each control message (realtime, transcription). */
   onControl(handler: (message: Revocation) => void): void;
   /** Sends a binary message to every subscriber of `topic` on every node. */
   publish(topic: string, message: Uint8Array): Promise<void>;
@@ -40,18 +40,18 @@ export type Revocation =
 /** In-process fan-out for a single node. */
 export class LocalHub implements Hub {
   private server: Server<unknown> | undefined;
-  private handler: ((message: Revocation) => void) | undefined;
+  private readonly handlers: Array<(message: Revocation) => void> = [];
 
   attach(server: Server<unknown>): void {
     this.server = server;
   }
 
   async control(message: Revocation): Promise<void> {
-    this.handler?.(message);
+    for (const handler of this.handlers) handler(message);
   }
 
   onControl(handler: (message: Revocation) => void): void {
-    this.handler = handler;
+    this.handlers.push(handler);
   }
 
   async publish(topic: string, message: Uint8Array): Promise<void> {
@@ -79,6 +79,7 @@ export class ValkeyHub implements Hub {
   private readonly publisher: RedisClient;
   private readonly subscriber: RedisClient;
   private readonly counts = new Map<string, number>();
+  private readonly handlers: Array<(message: Revocation) => void> = [];
 
   constructor(
     url: string,
@@ -102,13 +103,19 @@ export class ValkeyHub implements Hub {
   }
 
   onControl(handler: (message: Revocation) => void): void {
+    // One subscription hands each message to every handler
+    this.handlers.push(handler);
+    if (this.handlers.length > 1) return;
     void this.subscriber
       .subscribe(CONTROL, (message) => {
+        let parsed: Revocation;
         try {
-          handler(JSON.parse(message) as Revocation);
+          parsed = JSON.parse(message) as Revocation;
         } catch {
           // A message this node can't read changes nothing
+          return;
         }
+        for (const each of this.handlers) each(parsed);
       })
       .catch((error) => {
         this.logger.warn("realtime control subscription failed", { error });

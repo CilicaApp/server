@@ -4,10 +4,11 @@ import { deriveKey, hmacHex, safeEqual } from "./secret-box.ts";
 /** How long a ticket stays valid. */
 const TICKET_MS = 60_000;
 
-/** Who a ticket was issued to. */
+/** Who a ticket was issued to, and the session it asked with (none for a link session). */
 export interface TicketHolder {
   userId: string;
   deviceId: string;
+  sessionId: string | null;
 }
 
 /**
@@ -37,7 +38,8 @@ export class Tickets {
 
   /** A ticket for this device, valid for the next minute. */
   issue(holder: TicketHolder): string {
-    const body = `${holder.userId}.${holder.deviceId}.${Date.now() + TICKET_MS}`;
+    const session = holder.sessionId ?? NO_SESSION;
+    const body = `${holder.userId}.${holder.deviceId}.${session}.${Date.now() + TICKET_MS}`;
     return `${Buffer.from(body).toString("base64url")}.${hmacHex(this.key, body)}`;
   }
 
@@ -71,8 +73,16 @@ export class Tickets {
     if (!safeEqual(mac, hmacHex(this.key, body))) return null;
 
     // Then the expiry
-    const [userId, deviceId, expires] = body.split(".");
-    if (!userId || !deviceId || Number(expires) < Date.now()) return null;
-    return { userId, deviceId };
+    const [userId, deviceId, session, expires] = body.split(".");
+    if (!userId || !deviceId || !session || Number(expires) < Date.now())
+      return null;
+    return {
+      userId,
+      deviceId,
+      sessionId: session === NO_SESSION ? null : session,
+    };
   }
 }
+
+/** Stands for no session in a ticket's body. */
+const NO_SESSION = "-";
