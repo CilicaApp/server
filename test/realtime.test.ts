@@ -4,7 +4,7 @@ import { KIND } from "../src/crypto/envelope.ts";
 import { PushRequestSchema } from "../src/proto/cilica/sync/v1/sync_pb.ts";
 import { body, createTestServer } from "./harness.ts";
 import { type ReadyAccount, readyAccount } from "./support/accounts.ts";
-import { envelope } from "./support/client-keys.ts";
+import { envelope, removalStatement } from "./support/client-keys.ts";
 import { startRealtime } from "./support/realtime.ts";
 
 const server = await createTestServer();
@@ -198,6 +198,12 @@ describe("realtime", () => {
     // Removing it ends the connection rather than waiting for it to drop
     const removed = await other.api(`/devices/${other.deviceId}`, {
       method: "DELETE",
+      json: await removalStatement(
+        other.deviceKey,
+        other.deviceId,
+        other.userId,
+        other.deviceId,
+      ),
     });
     expect(removed.status).toBe(200);
     expect(await closed).toBe(4403);

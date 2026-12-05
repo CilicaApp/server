@@ -185,7 +185,9 @@ export const keyRelay = pgTable(
  * (crypto.md §1) and checked by the server on registration and by every client that relies on it.
  *
  * `sessionId` ties the device to the session that registered it, so a request claiming to come
- * from a device must use that device's own session. Revoking a device ends that session.
+ * from a device must use that device's own session. Revoking a device ends that session, and
+ * keeps the removing device's signed statement (crypto.md §21) beside it, so clients believe the
+ * removal only because a device of the account signed it.
  */
 export const device = pgTable(
   "device",
@@ -207,6 +209,10 @@ export const device = pgTable(
     createdAt: createdAt(),
     lastSeenAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp({ withTimezone: true }),
+    /** The device that removed this one, the time it signed and its signature (crypto.md §21). */
+    removedBy: uuid(),
+    removedAtMs: bigint({ mode: "number" }),
+    removalSignature: bytes(),
   },
   (table) => [index().on(table.userId), uniqueIndex().on(table.sessionId)],
 );

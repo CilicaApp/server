@@ -146,6 +146,25 @@ export function shareMemberMessage(input: {
 }
 
 /**
+ * The bytes a device signs to say it removed another device from the account (crypto.md §21), so
+ * the account's devices believe a removal only one of them made.
+ */
+export function deviceRemovalMessage(input: {
+  accountId: string;
+  deviceId: string;
+  signerDeviceId: string;
+  signedAtMs: number;
+}): Uint8Array<ArrayBuffer> {
+  return concat(
+    "cilica/device-removal/v1",
+    uuidBytes(input.accountId),
+    uuidBytes(input.deviceId),
+    uuidBytes(input.signerDeviceId),
+    u64(input.signedAtMs),
+  );
+}
+
+/**
  * The bytes a device signs to re-attach itself to a new session after signing in again, proving
  * it still holds its device key. The server issues `challenge` and accepts it for five minutes; replaying it within that time only repeats the same rebind.
  */

@@ -17,6 +17,7 @@ import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
 import {
   deviceCertificateMessage,
   deviceRebindMessage,
+  deviceRemovalMessage,
   ROLE,
   spaceGrantMessage,
   verifyEd25519,
@@ -105,6 +106,15 @@ export interface AccountRotationInput {
     grant: { wrapped: Uint8Array; signature: Uint8Array };
     wrappedPrevious: Uint8Array;
   };
+}
+
+/**
+ * The removing device's signed statement that it removed a device (crypto.md §21): when it signed,
+ * and its signature over `deviceRemovalMessage`.
+ */
+export interface RemovalInput {
+  atMs: number;
+  signature: Uint8Array;
 }
 
 /** How long a rebind challenge stays valid. */
@@ -206,12 +216,14 @@ export class Keys {
   }
 
   /**
-   * Devices that were removed, with their certificates and when. Clients still need these keys to
-   * verify what those devices wrote before they were removed; anything newer is refused by the
-   * server anyway, since a removed device's session is ended.
+   * Devices that were removed, with their certificates, when, and the removing device's signed
+   * statement (`null` for removals made before statements existed). Clients still need these keys
+   * to verify what those devices wrote before they were removed; anything newer is refused by the
+   * server anyway, since a removed device's session is ended. Clients treat a device as removed
+   * only on a statement that verifies (crypto.md §21).
    */
   async removedDevices(userId: string) {
-    return this.db.primary
+    const rows = await this.db.primary
       .select({
         id: device.id,
         name: device.name,
@@ -221,10 +233,26 @@ export class Keys {
         certifiedAtMs: device.certifiedAtMs,
         generation: device.generation,
         revokedAt: device.revokedAt,
+        removedBy: device.removedBy,
+        removedAtMs: device.removedAtMs,
+        removalSignature: device.removalSignature,
       })
       .from(device)
       .where(and(eq(device.userId, userId), isNotNull(device.revokedAt)))
       .orderBy(desc(device.revokedAt));
+
+    // The statement as one value, or null when the row has none
+    return rows.map(({ removedBy, removedAtMs, removalSignature, ...row }) => ({
+      ...row,
+      removal:
+        removedBy !== null && removedAtMs !== null && removalSignature !== null
+          ? {
+              deviceId: removedBy,
+              atMs: removedAtMs,
+              signature: removalSignature,
+            }
+          : null,
+    }));
   }
 
   /** The account's devices that haven't been removed, newest first. */
@@ -517,17 +545,44 @@ export class Keys {
   }
 
   /**
-   * Removes a device: it stops receiving anything new and its session ends. The client that asked
-   * then rotates the personal space key so the removed device can't read new content.
+   * Removes a device: it stops receiving anything new and its session ends. The acting device
+   * signs that it removed it (crypto.md §21), which is kept beside the device for clients to check;
+   * a statement that doesn't verify under the acting device's key is refused. The client that asked
+   * then rotates the account's keys so the removed device can't read new content.
    */
   async revoke(
     userId: string,
-    actingDeviceId: string | null,
+    actingDeviceId: string,
     deviceId: string,
+    removal: RemovalInput,
   ): Promise<void> {
+    // The acting device must have signed this very removal
+    const acting = await this.currentDevice(userId, actingDeviceId);
+    const signed = await verifyEd25519(
+      acting.signPk,
+      removal.signature,
+      deviceRemovalMessage({
+        accountId: userId,
+        deviceId,
+        signerDeviceId: actingDeviceId,
+        signedAtMs: removal.atMs,
+      }),
+    );
+    if (!signed)
+      throw HttpError.badRequest(
+        "This device couldn't prove it asked to remove that device. Try again.",
+        "removal_signature",
+      );
+
+    // Mark it removed, keeping the statement
     const [row] = await this.db.primary
       .update(device)
-      .set({ revokedAt: new Date() })
+      .set({
+        revokedAt: new Date(),
+        removedBy: actingDeviceId,
+        removedAtMs: removal.atMs,
+        removalSignature: removal.signature,
+      })
       .where(
         and(
           eq(device.id, deviceId),
