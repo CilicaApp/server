@@ -197,9 +197,11 @@ export class Services implements ServiceParts {
       ? new ValkeyLimiter(config.env.VALKEY_URL)
       : new LocalLimiter();
 
-    // Accounts and the public description of this server. Passkeys that unlock come first, since
-    // removing one through Better Auth marks the account for a rotation. Sign-in limits share the
-    // nodes' count when clustered; a single node keeps Better Auth's own in-memory count
+    // Accounts and the public description of this server. Plans and passkeys that unlock come
+    // first: Better Auth checks organisation seats, and removing a passkey through it marks the
+    // account for a rotation. Sign-in limits share the nodes' count when clustered; a single node
+    // keeps Better Auth's own in-memory count
+    const entitlements = new Entitlements(db);
     const passkeys = new PasskeyUnlock(db, audit);
     const passwordUnlock = new PasswordUnlock(db, audit);
     const passwords = await OpaquePasswords.create({
@@ -218,6 +220,7 @@ export class Services implements ServiceParts {
       passkeys,
       passwords,
       passwordUnlock,
+      entitlements,
       // A webhook that can't be queued is logged, never a failed sign-up for an account that exists
       onAccountCreated: (account) =>
         webhooks
@@ -236,7 +239,6 @@ export class Services implements ServiceParts {
         : undefined,
     });
     const capabilities = new Capabilities(settings);
-    const entitlements = new Entitlements(db);
     const accounts = new Accounts(db, auth, audit, outbox, templates);
 
     // Encryption keys and devices

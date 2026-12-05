@@ -22,6 +22,7 @@ import type { EmailOutbox } from "../email/outbox.ts";
 import type { EmailTemplates } from "../email/templates.ts";
 import type { PasskeyUnlock } from "../keys/passkeys.ts";
 import type { PasswordUnlock } from "../keys/password-unlock.ts";
+import type { Entitlements } from "../plans/entitlements.ts";
 import type { Settings } from "../settings/settings.ts";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { desktopSignIn } from "./desktop-sign-in.ts";
@@ -76,6 +77,8 @@ export interface AuthDependencies {
   passwords: OpaquePasswords;
   /** The password unlock, removed when the password is reset or changed. */
   passwordUnlock: PasswordUnlock;
+  /** Plans, for the seats an organisation may fill. */
+  entitlements: Entitlements;
   /**
    * Where sign-in rate limits are counted when the server is clustered, so every node shares one
    * count. Without it, a single node counts in memory.
@@ -99,6 +102,8 @@ export interface AuthDependencies {
  *   bearer token. Device authorization is still configured, but the app no longer uses it.
  * - Admin roles come from the admin plugin; its HTTP endpoints are disabled because the dashboard
  *   and management API go through the server's own service layer, and impersonation is never offered.
+ *   The organisation plugin's endpoints that change an organisation or its members are disabled for
+ *   the same reason, so members are only added within the plan's seats.
  * - Telemetry is off. The server never phones home.
  */
 export async function createAuth(deps: AuthDependencies) {
@@ -213,7 +218,8 @@ export async function createAuth(deps: AuthDependencies) {
       database: { generateId: () => Bun.randomUUIDv7() },
     },
 
-    // Admin plugin endpoints are replaced by the server's own admin API
+    // Admin and organisation plugin endpoints that change anything are replaced by the server's
+    // own admin API, which checks seats, keeps an owner and audits (`Organizations`)
     disabledPaths: [
       "/admin/impersonate-user",
       "/admin/stop-impersonating",
@@ -230,6 +236,16 @@ export async function createAuth(deps: AuthDependencies) {
       "/admin/revoke-user-sessions",
       "/admin/has-permission",
       "/admin/get-user",
+      "/organization/create",
+      "/organization/update",
+      "/organization/delete",
+      "/organization/invite-member",
+      "/organization/accept-invitation",
+      "/organization/reject-invitation",
+      "/organization/cancel-invitation",
+      "/organization/remove-member",
+      "/organization/update-member-role",
+      "/organization/leave",
     ],
 
     plugins: [
@@ -250,7 +266,14 @@ export async function createAuth(deps: AuthDependencies) {
         origin: origins,
       }),
       twoFactor({ issuer: "Cilica" }),
-      organization({ allowUserToCreateOrganization: false }),
+      // Server-side calls that add a member still stop at the plan's seats; no seats quota is
+      // unlimited, as in `Organizations.addMember`
+      organization({
+        allowUserToCreateOrganization: false,
+        membershipLimit: async (_user, org) =>
+          (await deps.entitlements.forOrganization(org.id)).quotas.seats ??
+          Number.POSITIVE_INFINITY,
+      }),
       admin({
         defaultRole: "user",
         adminRoles: [...ADMIN_ROLES],

@@ -2,10 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { eq } from "drizzle-orm";
 import { hmacHex, sha256Hex } from "../src/crypto/secret-box.ts";
-import { webhookDelivery } from "../src/db/schema/index.ts";
+import { entitlement, plan, webhookDelivery } from "../src/db/schema/index.ts";
 import type { Scope } from "../src/manage/scopes.ts";
 import { entitlementInputSchema } from "../src/plans/plan-admin.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
+import { readyAccount } from "./support/accounts.ts";
 import { registerPassword, signInWithPassword } from "./support/passwords.ts";
 
 const server = await createTestServer({
@@ -682,6 +683,102 @@ describe("deleting accounts", () => {
       await services.planAdmin.entitlementsFor("organization", org.id),
     ).toEqual([]);
     await services.purge.schedule(person.id, SYSTEM);
+  });
+});
+
+describe("organisation seats", () => {
+  /** An organisation with an owner, on a plan with `seats` seats. */
+  async function organisation(seats: number) {
+    const owner = await readyAccount(server);
+    const org = await services.organizations.create(
+      {
+        name: "Seats",
+        slug: `seats-${Bun.randomUUIDv7().slice(-8)}`,
+        ownerId: owner.userId,
+      },
+      SYSTEM,
+    );
+    const planId = `test-seats-${seats}`;
+    await services.db.primary
+      .insert(plan)
+      .values({ id: planId, name: "Seats", features: {}, quotas: { seats } })
+      .onConflictDoNothing();
+    await services.db.primary.insert(entitlement).values({
+      subjectType: "organization",
+      subjectId: org.id,
+      planId,
+      source: "test",
+    });
+    return { owner, org };
+  }
+
+  /** A fresh account that isn't in any organisation. */
+  const person = async () =>
+    (
+      await services.accounts.provision(
+        { email: uniqueEmail(), name: "Someone", sendInvite: false },
+        SYSTEM,
+      )
+    ).id;
+
+  test("the dashboard adds members only while seats are free", async () => {
+    const { org } = await organisation(2);
+    await services.organizations.addMember(
+      org.id,
+      { userId: await person(), role: "member" },
+      SYSTEM,
+    );
+    await expect(
+      services.organizations.addMember(
+        org.id,
+        { userId: await person(), role: "member" },
+        SYSTEM,
+      ),
+    ).rejects.toMatchObject({ code: "no_seats" });
+  });
+
+  test("Better Auth's own routes can't invite, accept or change members", async () => {
+    const { owner, org } = await organisation(1);
+    const post = (path: string, json: unknown) =>
+      request(`/api/auth/organization/${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner.token}` },
+        json,
+      });
+    for (const [path, json] of [
+      [
+        "invite-member",
+        { email: uniqueEmail(), role: "member", organizationId: org.id },
+      ],
+      ["accept-invitation", { invitationId: Bun.randomUUIDv7() }],
+      [
+        "update-member-role",
+        { memberId: Bun.randomUUIDv7(), role: "owner", organizationId: org.id },
+      ],
+      [
+        "remove-member",
+        { memberIdOrEmail: owner.email, organizationId: org.id },
+      ],
+      ["leave", { organizationId: org.id }],
+      ["delete", { organizationId: org.id }],
+    ] as const)
+      expect((await post(path, json)).status).toBe(404);
+  });
+
+  test("Better Auth's server-side add stops at the plan's seats", async () => {
+    const { org } = await organisation(1);
+    await expect(
+      services.auth.api.addMember({
+        body: {
+          userId: await person(),
+          role: "member",
+          organizationId: org.id,
+        },
+      }),
+    ).rejects.toThrow();
+    const [taken] = await services.db
+      .sql`SELECT count(*)::int AS n FROM member WHERE organization_id = ${org.id}`;
+    expect(taken.n).toBe(1);
   });
 });
 

@@ -16,6 +16,7 @@ import { Logger } from "../src/logger.ts";
 import { PasskeyUnlock } from "../src/keys/passkeys.ts";
 import { PasswordUnlock } from "../src/keys/password-unlock.ts";
 import { LocalLimiter } from "../src/limits/limiter.ts";
+import { Entitlements } from "../src/plans/entitlements.ts";
 import { Settings } from "../src/settings/settings.ts";
 
 // Placeholder configuration that never connects anywhere
@@ -46,5 +47,6 @@ export const auth = await createAuth({
     masterKey: config.masterKey,
   }),
   passwordUnlock: new PasswordUnlock(db, audit),
+  entitlements: new Entitlements(db),
   onAccountCreated: async () => {},
 });
