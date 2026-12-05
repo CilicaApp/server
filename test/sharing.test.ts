@@ -27,6 +27,7 @@ import {
 } from "./support/sharing.ts";
 import {
   b64,
+  certifiedDevice,
   envelope,
   grant,
   guestCertificate,
@@ -1323,6 +1324,21 @@ describe("links", () => {
       expect(shadow.response.status).toBe(409);
       expect((await body(shadow.response)).error.code).toBe("guest_exists");
     }
+
+    // ...and no device takes a guest's
+    const shadowDevice = await certifiedDevice(
+      owner.userId,
+      owner.accountKey,
+      "Test Mac",
+      guest.guest!.id,
+    );
+    const registered = await request("/api/v1/devices/recovered", {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner.token}` },
+      json: shadowDevice.json,
+    });
+    expect(registered.status).toBe(409);
+    expect((await body(registered)).error.code).toBe("device_id_taken");
     expect(guest.session).toMatchObject({
       role: ROLE.editor,
       spaceId,

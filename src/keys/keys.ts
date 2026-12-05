@@ -30,6 +30,7 @@ import {
   accountRotation,
   device,
   keyStartOver,
+  linkGuest,
   recoveryWrap,
   space,
   spaceEpochChain,
@@ -299,6 +300,7 @@ export class Keys {
       { ...input.personalSpace.grant, userId, role: ROLE.owner },
       { id: input.device.id, signPk: input.device.signPk },
     );
+    await this.assertNewDevice(input.device.id);
 
     await this.db.primary.transaction(async (tx) => {
       // Refuse a second set-up: account keys never change once published
@@ -1170,8 +1172,13 @@ export class Keys {
     return row ?? null;
   }
 
-  /** Throws 409 when a device with this id is already registered. */
+  /**
+   * Throws 409 when a device with this id is already registered, or a link guest has it: clients
+   * would read that guest's edits as this device's (crypto.md §16), as guests are refused a
+   * device's id.
+   */
   private async assertNewDevice(deviceId: string): Promise<void> {
+    // Another device
     const [existing] = await this.db.primary
       .select({ id: device.id })
       .from(device)
@@ -1180,6 +1187,18 @@ export class Keys {
       throw HttpError.conflict(
         "This device is already on the account. Sign in again on it instead.",
         "device_exists",
+      );
+    }
+
+    // A link guest
+    const [guest] = await this.db.primary
+      .select({ id: linkGuest.id })
+      .from(linkGuest)
+      .where(eq(linkGuest.id, deviceId));
+    if (guest) {
+      throw HttpError.conflict(
+        "That device id is taken. Set this device up again to get a new one.",
+        "device_id_taken",
       );
     }
   }

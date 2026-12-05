@@ -90,14 +90,14 @@ export function random(length: number): Uint8Array<ArrayBuffer> {
 export const b64 = (value: Uint8Array) =>
   Buffer.from(value).toString("base64url");
 
-/** A device with keys and a certificate signed by the account key. */
+/** A device with keys and a certificate signed by the account key, with a new id unless given one. */
 export async function certifiedDevice(
   accountId: string,
   accountKey: SigningKey,
   name = "Test Mac",
+  id = Bun.randomUUIDv7(),
 ) {
   const sign = await signingKey();
-  const id = Bun.randomUUIDv7();
   const encPk = random(32);
   const certifiedAtMs = Date.now();
   const certificate = await accountKey.sign(
