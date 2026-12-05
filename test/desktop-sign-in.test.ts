@@ -143,6 +143,65 @@ describe("desktop sign-in by redirect", () => {
     expect(session.session.id).not.toBe(browser.session.id);
   });
 
+  test("the app's session carries over the browser's sign-in, never a fresher or stronger one", async () => {
+    // A browser session that signed in hours ago
+    const person = await browserPerson();
+    const signedInAt = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    await services.db.sql`
+      UPDATE session SET signed_in_at = ${signedInAt}
+      WHERE user_id = ${person.id}`;
+
+    const { verifier, challenge, state } = await pkce();
+    const code = await allowedCode(person.cookie, challenge, state);
+    const token = await body(await swap({ code, code_verifier: verifier }));
+
+    // Read the rows before anything uses the app's session (using one can move its end on)
+    const [app] = await services.db.sql`
+      SELECT sign_in_method, signed_in_at, created_at, expires_at FROM session
+      WHERE token = ${token.access_token}`;
+    const [browser] = await services.db.sql`
+      SELECT expires_at FROM session
+      WHERE user_id = ${person.id} AND token <> ${token.access_token}`;
+    expect(app.sign_in_method).toBe("password");
+    expect(new Date(app.signed_in_at).getTime()).toBe(signedInAt.getTime());
+    expect(new Date(app.created_at).getTime()).toBe(signedInAt.getTime());
+    expect(new Date(app.expires_at).getTime()).toBeLessThanOrEqual(
+      new Date(browser.expires_at).getTime(),
+    );
+  });
+
+  test("the app's session ends no later than the browser's", async () => {
+    // A browser session ending in an hour, whose answer doesn't move that on (a refresh would)
+    const person = await browserPerson();
+    const endsAt = new Date(Date.now() + 60 * 60 * 1000);
+    await services.db.sql`
+      UPDATE session SET expires_at = ${endsAt} WHERE user_id = ${person.id}`;
+    const { verifier, challenge, state } = await pkce();
+    const code = await allowedCode(person.cookie, challenge, state);
+    await services.db.sql`
+      UPDATE verification
+      SET value = jsonb_set(value::jsonb, '{expiresAt}', to_jsonb(${endsAt.toISOString()}::text))::text
+      WHERE identifier LIKE 'desktop-sign-in:%'`;
+
+    const token = await body(await swap({ code, code_verifier: verifier }));
+    expect(token.expires_in).toBeLessThanOrEqual(60 * 60);
+  });
+
+  test("a stronger browser sign-in carries over as it is", async () => {
+    const person = await browserPerson();
+    await services.db.sql`
+      UPDATE session SET sign_in_method = 'passkey' WHERE user_id = ${person.id}`;
+    const { verifier, challenge, state } = await pkce();
+    const code = await allowedCode(person.cookie, challenge, state);
+    const token = await body(await swap({ code, code_verifier: verifier }));
+    const [app] = await services.db.sql`
+      SELECT sign_in_method, expires_at FROM session
+      WHERE token = ${token.access_token}`;
+    expect(app.sign_in_method).toBe("passkey");
+    // A browser session with its full life ahead hands over a full life
+    expect(token.expires_in).toBeGreaterThan(29 * 24 * 60 * 60);
+  });
+
   test("cancelling sends the app access_denied and no code", async () => {
     const person = await browserPerson();
     const { challenge, state } = await pkce();

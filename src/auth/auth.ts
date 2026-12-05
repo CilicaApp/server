@@ -372,7 +372,7 @@ const ENROLMENT_PATHS = new Set([
 
 /**
  * How and when a session being made signed in. A session made from another (two-factor turned on
- * or off) arrives with these already set and keeps them, so it can't
+ * or off, the desktop app's hand-off) arrives with these already set and keeps them, so it can't
  * claim a stronger or later sign-in than the one it came from. A password change carries on the
  * session that changed it. Anything else is a fresh sign-in through the endpoint making it.
  */

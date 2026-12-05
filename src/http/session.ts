@@ -18,7 +18,10 @@ export interface SessionEnv extends AppEnv {
   Variables: AppEnv["Variables"] & {
     user: SessionUser;
     sessionId: string;
-    /** When this session signed in, for actions that need a recent sign-in. */
+    /**
+     * When this session signed in, for actions that need a recent sign-in. A session the desktop
+     * app was handed keeps the sign-in time of the one that handed it over.
+     */
     signedInAt: Date;
     /** How this session signed in, for actions that need more than a password. */
     signInMethod: SignInMethod;
