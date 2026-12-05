@@ -94,12 +94,16 @@ async function makeLink(
   return { linkKey, linkId, response };
 }
 
-/** Opens a link session the way the share page does, optionally as an editing guest. */
+/**
+ * Opens a link session the way the share page does, optionally as an editing guest (with a new
+ * id unless `guestId` names one).
+ */
 async function openLink(
   linkId: string,
   linkKey: SigningKey,
   spaceId: string,
   asGuest: boolean,
+  guestId: string = Bun.randomUUIDv7(),
 ) {
   const { challenge } = await body(
     await request(`/api/v1/links/${linkId}/challenge`, { method: "POST" }),
@@ -117,7 +121,7 @@ async function openLink(
   };
   if (asGuest) {
     const key = await signingKey();
-    const id = Bun.randomUUIDv7();
+    const id = guestId;
     guest = { id, key };
     json.guest = {
       id,
@@ -1311,6 +1315,13 @@ describe("links", () => {
 
     const guest = await openLink(linkId, linkKey, spaceId, true);
     expect(guest.response.status).toBe(201);
+
+    // A guest never takes a device's id, or another guest's
+    for (const taken of [owner.deviceId, guest.guest!.id]) {
+      const shadow = await openLink(linkId, linkKey, spaceId, true, taken);
+      expect(shadow.response.status).toBe(409);
+      expect((await body(shadow.response)).error.code).toBe("guest_exists");
+    }
     expect(guest.session).toMatchObject({
       role: ROLE.editor,
       spaceId,

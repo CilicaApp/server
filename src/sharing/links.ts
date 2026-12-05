@@ -7,7 +7,13 @@ import {
 } from "../crypto/signatures.ts";
 import { deriveKey, hmacHex, safeEqual } from "../crypto/secret-box.ts";
 import type { Database } from "../db/database.ts";
-import { linkGuest, shareLink, space, user } from "../db/schema/index.ts";
+import {
+  device,
+  linkGuest,
+  shareLink,
+  space,
+  user,
+} from "../db/schema/index.ts";
 import { HttpError } from "../http/errors.ts";
 import type { Limiter } from "../limits/limiter.ts";
 import type { Settings } from "../settings/settings.ts";
@@ -294,7 +300,11 @@ export class LinkAccess {
       );
   }
 
-  /** Records a guest the link vouched for, or notes it's back. */
+  /**
+   * Records a guest the link vouched for, or notes it's back. A guest id is bound to its link and
+   * key, and is never a device's: clients would read a guest with a device's id as that device
+   * (crypto.md §16).
+   */
   private async registerGuest(
     link: ActiveLink,
     guestId: string,
@@ -310,10 +320,7 @@ export class LinkAccess {
         existing.linkId !== link.id ||
         Buffer.compare(Buffer.from(existing.signPk), Buffer.from(signPk)) !== 0
       )
-        throw HttpError.conflict(
-          "That guest id is taken. Open the link again.",
-          "guest_exists",
-        );
+        throw guestIdTaken();
       await this.db.primary
         .update(linkGuest)
         .set({ lastSeenAt: new Date() })
@@ -327,7 +334,14 @@ export class LinkAccess {
     );
     if (!rate.allowed)
       throw HttpError.tooManyRequests(rate.retryAfterMs / 1000);
-    await this.db.primary
+
+    // Never a device's id, and never one another guest took meanwhile
+    const [taken] = await this.db.primary
+      .select({ id: device.id })
+      .from(device)
+      .where(eq(device.id, guestId));
+    if (taken) throw guestIdTaken();
+    const inserted = await this.db.primary
       .insert(linkGuest)
       .values({
         id: guestId,
@@ -335,6 +349,17 @@ export class LinkAccess {
         spaceId: link.spaceId,
         signPk,
         certificate,
-      });
+      })
+      .onConflictDoNothing()
+      .returning({ id: linkGuest.id });
+    if (inserted.length === 0) throw guestIdTaken();
   }
+}
+
+/** A guest id that's another guest's or a device's: the page makes a new one when opened again. */
+function guestIdTaken(): HttpError {
+  return HttpError.conflict(
+    "That guest id is taken. Open the link again.",
+    "guest_exists",
+  );
 }
