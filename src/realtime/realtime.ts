@@ -64,12 +64,6 @@ export interface Connection {
 /** One server message, in the shape `create` accepts. */
 type ServerMessage = MessageInitShape<typeof ServerFrameSchema>["message"];
 
-/** Prefix of the ticket holder for a link session, which has no account. */
-const LINK_HOLDER = "link:";
-
-/** Prefix of the ticket holder for a browser, before its account id. */
-const BROWSER_HOLDER = "web:";
-
 /** Close code for a connection whose access ended. */
 const ACCESS_ENDED = 4403;
 
@@ -226,12 +220,10 @@ export class Realtime {
    * A browser's ticket says so, so its socket is held to the web editor's access.
    */
   ticket(actor: SyncActor): string {
-    const userId = actor.link
-      ? `${LINK_HOLDER}${actor.link.id}:${actor.link.guest ? 1 : 0}`
-      : actor.webScope
-        ? `${BROWSER_HOLDER}${actor.userId}`
-        : actor.userId!;
-    return this.tickets.issue({ userId, deviceId: actor.deviceId });
+    return this.tickets.issue({
+      userId: Holder.encode(actor),
+      deviceId: actor.deviceId,
+    });
   }
 
   /**
@@ -250,22 +242,17 @@ export class Realtime {
         "This connection link has expired. Ask for a new one.",
         { status: 401 },
       );
-    const link = who.userId.startsWith(LINK_HOLDER)
-      ? who.userId.slice(LINK_HOLDER.length).split(":")
-      : null;
-    const browser = who.userId.startsWith(BROWSER_HOLDER);
+    const holder = Holder.decode(who.userId);
+    if (!holder)
+      return new Response(
+        "This connection link has expired. Ask for a new one.",
+        { status: 401 },
+      );
     const upgraded = server.upgrade(request, {
       data: {
         kind: "realtime",
-        userId: link
-          ? null
-          : browser
-            ? who.userId.slice(BROWSER_HOLDER.length)
-            : who.userId,
+        ...holder,
         deviceId: who.deviceId,
-        browser,
-        linkId: link?.[0] ?? null,
-        guest: link?.[1] === "1",
         topics: new Set<string>(),
         docSpaces: new Map<string, string>(),
         allowance: FRAMES_PER_SECOND,
@@ -558,6 +545,39 @@ export class Realtime {
     return this.connections.size;
   }
 }
+
+/** Who a socket belongs to, as its ticket carries it. */
+type HolderFields = Pick<Connection, "userId" | "browser" | "linkId" | "guest">;
+
+/**
+ * Packs who a ticket is for into the ticket's holder id, and unpacks it again: `link:<link>:<0|1>`
+ * for a link session (the digit says whether it has a guest key), `web:<account>` for a browser,
+ * or the bare account id for any other device.
+ */
+const Holder = {
+  /** The holder id for an actor. */
+  encode(actor: SyncActor): string {
+    if (actor.link) return `link:${actor.link.id}:${actor.link.guest ? 1 : 0}`;
+    return actor.webScope ? `web:${actor.userId}` : actor.userId!;
+  },
+
+  /** The socket fields a holder id stands for, or `null` when it can't be read. */
+  decode(id: string): HolderFields | null {
+    const [kind, first, second] = id.split(":");
+    if (kind === "link" && first)
+      return {
+        userId: null,
+        browser: false,
+        linkId: first,
+        guest: second === "1",
+      };
+    if (kind === "web" && first)
+      return { userId: first, browser: true, linkId: null, guest: false };
+    if (first === undefined)
+      return { userId: id, browser: false, linkId: null, guest: false };
+    return null;
+  },
+};
 
 /** Encodes a server frame. */
 function frame(message: ServerMessage): Uint8Array {
