@@ -300,8 +300,9 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
 
   // The password unlocking the account (crypto.md §20). A session is enough to read it, as for
   // passkeys: only someone who knows the password can open it. Setting it needs a certificate from
-  // the account key. There is no turning it off; a device removes one only when its certificate
-  // doesn't verify, before it rotates
+  // the account key, and carries the password's endorsement of the keys, which only clients check.
+  // There is no turning it off; a device removes one only when its certificate doesn't verify,
+  // before it rotates
   const password = services.passwordUnlock;
   routes.get("/keys/password", async (c) => {
     const row = await password.get(c.get("user").id);
@@ -310,11 +311,24 @@ export function keyRoutes(services: Services): Hono<SessionEnv> {
       certificate: enc(row.certificate),
       wrap: enc(row.wrap),
       generation: row.generation,
+      endorsement: row.endorsement && {
+        generation: row.endorsement.generation,
+        signature: enc(row.endorsement.signature),
+      },
     });
   });
   routes.put("/keys/password", async (c) => {
     const body = await parse(
-      z.object({ certificate: b64, wrap: b64 }),
+      z.object({
+        certificate: b64,
+        wrap: b64,
+        endorsement: z
+          .object({
+            generation: z.number().int().nonnegative(),
+            signature: b64,
+          })
+          .optional(),
+      }),
       c.req.raw,
     );
     await password.set(c.get("user").id, body);

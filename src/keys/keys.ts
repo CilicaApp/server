@@ -584,6 +584,10 @@ export class Keys {
    * signs that it removed it (crypto.md §21), which is kept beside the device for clients to check;
    * a statement that doesn't verify under the acting device's key is refused. The client that asked
    * then rotates the account's keys so the removed device can't read new content.
+   *
+   * A device removed before statements existed has none, and clients don't believe its removal; a
+   * current device that remembers removing it signs one later, which is kept the same way and
+   * changes nothing else.
    */
   async revoke(
     userId: string,
@@ -610,14 +614,14 @@ export class Keys {
       );
 
     // Mark it removed, keeping the statement
+    const statement = {
+      removedBy: actingDeviceId,
+      removedAtMs: removal.atMs,
+      removalSignature: removal.signature,
+    };
     const [row] = await this.db.primary
       .update(device)
-      .set({
-        revokedAt: new Date(),
-        removedBy: actingDeviceId,
-        removedAtMs: removal.atMs,
-        removalSignature: removal.signature,
-      })
+      .set({ revokedAt: new Date(), ...statement })
       .where(
         and(
           eq(device.id, deviceId),
@@ -626,7 +630,7 @@ export class Keys {
         ),
       )
       .returning({ sessionId: device.sessionId, name: device.name });
-    if (!row) throw HttpError.notFound("That device isn't on this account.");
+    if (!row) return this.signOldRemoval(userId, deviceId, statement);
 
     // End its session through Better Auth, so cached copies go too
     if (row.sessionId) {
@@ -644,6 +648,43 @@ export class Keys {
         targetType: "device",
         targetId: deviceId,
         after: { name: row.name, by: actingDeviceId },
+      },
+    );
+  }
+
+  /**
+   * Keeps the statement for a device removed before statements existed. 404 when the device
+   * isn't on the account, or already has one.
+   */
+  private async signOldRemoval(
+    userId: string,
+    deviceId: string,
+    statement: {
+      removedBy: string;
+      removedAtMs: number;
+      removalSignature: Uint8Array;
+    },
+  ): Promise<void> {
+    const [row] = await this.db.primary
+      .update(device)
+      .set(statement)
+      .where(
+        and(
+          eq(device.id, deviceId),
+          eq(device.userId, userId),
+          isNotNull(device.revokedAt),
+          isNull(device.removalSignature),
+        ),
+      )
+      .returning({ name: device.name });
+    if (!row) throw HttpError.notFound("That device isn't on this account.");
+    await this.audit.record(
+      { type: "user", id: userId },
+      {
+        action: "device.removal_signed",
+        targetType: "device",
+        targetId: deviceId,
+        after: { name: row.name, by: statement.removedBy },
       },
     );
   }

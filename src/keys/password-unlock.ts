@@ -13,6 +13,17 @@ export interface PasswordUnlockInput {
   certificate: Uint8Array;
   /** The account bundle sealed to the key the certificate names. */
   wrap: Uint8Array;
+  /**
+   * The password's endorsement of the account's current keys. Only a device that knows the
+   * password sends one; clients from before endorsements, and rotations, don't.
+   */
+  endorsement?: Endorsement;
+}
+
+/** The password's signature on the account's keys at a generation, which the server can't check. */
+export interface Endorsement {
+  generation: number;
+  signature: Uint8Array;
 }
 
 /** A rotation's password unlock, checked and ready to store; `null` when it has none. */
@@ -21,6 +32,9 @@ export type PasswordRotation =
       publicKey: Uint8Array;
     })
   | null;
+
+/** An Ed25519 signature's length. */
+const SIGNATURE_BYTES = 64;
 
 /** Smallest and largest wrap accepted, as for passkeys: an HPKE seal of the bundle is 180 bytes. */
 const MIN_WRAP_BYTES = 32 + 16;
@@ -32,7 +46,9 @@ const MAX_WRAP_BYTES = 1024;
  * Lets the account's password unlock its keys on a new device (crypto.md §20). The client derives
  * an X25519 key from the export key of an OPAQUE sign-in, which only someone who knows the password
  * can work out, and stores the account bundle sealed to it with a certificate from the account
- * signing key. The server checks the certificate and keeps both; it can't open the wrap.
+ * signing key. The server checks the certificate and keeps both; it can't open the wrap. Beside them
+ * it keeps the password's endorsement of the account's keys, which it can't check either: a new
+ * device checks it, so the server can't hand that device keys of its own.
  *
  * A rotation re-seals the new bundle to the same key without the password, so it must carry the
  * password unlock along whenever there is one. Resetting the password by email removes it and marks
@@ -53,7 +69,10 @@ export class PasswordUnlock {
     return row !== undefined;
   }
 
-  /** The stored password unlock, noting it as used. 404 when the password doesn't unlock. */
+  /**
+   * The stored password unlock, noting it as used, with its endorsement (`null` for one set up
+   * before endorsements). 404 when the password doesn't unlock.
+   */
   async get(userId: string) {
     const [row] = await this.db.primary
       .update(passwordUnlock)
@@ -64,6 +83,8 @@ export class PasswordUnlock {
         certificate: passwordUnlock.certificate,
         wrap: passwordUnlock.wrap,
         generation: passwordUnlock.generation,
+        endorsementGeneration: passwordUnlock.endorsementGeneration,
+        endorsementSignature: passwordUnlock.endorsementSignature,
       });
     if (!row)
       throw new HttpError(
@@ -71,12 +92,19 @@ export class PasswordUnlock {
         "no_password_wrap",
         "Your password doesn't unlock your notes yet. Unlock with a passkey or your recovery key; after that, your password will.",
       );
-    return row;
+    const { endorsementGeneration, endorsementSignature, ...unlock } = row;
+    const endorsement: Endorsement | null =
+      endorsementGeneration !== null && endorsementSignature !== null
+        ? { generation: endorsementGeneration, signature: endorsementSignature }
+        : null;
+    return { ...unlock, endorsement };
   }
 
   /**
    * Lets the password unlock the account, or replaces what it unlocks with. The certificate must
-   * be signed by the account's current signing key; the wrap is stored as it came.
+   * be signed by the account's current signing key, and an endorsement must be of the current
+   * generation; the wrap and the endorsement are stored as they came. Without an endorsement, any
+   * kept before is dropped: it may be another password's.
    */
   async set(userId: string, input: PasswordUnlockInput): Promise<void> {
     // The account must have keys, and the certificate must be under the current one
@@ -95,6 +123,8 @@ export class PasswordUnlock {
       input.certificate,
     );
     assertWrap(input.wrap);
+    if (input.endorsement)
+      assertEndorsement(input.endorsement, keys.generation);
 
     await this.db.primary.transaction(async (tx) => {
       // Hold the account's keys still, so a rotation can't slip in between the check and the write
@@ -115,6 +145,8 @@ export class PasswordUnlock {
         certificate: input.certificate,
         wrap: input.wrap,
         generation: keys.generation,
+        endorsementGeneration: input.endorsement?.generation ?? null,
+        endorsementSignature: input.endorsement?.signature ?? null,
       };
       await tx
         .insert(passwordUnlock)
@@ -126,7 +158,10 @@ export class PasswordUnlock {
           action: "password.unlock_set",
           targetType: "user",
           targetId: userId,
-          after: { generation: keys.generation },
+          after: {
+            generation: keys.generation,
+            endorsed: input.endorsement !== undefined,
+          },
         },
         tx,
       );
@@ -229,7 +264,7 @@ export class PasswordUnlock {
       return;
     }
 
-    // Follow the new keys
+    // Follow the new keys; the endorsement stays, since only the password can make one
     await tx
       .update(passwordUnlock)
       .set({
@@ -272,6 +307,23 @@ async function assertCertificate(
       "bad_certificate",
     );
   return fields.publicKey;
+}
+
+/**
+ * An endorsement signs the account's keys as they are now; the server can't check the signature,
+ * only its size.
+ */
+function assertEndorsement(endorsement: Endorsement, generation: number): void {
+  if (endorsement.generation !== generation)
+    throw HttpError.badRequest(
+      "The password's endorsement is for other keys than the account's current ones. Try again.",
+      "bad_endorsement",
+    );
+  if (endorsement.signature.byteLength !== SIGNATURE_BYTES)
+    throw HttpError.badRequest(
+      "The password's endorsement has the wrong size.",
+      "bad_endorsement",
+    );
 }
 
 /** A password wrap has the size of a sealed bundle. */

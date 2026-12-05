@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { SYSTEM } from "../src/audit/audit-log.ts";
+import { device } from "../src/db/schema/index.ts";
 import { deviceRebindMessage } from "../src/crypto/signatures.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
 import {
@@ -229,6 +231,28 @@ describe("adding a device", () => {
         })
       ).status,
     ).toBe(404);
+
+    // Removed before statements existed: a current device signs one later, kept the same way
+    await services.db.primary
+      .update(device)
+      .set({ removedBy: null, removedAtMs: null, removalSignature: null })
+      .where(eq(device.id, id));
+    const later = await removalStatement(
+      deviceA.key,
+      deviceA.json.id,
+      userId,
+      id,
+      statement.atMs + 1000,
+    );
+    expect((await remove(later)).status).toBe(200);
+    const signed = (await body(await api("/keys", tokenA))).removedDevices.find(
+      (row: { id: string }) => row.id === id,
+    );
+    expect(signed.removal.atMs).toBe(later.atMs);
+
+    // Never twice, and never with a forged one
+    expect((await remove(statement)).status).toBe(404);
+    expect((await remove({ ...later, atMs: later.atMs + 1 })).status).toBe(400);
   });
 });
 

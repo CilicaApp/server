@@ -140,7 +140,9 @@ export const passkeyUnlock = pgTable(
  * Password unlock (crypto.md §20): the account bundle sealed to an X25519 key derived from the
  * export key of the person's OPAQUE password, with a certificate signed by the account signing key.
  * Only someone who knows the password can derive that key; the server never sees the password or
- * the key. At most one per account. Resetting the password deletes it.
+ * the key. With it, the password's endorsement of the account's keys, which shows a new device the
+ * keys it opens are ones someone who knows the password vouched for. At most one per account.
+ * Resetting the password deletes it.
  */
 export const passwordUnlock = pgTable("password_unlock", {
   userId: text()
@@ -154,6 +156,13 @@ export const passwordUnlock = pgTable("password_unlock", {
   wrap: bytes().notNull(),
   /** The account key generation the certificate and wrap belong to. */
   generation: integer().notNull(),
+  /**
+   * The password's endorsement of the account's keys (crypto.md §20): the generation it signs and
+   * the 64-byte signature, which only the password's export key can make and the server can't
+   * check. Both null for one set up before endorsements. A rotation leaves them as they are.
+   */
+  endorsementGeneration: integer(),
+  endorsementSignature: bytes(),
   createdAt: createdAt(),
   lastUsedAt: timestamp({ withTimezone: true }),
 });

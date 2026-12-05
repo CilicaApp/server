@@ -72,6 +72,7 @@ const VERBS: Record<string, string> = {
   "transcription_provider.remove_key": "removed the API key of",
   "device.approve": "approved a device for",
   "device.revoke": "removed a device from",
+  "device.removal_signed": "signed an earlier device removal for",
   "device.recover": "recovered access for",
   "keys.initialize": "set up encryption for",
   "recovery.replace": "replaced the recovery key of",
