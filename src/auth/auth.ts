@@ -272,14 +272,16 @@ export async function createAuth(deps: AuthDependencies) {
         }
       }),
 
-      // A password changed by someone holding the keys: the old password's unlock goes, and their
-      // device seals the keys to the new password next
+      // A changed password: the old password's unlock goes, and the keys move on, as after a reset.
+      // Whoever else knew the old password (often why it's changed) could have opened them, and so
+      // could a server that kept the old wrap and guessed the old password offline. Their device
+      // seals the new keys to the new password next
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/change-password") return;
         const returned = ctx.context.returned;
         const userId = ctx.context.session?.user.id;
         if (!returned || returned instanceof Error || !userId) return;
-        await deps.passwordUnlock.remove(userId, "changed", false);
+        await deps.passwordUnlock.remove(userId, "changed", true);
       }),
     },
 
