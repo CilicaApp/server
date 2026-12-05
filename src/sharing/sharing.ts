@@ -597,7 +597,11 @@ export class Sharing {
     };
   }
 
-  /** Public keys, rotations and certified devices of several accounts, by id. */
+  /**
+   * Public keys, rotations and certified devices of several accounts, by id. A removed device
+   * comes with the removing device's signed statement (crypto.md §21), `null` for removals made
+   * before statements existed: clients believe a removal only on a statement that verifies.
+   */
   private async identities(userIds: string[]) {
     const out = new Map<
       string,
@@ -613,6 +617,11 @@ export class Sharing {
           certifiedAtMs: number;
           generation: number;
           removed: boolean;
+          removal: {
+            deviceId: string;
+            atMs: number;
+            signature: Uint8Array;
+          } | null;
         }>;
       }
     >();
@@ -649,6 +658,9 @@ export class Sharing {
         certifiedAtMs: device.certifiedAtMs,
         generation: device.generation,
         revokedAt: device.revokedAt,
+        removedBy: device.removedBy,
+        removedAtMs: device.removedAtMs,
+        removalSignature: device.removalSignature,
       })
       .from(device)
       .where(inArray(device.userId, userIds));
@@ -672,10 +684,29 @@ export class Sharing {
             : null,
         devices: devices
           .filter((d) => d.userId === person.id)
-          .map(({ userId: _, revokedAt, ...rest }) => ({
-            ...rest,
-            removed: revokedAt !== null,
-          })),
+          .map(
+            ({
+              userId: _,
+              revokedAt,
+              removedBy,
+              removedAtMs,
+              removalSignature,
+              ...rest
+            }) => ({
+              ...rest,
+              removed: revokedAt !== null,
+              removal:
+                removedBy !== null &&
+                removedAtMs !== null &&
+                removalSignature !== null
+                  ? {
+                      deviceId: removedBy,
+                      atMs: removedAtMs,
+                      signature: removalSignature,
+                    }
+                  : null,
+            }),
+          ),
       });
     }
     return out;

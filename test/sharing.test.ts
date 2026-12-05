@@ -1741,19 +1741,35 @@ describe("removing a device rotates the account keys", () => {
     await addMember(other, spaceId, me, ROLE.editor);
 
     // Remove the third device, then rotate
+    const removal = await removalStatement(
+      me.deviceKey,
+      me.deviceId,
+      me.userId,
+      thirdId,
+    );
     expect(
       (
         await me.api(`/devices/${thirdId}`, {
           method: "DELETE",
-          json: await removalStatement(
-            me.deviceKey,
-            me.deviceId,
-            me.userId,
-            thirdId,
-          ),
+          json: removal,
         })
       ).status,
     ).toBe(200);
+
+    // The roster lists the removal with the statement, so others can check who signed it
+    const listed = await body(await other.api(`/shares/${spaceId}`));
+    const mine = listed.people.find(
+      (p: { userId: string }) => p.userId === me.userId,
+    );
+    expect(
+      mine.devices.find((d: { id: string }) => d.id === thirdId),
+    ).toMatchObject({
+      removed: true,
+      removal: { deviceId: me.deviceId, ...removal },
+    });
+    expect(
+      mine.devices.find((d: { id: string }) => d.id === me.deviceId).removal,
+    ).toBeNull();
     const next = await signingKey();
     const nextEnc = random(32);
     const statement = await rotationStatement(
