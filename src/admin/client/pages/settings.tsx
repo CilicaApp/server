@@ -237,7 +237,8 @@ type Custom = "ai" | "transcription" | "webeditor" | "tasks" | "team";
 
 /**
  * One entry in a page's section index. Groups list settings by key; a `custom` section draws its
- * own content. `scope` hides the section from roles without it.
+ * own content. `scope` hides the section from roles without it; `writeScope` shows it read-only to
+ * roles that can change other settings but not these.
  */
 type Section = {
   id: string;
@@ -249,6 +250,7 @@ type Section = {
   groups?: Group[];
   custom?: Custom;
   scope?: Scope;
+  writeScope?: Scope;
 };
 
 /** Every section, in the order of each page's index. A page's first section opens by default. */
@@ -309,6 +311,8 @@ const SECTIONS: Section[] = [
     description:
       "How the server sends invites, confirmations and password resets.",
     prefix: ["email."],
+    // Whoever controls email controls password resets, so only owners change it
+    writeScope: "admins:manage",
     groups: [
       {
         keys: [
@@ -619,6 +623,11 @@ export function SettingsPage({ page }: { page: SectionPage }) {
     if (keys(draft)) return "unsaved";
     return null;
   };
+  /** Whether this role may change a setting, by the page and its section. */
+  const writableKey = (key: string) => {
+    const scope = sectionOf(key)?.writeScope;
+    return writable && (!scope || access.can(scope));
+  };
   /** Draws one setting with everything it needs from the page. */
   const row = (view: SettingView, nested?: ReactNode) => (
     <SettingRow
@@ -626,7 +635,7 @@ export function SettingsPage({ page }: { page: SectionPage }) {
       view={view}
       draft={draft}
       error={errors[view.key]}
-      readOnly={!writable}
+      readOnly={!writableKey(view.key)}
       valueOf={valueOf}
       onOpen={open}
       nested={nested}

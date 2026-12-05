@@ -7,7 +7,10 @@ import { eq } from "drizzle-orm";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { defaultAc, userAc } from "better-auth/plugins/admin/access";
 import { admin, bearer, organization, twoFactor } from "better-auth/plugins";
-import type { BetterAuthRateLimitStorage } from "@better-auth/core";
+import type {
+  BetterAuthRateLimitStorage,
+  GenericEndpointContext,
+} from "@better-auth/core";
 import type { Config } from "../config.ts";
 import { deriveKey } from "../crypto/secret-box.ts";
 import type { Database, Db } from "../db/database.ts";
@@ -21,6 +24,11 @@ import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { desktopSignIn } from "./desktop-sign-in.ts";
 import { type OpaquePasswords, opaquePasswords } from "./opaque.ts";
 import { ADMIN_ROLES } from "./roles.ts";
+import {
+  isStrongSignIn,
+  signInMethodFor,
+  signInMethodOf,
+} from "./sign-in-method.ts";
 import { SignupPolicy } from "./signup-policy.ts";
 
 /** The OAuth client id the desktop app signs in with by redirect. */
@@ -168,11 +176,16 @@ export async function createAuth(deps: AuthDependencies) {
     },
 
     // Sessions: long-lived for apps and refreshed daily. No cookie cache, so suspending an
-    // account or signing it out takes effect on its very next request
+    // account or signing it out takes effect on its very next request. Each records how and when
+    // it signed in (`databaseHooks.session.create`), which nobody can set from outside
     session: {
       expiresIn: 60 * 60 * 24 * 30,
       updateAge: 60 * 60 * 24,
       cookieCache: { enabled: false },
+      additionalFields: {
+        signInMethod: { type: "string", required: false, input: false },
+        signedInAt: { type: "date", required: false, input: false },
+      },
     },
 
     // Tests sign in many times from one address; everywhere else the limits apply
@@ -265,6 +278,15 @@ export async function createAuth(deps: AuthDependencies) {
           });
         }
 
+        // An admin who already has a passkey or two-factor adds another only from a session that
+        // signed in with one, so a reset password alone can't enrol its own way to the dashboard
+        if (ENROLMENT_PATHS.has(ctx.path ?? "")) {
+          const session = await instance?.api.getSession({
+            headers: ctx.headers ?? new Headers(),
+          });
+          if (session) await assertMayEnrol(db, session.user, session.session);
+        }
+
         // A passkey removed here that unlocked the account still means its keys must move on
         if (ctx.path === "/passkey/delete-passkey") {
           // Other hooks' changes (the bearer token) only apply after this one, so ask the full
@@ -295,6 +317,12 @@ export async function createAuth(deps: AuthDependencies) {
     // close what a session left open wherever it ends (every path deletes it through Better Auth)
     databaseHooks: {
       session: {
+        // How and when each session signed in
+        create: {
+          before: async (session, context) => ({
+            data: await signInRecord(session, context),
+          }),
+        },
         delete: {
           after: (session) =>
             deps.onSessionEnded({ id: session.id, userId: session.userId }),
@@ -322,10 +350,101 @@ export async function createAuth(deps: AuthDependencies) {
 /** The part of the Better Auth instance its own hooks use to find the signed-in person. */
 interface SessionLookup {
   api: {
-    getSession(input: {
-      headers: Headers;
-    }): Promise<{ user: { id: string } } | null>;
+    getSession(input: { headers: Headers }): Promise<{
+      user: {
+        id: string;
+        role?: string | null;
+        twoFactorEnabled?: boolean | null;
+      };
+      session: { signInMethod?: string | null };
+    } | null>;
   };
+}
+
+// ---------- How sessions signed in ---------- //
+
+/** Endpoints that add a passkey or turn two-factor on. */
+const ENROLMENT_PATHS = new Set([
+  "/passkey/generate-register-options",
+  "/passkey/verify-registration",
+  "/two-factor/enable",
+]);
+
+/**
+ * How and when a session being made signed in. A session made from another (two-factor turned on
+ * or off) arrives with these already set and keeps them, so it can't
+ * claim a stronger or later sign-in than the one it came from. A password change carries on the
+ * session that changed it. Anything else is a fresh sign-in through the endpoint making it.
+ */
+async function signInRecord(
+  session: Record<string, unknown> & { userId: string; createdAt: Date },
+  context: GenericEndpointContext | null,
+): Promise<{ signInMethod: string; signedInAt: Date }> {
+  // Made from another session
+  if (session.signInMethod !== undefined)
+    return {
+      signInMethod: signInMethodOf(session.signInMethod),
+      signedInAt: (session.signedInAt as Date | null) ?? session.createdAt,
+    };
+
+  // A password change carries on the session that made it
+  const current = context?.context.session?.session as
+    | {
+        signInMethod?: string | null;
+        signedInAt?: Date | null;
+        createdAt: Date;
+      }
+    | undefined;
+  if (context?.path === "/change-password" && current)
+    return {
+      signInMethod: signInMethodOf(current.signInMethod),
+      signedInAt: current.signedInAt ?? current.createdAt,
+    };
+
+  // A fresh sign-in, as the endpoint making it says
+  const user =
+    context?.path === "/sign-in/email"
+      ? await context.context.internalAdapter.findUserById(session.userId)
+      : null;
+  return {
+    signInMethod: signInMethodFor(
+      context?.path,
+      (user as { twoFactorEnabled?: boolean } | null)?.twoFactorEnabled ??
+        false,
+    ),
+    signedInAt: new Date(),
+  };
+}
+
+/**
+ * Refuses an admin adding a passkey or two-factor from a session that signed in with only a
+ * password while the account already has one of them: they sign in with it first.
+ */
+async function assertMayEnrol(
+  db: Database,
+  person: {
+    id: string;
+    role?: string | null;
+    twoFactorEnabled?: boolean | null;
+  },
+  session: { signInMethod?: string | null },
+): Promise<void> {
+  // Only admins, and only sessions that signed in with a password alone
+  if (!ADMIN_ROLES.includes(person.role as never)) return;
+  if (isStrongSignIn(signInMethodOf(session.signInMethod))) return;
+
+  // An account with neither has nothing stronger to sign in with yet
+  const [passkeys] = await db.primary
+    .select({ id: schema.passkey.id })
+    .from(schema.passkey)
+    .where(eq(schema.passkey.userId, person.id))
+    .limit(1);
+  if (!passkeys && !person.twoFactorEnabled) return;
+  throw new APIError("FORBIDDEN", {
+    code: "STRONG_SIGN_IN_REQUIRED",
+    message:
+      "Sign in with your passkey or two-factor code first, then add another.",
+  });
 }
 
 /** The configured Better Auth instance. */

@@ -62,7 +62,8 @@ function useIdentity() {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const canUsePassword = me.signIn.password;
+  // A password confirms it's you only with a two-factor code: the dashboard needs one or a passkey
+  const canUsePassword = me.signIn.password && me.signIn.twoFactor;
 
   const run = async () => {
     setError(null);

@@ -1,5 +1,10 @@
 import { createMiddleware } from "hono/factory";
 import type { Auth } from "../auth/auth.ts";
+import {
+  type SignInMethod,
+  signedInAtOf,
+  signInMethodOf,
+} from "../auth/sign-in-method.ts";
 import type { AppEnv } from "./app.ts";
 import { HttpError } from "./errors.ts";
 
@@ -15,6 +20,8 @@ export interface SessionEnv extends AppEnv {
     sessionId: string;
     /** When this session signed in, for actions that need a recent sign-in. */
     signedInAt: Date;
+    /** How this session signed in, for actions that need more than a password. */
+    signInMethod: SignInMethod;
   };
 }
 
@@ -28,7 +35,8 @@ export function requireSession(auth: Auth) {
     if (!session) throw HttpError.unauthorized();
     c.set("user", session.user);
     c.set("sessionId", session.session.id);
-    c.set("signedInAt", new Date(session.session.createdAt));
+    c.set("signedInAt", signedInAtOf(session.session));
+    c.set("signInMethod", signInMethodOf(session.session.signInMethod));
     await next();
   });
 }

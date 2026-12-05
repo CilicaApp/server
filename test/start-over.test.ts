@@ -96,7 +96,7 @@ function api(
 async function ageSessions(userId: string) {
   await services.db.primary
     .update(session)
-    .set({ createdAt: new Date(Date.now() - FRESH_SIGN_IN_MS - 60_000) })
+    .set({ signedInAt: new Date(Date.now() - FRESH_SIGN_IN_MS - 60_000) })
     .where(eq(session.userId, userId));
 }
 

@@ -26,13 +26,19 @@ export const systemOperations = [
     id: "settings.update",
     method: "PUT",
     path: "/settings/:key",
-    summary: "Change a setting.",
+    summary:
+      "Change a setting. `email.*` settings also need `admins:manage`: whoever controls email controls password resets.",
     scope: "settings:write",
     params: z.object({
       key: z.enum(Object.keys(SETTINGS) as [SettingKey, ...SettingKey[]]),
     }),
     body: z.object({ value: z.unknown() }),
-    handler: async ({ services, input, actor }) => {
+    handler: async ({ services, input, actor, scopes }) => {
+      // Email carries password resets, so changing it is as much as making someone an owner
+      if (input.params.key.startsWith("email.") && !scopes.has("admins:manage"))
+        throw HttpError.forbidden(
+          "Only owners can change email settings, since password resets go out by email.",
+        );
       await services.settings
         .set(input.params.key, input.body.value, actor)
         .catch((error) => {
