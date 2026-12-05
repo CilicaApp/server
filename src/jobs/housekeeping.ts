@@ -1,5 +1,5 @@
 import type { Services } from "../services.ts";
-import { BLOB_CHECK_QUEUE } from "../sync/sync.ts";
+import { BLOB_CHECK_QUEUE, type BlobCheck } from "../sync/sync.ts";
 
 /**
  * Small, continuous clean-up jobs (plan §15, "Housekeeping as jobs"). Most run on a schedule in
@@ -25,11 +25,14 @@ export class Housekeeping {
       "housekeeping.blobs",
     );
 
-    // Uploads checked again once their links expire, where blob storage can't cap them itself
-    queue.register<{ blobId: string }>(BLOB_CHECK_QUEUE, async (job) => {
-      if (await sync.checkBlob(job.payload.blobId))
-        logger.warn("removed an upload that didn't match its declared size", {
+    // Uploads checked again once nobody can write to them: after their links expire where blob
+    // storage can't cap them itself, and after a sweep
+    queue.register<BlobCheck>(BLOB_CHECK_QUEUE, async (job) => {
+      const removed = await sync.checkBlob(job.payload);
+      if (removed)
+        logger.warn("removed an upload's bytes", {
           blobId: job.payload.blobId,
+          reason: removed,
         });
     });
 

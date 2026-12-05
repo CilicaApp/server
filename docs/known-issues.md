@@ -9,6 +9,10 @@ Problems found in the code that aren't fixed yet. When you fix one, remove it he
 - **`buf breaking` is configured but never run** (`buf.yaml`; `bun run proto` only lints and generates).
 - **First-run setup asks for 12 password characters**; Better Auth's minimum elsewhere is 10.
 
+## Sync
+
+- **With S3 blob storage, a confirmed file can still be replaced for a while.** Pre-signed upload links can't refuse a replacement, so for 15 minutes after a ticket was issued (longer for an upload started in that time) its holder can overwrite the file. Size changes are caught and the file removed; same-size replacements fail decryption. Accepted for now; the fix is uploading to a staging key and copying it server-side on confirmation. See "What S3 can't promise" in [sync-keys-and-sharing.md](sync-keys-and-sharing.md).
+
 ## Web editor
 
 - **The web editor's provenance isn't checked when it's installed.** The server checks each release archive against the SHA-256 GitHub publishes for it (`WebEditorReleases.latest`), which proves the bytes are the ones uploaded to the release, not which workflow built them; the build attestation needs Sigstore verification the server can't do without the `gh` CLI or a new dependency. The fix is a signature the server can check with Web Crypto: have the app's release workflow sign `cilica-web-<version>.tar.gz` with an Ed25519 (or the updater's minisign) key and publish the signature beside it, embed the public key here, and refuse archives that don't verify.

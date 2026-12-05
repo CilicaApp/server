@@ -56,6 +56,14 @@ export const BLOB_CHECK_QUEUE = "sync.checkBlob";
 /** How long after an upload link expires its check runs, to allow for clock skew. */
 const BLOB_CHECK_GRACE_MS = 60 * 1000;
 
+/**
+ * How long an unconfirmed upload holds its room before it is swept (hourly, so up to an hour
+ * more). Six hours carries the largest blob, 512 MiB, over a 200 kbit/s uplink; the app's
+ * recordings (16 kHz Opus, about 11 MB an hour) and images take minutes even on poor connections.
+ * The app uploads one file at a time and asks for each link just before sending it.
+ */
+export const PENDING_UPLOAD_MS = 6 * 60 * 60 * 1000;
+
 // ---------- Types ---------- //
 
 /**
@@ -117,6 +125,13 @@ export type SyncListener = (event: {
     updates: Array<{ seq: number; envelope: Uint8Array }>;
   }>;
 }) => void;
+
+/** What a `BLOB_CHECK_QUEUE` job checks: a blob, and the space its bytes sit under. */
+export interface BlobCheck {
+  blobId: string;
+  /** Missing from jobs queued before it was added. */
+  spaceId?: string;
+}
 
 /** A space as the sync layer needs it. */
 export interface SpaceAccess {
@@ -616,6 +631,11 @@ export class Sync {
             "That file is already uploaded.",
             "blob_exists",
           );
+        if (existing.size !== size)
+          throw HttpError.conflict(
+            "That file changed since its upload started. Upload it again as a new file.",
+            "blob_changed",
+          );
         return;
       }
       if (limit !== undefined) {
@@ -641,18 +661,19 @@ export class Sync {
         );
     });
 
-    // Where the store can't cap or freeze uploads, look at what arrived once the link expires
+    // Where the store can't cap or freeze uploads, look at what arrived once the link expires,
+    // and again once an upload started just before then has had as long as any upload gets
     const key = blobKey(spaceId, blobId);
     if (!this.blobs.guardsUploads)
-      await this.queue.enqueue(
-        BLOB_CHECK_QUEUE,
-        { blobId },
-        {
-          runAt: new Date(
-            Date.now() + TICKET_SECONDS * 1000 + BLOB_CHECK_GRACE_MS,
-          ),
-        },
-      );
+      for (const after of [
+        TICKET_SECONDS * 1000 + BLOB_CHECK_GRACE_MS,
+        PENDING_UPLOAD_MS,
+      ])
+        await this.queue.enqueue(
+          BLOB_CHECK_QUEUE,
+          { blobId, spaceId } satisfies BlobCheck,
+          { runAt: new Date(Date.now() + after) },
+        );
     return this.blobs.uploadTicket(key, size);
   }
 
@@ -698,30 +719,42 @@ export class Sync {
   }
 
   /**
-   * Holds an upload to its declared size once nobody can write to it any more, for stores whose
-   * links can't (`BLOB_CHECK_QUEUE`, queued with each upload link). A pending upload larger than
-   * declared loses its bytes. A stored blob whose size changed since it was confirmed was replaced
-   * through a link still open, so it is removed and its bytes uncounted. Returns whether anything
-   * was removed.
+   * Holds an upload to what its row allows once nobody can write to it any more
+   * (`BLOB_CHECK_QUEUE`). Queued with each upload link for stores that can't cap or freeze
+   * uploads, and for every store after a sweep. Bytes with no row left (an upload that landed
+   * after its row was swept, or a cancelled one) are deleted. A pending upload larger than declared
+   * loses its bytes. A stored blob whose size changed since it was confirmed was replaced through a
+   * link still open, so it is removed and its bytes uncounted. Returns what was removed, if anything.
    */
-  async checkBlob(blobId: string): Promise<boolean> {
+  async checkBlob({
+    blobId,
+    spaceId,
+  }: BlobCheck): Promise<"orphaned" | "oversized" | "replaced" | null> {
     const [row] = await this.db.primary
       .select()
       .from(syncBlob)
       .where(eq(syncBlob.id, blobId));
-    if (!row) return false;
+
+    // No row: whatever is at its key belongs to nothing (older jobs carry no space)
+    if (!row) {
+      if (!spaceId) return null;
+      const key = blobKey(spaceId, blobId);
+      if ((await this.blobs.size(key)) === null) return null;
+      await this.blobs.delete(key);
+      return "orphaned";
+    }
     const key = blobKey(row.spaceId, blobId);
     const stored = await this.blobs.size(key);
 
     // Pending: the upload may still be confirmed, unless it is larger than declared
     if (row.status === "pending") {
-      if (stored === null || stored <= row.size) return false;
+      if (stored === null || stored <= row.size) return null;
       await this.blobs.delete(key);
-      return true;
+      return "oversized";
     }
 
     // Stored: it must still be what was confirmed and counted
-    if (stored === row.size) return false;
+    if (stored === row.size) return null;
     await this.db.primary.transaction(async (tx) => {
       const removed = await tx
         .delete(syncBlob)
@@ -736,7 +769,7 @@ export class Sync {
         .where(eq(spaceSync.spaceId, row.spaceId));
     });
     await this.blobs.delete(key);
-    return true;
+    return "replaced";
   }
 
   /** Where to download a stored blob from. */
@@ -756,8 +789,13 @@ export class Sync {
     };
   }
 
-  /** Removes uploads that were started but never finished. Run by a scheduled job. */
-  async sweepPendingBlobs(olderThanMs = 24 * 60 * 60 * 1000): Promise<number> {
+  /**
+   * Removes uploads left unconfirmed for `PENDING_UPLOAD_MS`, so they stop holding room. Run by a
+   * scheduled job. An upload still in flight could land after its row is gone, so each one is
+   * checked again (`checkBlob`) once as long again has passed. A retry with the same id after the
+   * sweep simply starts afresh.
+   */
+  async sweepPendingBlobs(olderThanMs = PENDING_UPLOAD_MS): Promise<number> {
     const stale = await this.db.primary
       .delete(syncBlob)
       .where(
@@ -767,8 +805,14 @@ export class Sync {
         ),
       )
       .returning({ id: syncBlob.id, spaceId: syncBlob.spaceId });
-    for (const row of stale)
+    for (const row of stale) {
       await this.blobs.delete(blobKey(row.spaceId, row.id));
+      await this.queue.enqueue(
+        BLOB_CHECK_QUEUE,
+        { blobId: row.id, spaceId: row.spaceId } satisfies BlobCheck,
+        { runAt: new Date(Date.now() + PENDING_UPLOAD_MS) },
+      );
+    }
     return stale.length;
   }
 
