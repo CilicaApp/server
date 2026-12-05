@@ -8,11 +8,11 @@ Related documents:
 - `docs/sync-keys-and-sharing.md`: devices, encryption keys, passkey unlock, key relays, sharing.
 - `docs/gateways-and-tasks.md`: the AI gateway, cloud transcription, metering, remote tasks.
 - `docs/admin-and-management.md`: the dashboard, the management API, admin scopes, the audit log.
-- `docs/web-pages.md`: the browser pages (`/signin`, `/device`, ...) and the web editor at `/app`.
+- `docs/web-pages.md`: the browser pages (`/signin`, `/desktop-sign-in`, ...) and the web editor at `/app`.
 - `docs/making-changes.md` and `docs/testing.md`: general recipes and the test harness.
 - In the app repository (`../client`): `docs/proposals/server-plan.md` (§4 capabilities, §5 accounts, §10 plans, §13 administration, §15 limits), `docs/sync/server-api.md` (the client API) and `docs/sync/crypto.md` (encryption).
 
-The one rule that matters most here: **configure Better Auth, don't fork its behaviour.** Sign-in, sessions, passwords, two-factor, passkeys, device codes and organisation tables all belong to Better Auth (desktop sign-in by redirect is the one flow the server adds as its own plugin, because Better Auth has none; it still makes sessions through Better Auth). The server adds policy around it (options, hooks, database hooks, disabled paths) and never reimplements or patches what it does. Reading or recovering a person's encryption keys is impossible from anything in this area: those keys only exist on their devices. The one thing that can clear them is the person starting over themselves (`KeyReset`, in [sync-keys-and-sharing.md](sync-keys-and-sharing.md)), which deletes everything encrypted with them.
+The one rule that matters most here: **configure Better Auth, don't fork its behaviour.** Sign-in, sessions, passwords, two-factor, passkeys and organisation tables all belong to Better Auth (desktop sign-in by redirect is the one flow the server adds as its own plugin, because Better Auth has none; it still makes sessions through Better Auth). The server adds policy around it (options, hooks, database hooks, disabled paths) and never reimplements or patches what it does. Reading or recovering a person's encryption keys is impossible from anything in this area: those keys only exist on their devices. The one thing that can clear them is the person starting over themselves (`KeyReset`, in [sync-keys-and-sharing.md](sync-keys-and-sharing.md)), which deletes everything encrypted with them.
 
 ---
 
@@ -24,20 +24,20 @@ Gives people one account per server that the desktop app, the browser pages, the
 
 ### Code map
 
-| File                           | What it holds                                                                                                                                                      |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/auth/auth.ts`             | `createAuth(deps)`, which builds the Better Auth instance; `DESKTOP_CLIENT_ID` (`"cilica-desktop"`); `asProvisioning(fn)`; the `Auth` type; `assertSignupAllowed`. |
-| `src/auth/roles.ts`            | `ADMIN_ROLES` (`owner`, `admin`, `support`, `billing`) and `AdminRole`. Kept apart so browser code can import it.                                                  |
-| `src/auth/desktop-sign-in.ts`  | `desktopSignIn(options)`, the plugin for desktop sign-in by redirect (`/desktop/authorize`, `/desktop/token`); `loopbackRedirect(value)`.                          |
-| `src/auth/opaque.ts`           | `OpaquePasswords` (OPAQUE registration, login, proofs, Better Auth's password `hash`/`verify`) and `opaquePasswords(passwords)`, the plugin for `/opaque/*`.       |
-| `src/db/schema/passwords.ts`   | `password_ticket`: sealed OPAQUE login states and one-time proofs, minutes long.                                                                                   |
-| `src/auth/signup-policy.ts`    | `SignupPolicy`: `refusal(email)` and `allows(email)`, driven by the `signup.policy` setting.                                                                       |
-| `src/auth/rate-limit-store.ts` | `AuthRateLimitStore`: Better Auth's rate-limit storage backed by the server's `Limiter`, used only when clustered.                                                 |
-| `src/http/session.ts`          | `requireSession(auth)` Hono middleware, `SessionUser`, `SessionEnv` (`user`, `sessionId` variables).                                                               |
-| `src/http/client-ip.ts`        | `ClientAddress` (works out the client address) and `CLIENT_IP_HEADER` (`x-cilica-client-ip`).                                                                      |
-| `src/http/app.ts`              | Mounts Better Auth at `/api/auth/*` and copies `X-Retry-After` to `Retry-After` on 429s.                                                                           |
-| `src/db/schema/auth.ts`        | Better Auth's tables, **generated** (see "Regenerating the auth schema").                                                                                          |
-| `scripts/auth-cli.ts`          | Entry point for the Better Auth CLI that generates `src/db/schema/auth.ts`.                                                                                        |
+| File                           | What it holds                                                                                                                                                                                         |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/auth/auth.ts`             | `createAuth(deps)`, which builds the Better Auth instance; `DESKTOP_CLIENT_ID` (`"cilica-desktop"`, the client id of redirect sign-in); `asProvisioning(fn)`; the `Auth` type; `assertSignupAllowed`. |
+| `src/auth/roles.ts`            | `ADMIN_ROLES` (`owner`, `admin`, `support`, `billing`) and `AdminRole`. Kept apart so browser code can import it.                                                                                     |
+| `src/auth/desktop-sign-in.ts`  | `desktopSignIn(options)`, the plugin for desktop sign-in by redirect (`/desktop/authorize`, `/desktop/token`); `loopbackRedirect(value)`.                                                             |
+| `src/auth/opaque.ts`           | `OpaquePasswords` (OPAQUE registration, login, proofs, Better Auth's password `hash`/`verify`) and `opaquePasswords(passwords)`, the plugin for `/opaque/*`.                                          |
+| `src/db/schema/passwords.ts`   | `password_ticket`: sealed OPAQUE login states and one-time proofs, minutes long.                                                                                                                      |
+| `src/auth/signup-policy.ts`    | `SignupPolicy`: `refusal(email)` and `allows(email)`, driven by the `signup.policy` setting.                                                                                                          |
+| `src/auth/rate-limit-store.ts` | `AuthRateLimitStore`: Better Auth's rate-limit storage backed by the server's `Limiter`, used only when clustered.                                                                                    |
+| `src/http/session.ts`          | `requireSession(auth)` Hono middleware, `SessionUser`, `SessionEnv` (`user`, `sessionId` variables).                                                                                                  |
+| `src/http/client-ip.ts`        | `ClientAddress` (works out the client address) and `CLIENT_IP_HEADER` (`x-cilica-client-ip`).                                                                                                         |
+| `src/http/app.ts`              | Mounts Better Auth at `/api/auth/*` and copies `X-Retry-After` to `Retry-After` on 429s.                                                                                                              |
+| `src/db/schema/auth.ts`        | Better Auth's tables, **generated** (see "Regenerating the auth schema").                                                                                                                             |
+| `scripts/auth-cli.ts`          | Entry point for the Better Auth CLI that generates `src/db/schema/auth.ts`.                                                                                                                           |
 
 `createAuth` is called once in `Services.create` (`src/services.ts`) with `config`, `db`, `settings`, `outbox`, `templates`, `passkeys` (`PasskeyUnlock`), `passwords` (`OpaquePasswords`), `passwordUnlock` (`PasswordUnlock`) and, when `config.isClustered` (`VALKEY_URL` is set), `rateLimitStore: new AuthRateLimitStore(limiter)`.
 
@@ -61,7 +61,6 @@ Sign-in methods:
 | Passkey                            | `passkey({ rpID, rpName: "Cilica", origin })`.                                                                                                                                                                                                                                         | No. The capabilities document always reports `passkey: true`.                             |
 | Two-factor (TOTP and backup codes) | `twoFactor({ issuer: "Cilica" })`.                                                                                                                                                                                                                                                     | No. Admins can reset it for someone (`Accounts.resetTwoFactor`).                          |
 | Redirect sign-in (desktop app)     | `desktopSignIn` (`src/auth/desktop-sign-in.ts`, the server's own plugin): codes last 60 seconds, only client id `cilica-desktop`, only a loopback listener.                                                                                                                            | No.                                                                                       |
-| Device authorization (unused)      | `deviceAuthorization`: verification page `<public>/device`, codes last 10 minutes, poll interval 5 seconds, only client id `cilica-desktop` is accepted.                                                                                                                               | No.                                                                                       |
 
 Other plugins:
 
@@ -134,7 +133,7 @@ Sharing also asks `SignupPolicy.allows` before offering someone without an accou
 1. The app makes a PKCE verifier and its S256 challenge, plus a random `state`, and listens on `http://127.0.0.1:<port>/callback` (any free port).
 2. The app opens `<public>/desktop-sign-in?client_id=cilica-desktop&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…&device_name=…` (see `docs/web-pages.md`).
 3. In the browser, the person signs in (cookie session) and chooses Allow or Cancel. The page posts `POST /api/auth/desktop/authorize` with the link's fields and `answer: "allow" | "deny"`, and sends the browser to the `redirect` it gets back: the listener with `code` and `state`, or with `error=access_denied` and `state`.
-4. The app checks `state` and posts `POST /api/auth/desktop/token` with `client_id`, `code`, `code_verifier` and `redirect_uri`. It gets `{ access_token, token_type: "Bearer", expires_in }`, the same shape as `/device/token`.
+4. The app checks `state` and posts `POST /api/auth/desktop/token` with `client_id`, `code`, `code_verifier` and `redirect_uri`. It gets `{ access_token, token_type: "Bearer", expires_in }`
 5. The app holds the browser's request until it has the session, then sends the browser back to `<public>/desktop-sign-in?result=signed-in` (or `failed`, `cancelled`, `ended`), so the last screen is the server's own page.
 6. From then on the app sends `Authorization: Bearer <access_token>`.
 
@@ -142,17 +141,11 @@ What `desktopSignIn` checks:
 
 - **`/desktop/authorize`** needs a session. It accepts only client id `cilica-desktop`, method `S256`, a 43-character challenge and a URL-safe `state` of 16 to 128 characters. The redirect must be exactly `http://127.0.0.1:<port>/callback` or `http://[::1]:<port>/callback` (`loopbackRedirect`). `localhost`, other paths, a query, a fragment and credentials are all refused, so the server never redirects anywhere else. Refusals are `{ code: "DESKTOP_…", message }`, written for people.
 - **The code.** 32 random bytes, stored in Better Auth's `verification` table under `desktop-sign-in:<SHA-256 of the code>`, with the user id, challenge and redirect. It lasts 60 seconds.
-- **`/desktop/token`** consumes the code first (`consumeVerificationValue`, race-safe), so a wrong verifier burns it. It then checks the redirect matches and that S256(verifier) equals the challenge (constant time), and refuses a suspended account. It makes the session with `internalAdapter.createSession`, as device authorization does. The response is `Cache-Control: no-store`. Errors are OAuth's `{ error, error_description }` (`invalid_client`, `invalid_request`, `invalid_grant`, `access_denied`).
+- **`/desktop/token`** consumes the code first (`consumeVerificationValue`, race-safe), so a wrong verifier burns it. It then checks the redirect matches and that S256(verifier) equals the challenge (constant time), and refuses a suspended account. It makes the session with `internalAdapter.createSession`. The response is `Cache-Control: no-store`. Errors are OAuth's `{ error, error_description }` (`invalid_client`, `invalid_request`, `invalid_grant`, `access_denied`).
 
 Why no code comparison is needed: a link someone else made sends its code to the listener on the computer it's opened on, where no app is waiting for it, and the code can't be swapped without the verifier, which stays in the app that started the sign-in. Better Auth has no built-in flow for this. `one-time-token` hands over the browser's own session, and `oauth-provider` issues OAuth tokens rather than sessions, so the server adds this plugin and leaves session handling to Better Auth.
 
-**Device authorization (no longer used by the app).** Still configured, with its `/device` page, but the desktop app signs in only by redirect. It's due to be removed along with Better Auth's `device_code` table.
-
-1. The app `POST /api/auth/device/code` with `client_id: "cilica-desktop"`. Any other client id gets a 400.
-2. The app shows the user code and opens `verification_uri` (`<public>/device`), a browser page from `src/web/` (see `docs/web-pages.md`).
-3. In the browser, the person signs in (cookie session), the page claims the code with `GET /api/auth/device?user_code=…` and approves or denies with `POST /api/auth/device/approve` or `/device/deny`.
-4. Meanwhile the app polls `POST /api/auth/device/token` (grant type `urn:ietf:params:oauth:grant-type:device_code`) every 5 seconds, getting `authorization_pending` until approval, then `{ access_token, token_type: "Bearer" }`.
-5. From then on the app sends `Authorization: Bearer <access_token>`. The token is a Better Auth session token (30 days, refreshed daily).
+**Device authorization is gone.** The app used to sign in with Better Auth's device-code flow and a `/device` approval page. Both were removed, with Better Auth's `device_code` table (`drizzle/0014_drop_device_code.sql`), because a code someone else started could be approved by phishing: the redirect flow above can't be. `/api/auth/device/*` answers 404, and `/device` is no longer one of the pages.
 
 **Browser: cookies.** The account pages, the web editor and the dashboard sign in through `/api/auth/sign-in/*` and hold a `cilica`-prefixed session cookie. A browser using the web editor is also registered as a device with platform `web`; that, and refusing it when the web editor is off, is covered in `docs/sync-keys-and-sharing.md` and `docs/web-pages.md`.
 
@@ -172,26 +165,23 @@ Better Auth's rate limits and the `session.ip_address` column must use the same 
 
 Enabled everywhere except `NODE_ENV=test`. Counted in memory on a single node; with `VALKEY_URL`, counted in the shared `Limiter` through `AuthRateLimitStore` (keys prefixed `auth:`), so a limit counts once across all nodes. Paths are relative to `/api/auth`.
 
-| Path                                          | Limit per 60 s window                                                                   |
-| --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| everything else (default)                     | 100                                                                                     |
-| `/sign-in/*`                                  | 10                                                                                      |
-| `/sign-up/*`                                  | 5                                                                                       |
-| `/forget-password`, `/request-password-reset` | 3                                                                                       |
-| `/opaque/register`                            | 10                                                                                      |
-| `/opaque/login`, `/opaque/login/finish`       | 20 each (plus the per-account `auth.passwordAttempts`, counted in the `Limiter`)        |
-| `/two-factor/*`                               | 10                                                                                      |
-| `/device/code`                                | 10                                                                                      |
-| `/device/token`                               | 120 (the app polls while the person approves)                                           |
-| `/device`, `/device/*`                        | 30 (overrides the plugin's 5 per 10 minutes, which stalls an office behind one address) |
-| `/desktop/authorize`                          | 30                                                                                      |
-| `/desktop/token`                              | 10                                                                                      |
+| Path                                          | Limit per 60 s window                                                            |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| everything else (default)                     | 100                                                                              |
+| `/sign-in/*`                                  | 10                                                                               |
+| `/sign-up/*`                                  | 5                                                                                |
+| `/forget-password`, `/request-password-reset` | 3                                                                                |
+| `/opaque/register`                            | 10                                                                               |
+| `/opaque/login`, `/opaque/login/finish`       | 20 each (plus the per-account `auth.passwordAttempts`, counted in the `Limiter`) |
+| `/two-factor/*`                               | 10                                                                               |
+| `/desktop/authorize`                          | 30                                                                               |
+| `/desktop/token`                              | 10                                                                               |
 
 A refused request is a 429; `src/http/app.ts` copies Better Auth's `X-Retry-After` into the standard `Retry-After`.
 
 ### Data
 
-Better Auth's tables in `src/db/schema/auth.ts`: `user` (with `role`, `banned`, `ban_reason`, `ban_expires`, `two_factor_enabled`), `session` (token, `ip_address`, `user_agent`, `expires_at`), `account` (one row per sign-in method; `provider_id = 'credential'` holds the OPAQUE record), `verification`, `device_code`, `passkey`, `two_factor` (secret and backup codes), `organization`, `member`, `invitation`. Every user-owned row cascades on `user` delete.
+Better Auth's tables in `src/db/schema/auth.ts`: `user` (with `role`, `banned`, `ban_reason`, `ban_expires`, `two_factor_enabled`), `session` (token, `ip_address`, `user_agent`, `expires_at`), `account` (one row per sign-in method; `provider_id = 'credential'` holds the OPAQUE record), `verification`, `passkey`, `two_factor` (secret and backup codes), `organization`, `member`, `invitation`. Every user-owned row cascades on `user` delete.
 
 ### Regenerating the auth schema
 
@@ -548,7 +538,7 @@ Templates are plain text first, with an HTML version of the same words and the l
 
 | Test file                                                              | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `test/auth.test.ts`                                                    | Sign-up policy (invite refuses, domains allow and refuse, provisioning bypasses); the full device authorization flow ending in a working bearer token; unknown client ids refused.                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `test/auth.test.ts`                                                    | Sign-up policy (invite refuses, domains allow and refuse, provisioning bypasses); the device-code endpoints are gone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `test/desktop-sign-in.test.ts`                                         | Redirect sign-in: allow ends in the app's own working bearer session (not the browser's); cancel returns `access_denied` without a code; a code works once and only with its verifier (a wrong one burns it); the redirect must match; expired codes and suspended accounts are refused; answering needs a session; wrong client, `plain`, a malformed challenge or state, and non-loopback redirects are refused; `loopbackRedirect` accepts only `127.0.0.1` and `[::1]` listeners; the page is served and is a return page; codes, verifiers, challenges, states and tokens never reach a log line. |
 | `test/client-ip.test.ts`                                               | `ClientAddress` with no proxies, one and two proxies, malformed headers, `CILICA_CLIENT_IP_HEADER`; config parsing for trusted proxies; Better Auth recording the resolved address, not client headers; `AuthRateLimitStore` counting across nodes (Valkey with `TEST_VALKEY_URL`).                                                                                                                                                                                                                                                                                                                    |
 | `test/entitlements.test.ts`                                            | Default plan, add-on stacking, grace then lapse, organisation plans covering members, `/api/v1/me`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

@@ -63,7 +63,7 @@ describe("account pages", () => {
     const pages = new WebPages({ development: false });
     const routes = pages.routes();
     try {
-      const page = await routes.request("/device");
+      const page = await routes.request("/desktop-sign-in");
       expect(page.headers.get("cache-control")).toBe("no-store");
       const html = await page.text();
       const script = html.match(/<script[^>]*src="(\/[^"]+)"/)?.[1];
@@ -105,17 +105,19 @@ describe("account pages", () => {
     expect(response.headers.get("location")).toBe("/signin");
   });
 
-  test("the old welcome page is gone", async () => {
-    expect(PAGE_PATHS).not.toContain("/welcome" as never);
-    expect(safeNextPath("/welcome")).toBeNull();
+  test("the old welcome and device-code pages are gone", async () => {
+    for (const path of ["/welcome", "/device"]) {
+      expect(PAGE_PATHS).not.toContain(path as never);
+      expect(safeNextPath(path)).toBeNull();
+    }
   });
 });
 
 describe("return paths after signing in", () => {
   test("accepts the pages people come back to", () => {
-    expect(safeNextPath("/device")).toBe("/device");
-    expect(safeNextPath("/device?user_code=ABCD-EFGH")).toBe(
-      "/device?user_code=ABCD-EFGH",
+    expect(safeNextPath("/desktop-sign-in")).toBe("/desktop-sign-in");
+    expect(safeNextPath("/desktop-sign-in?state=abc")).toBe(
+      "/desktop-sign-in?state=abc",
     );
     expect(safeNextPath("/app")).toBe("/app");
   });
@@ -134,8 +136,8 @@ describe("return paths after signing in", () => {
       "/\t/evil.example",
       "javascript:alert(1)",
       "data:text/html,hi",
-      " /device",
-      "device",
+      " /app",
+      "app",
       "",
       null,
       undefined,
@@ -147,8 +149,8 @@ describe("return paths after signing in", () => {
     expect(safeNextPath("/api/auth/sign-out")).toBeNull();
     expect(safeNextPath("/signin")).toBeNull();
     expect(safeNextPath("/signed-in")).toBeNull();
-    expect(safeNextPath("/device/../api/auth/sign-out")).toBeNull();
-    expect(safeNextPath(`/device?${"a".repeat(600)}`)).toBeNull();
+    expect(safeNextPath("/app/../api/auth/sign-out")).toBeNull();
+    expect(safeNextPath(`/app?${"a".repeat(600)}`)).toBeNull();
   });
 
   test("a sign-in hands its unlock secret over wherever it can end in the web build", () => {
@@ -156,14 +158,13 @@ describe("return paths after signing in", () => {
     expect(mayOpenWebBuild(null)).toBe(true);
     expect(mayOpenWebBuild("/app")).toBe(true);
     expect(mayOpenWebBuild("/unlock?relay=abc")).toBe(true);
-    expect(mayOpenWebBuild("/device?user_code=ABCD")).toBe(false);
     expect(mayOpenWebBuild("/desktop-sign-in")).toBe(false);
     expect(mayOpenWebBuild("/start-over")).toBe(false);
   });
 
   test("withNext only carries safe values", () => {
-    expect(withNext("/signin", "/device?user_code=ABCD")).toBe(
-      "/signin?next=%2Fdevice%3Fuser_code%3DABCD",
+    expect(withNext("/signin", "/unlock?from=app")).toBe(
+      "/signin?next=%2Funlock%3Ffrom%3Dapp",
     );
     expect(withNext("/signin", "https://evil.example")).toBe("/signin");
   });

@@ -99,6 +99,13 @@
       "when": 1796432186975,
       "tag": "0013_share_member_statements",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796434397558,
+      "tag": "0014_drop_device_code",
+      "breakpoints": true
     }
   ]
 }

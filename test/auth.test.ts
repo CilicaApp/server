@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { DESKTOP_CLIENT_ID } from "../src/auth/auth.ts";
 import { SYSTEM } from "../src/audit/audit-log.ts";
 import { body, createTestServer, uniqueEmail } from "./harness.ts";
-import { registerPassword, signInWithPassword } from "./support/passwords.ts";
+import { registerPassword } from "./support/passwords.ts";
 
 const { services, request } = await createTestServer();
 afterAll(() => services.close());
@@ -69,74 +69,16 @@ describe("sign-up policy", () => {
   });
 });
 
-describe("desktop sign-in through device authorization", () => {
-  test("the app gets a bearer token after the person approves in the browser", async () => {
-    const email = uniqueEmail();
-    await provisionAccount(email, "correct horse battery");
-
-    // The app asks for a device code
-    const codeResponse = await request("/api/auth/device/code", {
-      method: "POST",
-      json: { client_id: DESKTOP_CLIENT_ID },
-    });
-    expect(codeResponse.status).toBe(200);
-    const code = await body(codeResponse);
-    expect(code.verification_uri).toBe("http://localhost:8080/device");
-
-    // Polling before approval says to keep waiting
-    const pending = await request("/api/auth/device/token", {
-      method: "POST",
-      json: {
-        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        device_code: code.device_code,
-        client_id: DESKTOP_CLIENT_ID,
-      },
-    });
-    expect((await body(pending)).error).toBe("authorization_pending");
-
-    // The person signs in in the browser and approves the code
-    const signIn = await signInWithPassword(request, email);
-    expect(signIn.status).toBe(200);
-    const cookie = signIn.headers
-      .getSetCookie()
-      .map((value) => value.split(";")[0])
-      .join("; ");
-    const claim = await request(
-      `/api/auth/device?user_code=${code.user_code}`,
-      { headers: { cookie } },
-    );
-    expect(claim.status).toBe(200);
-    const approve = await request("/api/auth/device/approve", {
-      method: "POST",
-      headers: { cookie },
-      json: { userCode: code.user_code },
-    });
-    expect(approve.status).toBe(200);
-
-    // The app's next poll gets a token that works as a bearer token
-    await Bun.sleep(5_100);
-    const tokenResponse = await request("/api/auth/device/token", {
-      method: "POST",
-      json: {
-        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        device_code: code.device_code,
-        client_id: DESKTOP_CLIENT_ID,
-      },
-    });
-    const token = await body(tokenResponse);
-    expect(token.token_type).toBe("Bearer");
-
-    const session = await request("/api/auth/get-session", {
-      headers: { authorization: `Bearer ${token.access_token}` },
-    });
-    expect((await body(session)).user.email).toBe(email);
-  }, 15_000);
-
-  test("unknown clients can't start device sign-in", async () => {
-    const response = await request("/api/auth/device/code", {
-      method: "POST",
-      json: { client_id: "someone-else" },
-    });
-    expect(response.status).toBe(400);
+describe("device-code sign-in", () => {
+  test("is gone: the app signs in only by redirect", async () => {
+    for (const path of ["/device/code", "/device/token", "/device/approve"]) {
+      const response = await request(`/api/auth${path}`, {
+        method: "POST",
+        json: { client_id: DESKTOP_CLIENT_ID },
+      });
+      expect(response.status).toBe(404);
+    }
+    const claim = await request("/api/auth/device?user_code=ABCDEFGH");
+    expect(claim.status).toBe(404);
   });
 });

@@ -20,7 +20,7 @@ import * as z from "zod";
  * Better Auth has no built-in flow that turns a browser approval into a separate session for a
  * first-party app (`one-time-token` hands over the browser's own session, and `oauth-provider`
  * issues OAuth tokens rather than sessions). So this plugin adds two endpoints and mints the
- * session the same way `deviceAuthorization` does.
+ * session through Better Auth's own `createSession`.
  */
 export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
   const codeLifetimeMs = options.codeLifetimeSeconds * 1000;
@@ -69,7 +69,7 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
           if (body.code_challenge_method !== "S256") {
             throw refusal(
               "DESKTOP_UNSUPPORTED_CHALLENGE",
-              "This version of the Cilica app can't sign in this way. Update the app, or use a code instead.",
+              "This version of the Cilica app can't sign in this way. Update the app and try again.",
             );
           }
           if (
@@ -108,9 +108,9 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
       // ---------- Token ---------- //
 
       /**
-       * The app swaps the code its listener received, with the PKCE verifier, for a session. The
-       * response has the same shape as `/device/token`, so the app handles both alike. Errors use
-       * OAuth's `{ error, error_description }`, the description written for people.
+       * The app swaps the code its listener received, with the PKCE verifier, for a session, as
+       * OAuth's `{ access_token, token_type, expires_in }`. Errors use OAuth's
+       * `{ error, error_description }`, the description written for people.
        */
       desktopSignInToken: createAuthEndpoint(
         "/desktop/token",
@@ -182,7 +182,7 @@ export function desktopSignIn(options: DesktopSignInOptions): BetterAuthPlugin {
             );
           }
 
-          // The app's own session, made as device authorization makes one
+          // The app's own session
           const session = await ctx.context.internalAdapter.createSession(
             user.id,
           );
@@ -328,7 +328,7 @@ function refusal(code: string, message: string): APIError {
   return new APIError("BAD_REQUEST", { code, message });
 }
 
-/** An OAuth-style error for the app, like device authorization's. */
+/** An OAuth-style error for the app (RFC 6749 §5.2). */
 function oauthError(error: string, description: string): APIError {
   const status = error === "access_denied" ? "FORBIDDEN" : "BAD_REQUEST";
   return new APIError(status, { error, error_description: description });

@@ -34,14 +34,6 @@ export interface SessionUser {
 /** What a password sign-in leads to. */
 export type SignInResult = "signed-in" | "two-factor";
 
-/** A device sign-in request, after it has been looked up (and claimed) by the signed-in person. */
-export interface DeviceRequest {
-  userCode: string;
-  status: "pending" | "approved" | "denied";
-  /** False when another account already claimed this code. */
-  ownedBySignedInPerson: boolean;
-}
-
 /** A failed request, with a message that says what went wrong and what to do next. */
 export class ApiError extends Error {
   constructor(
@@ -96,12 +88,6 @@ const MESSAGES: Record<string, string> = {
   PASSKEY_NOT_FOUND:
     "That passkey isn't registered on this server. Try another way to sign in.",
   CHALLENGE_NOT_FOUND: "Passkey sign-in timed out. Try again.",
-  // Device authorization
-  invalid_request:
-    "That code doesn't match a sign-in request. Check the code in the Cilica app and type it again.",
-  expired_token:
-    "That code has expired. Start signing in again from the Cilica app to get a new one.",
-  access_denied: "This sign-in request was denied.",
 };
 
 /** Used when nothing more specific is known. */
@@ -151,7 +137,7 @@ export async function request<T>(
     );
   }
 
-  // Better Auth sends { code, message }; device authorization sends { error, error_description };
+  // Better Auth sends { code, message }; OAuth-style endpoints send { error, error_description };
   // the server's own routes send { error: { code, message } }
   const code: string =
     data?.code ??
@@ -486,29 +472,6 @@ export async function resetPassword(
 /** Signs out of this browser. */
 export async function signOut(): Promise<void> {
   await auth("/sign-out", { method: "POST", body: {} });
-}
-
-/** Looks up a device sign-in request and claims it for the signed-in person. */
-export async function claimDeviceCode(
-  userCode: string,
-): Promise<DeviceRequest> {
-  const data = await auth<{
-    status: DeviceRequest["status"];
-    client_id?: string;
-  }>(`/device?${new URLSearchParams({ user_code: userCode })}`);
-  return {
-    userCode,
-    status: data.status,
-    ownedBySignedInPerson: data.client_id !== undefined,
-  };
-}
-
-/** Approves or denies a claimed device sign-in request. */
-export async function answerDeviceCode(
-  userCode: string,
-  answer: "approve" | "deny",
-): Promise<void> {
-  await auth(`/device/${answer}`, { method: "POST", body: { userCode } });
 }
 
 /** The parameters the desktop app puts in a `/desktop-sign-in` link. */

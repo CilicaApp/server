@@ -7,7 +7,6 @@
 export const PAGE_PATHS = [
   "/signin",
   "/signup",
-  "/device",
   "/desktop-sign-in",
   "/forgot-password",
   "/reset-password",
@@ -21,7 +20,6 @@ export type PagePath = (typeof PAGE_PATHS)[number];
  * sense as a destination, so a crafted link can't bounce people anywhere else on the origin.
  */
 const RETURN_PATHS: ReadonlySet<string> = new Set([
-  "/device",
   "/desktop-sign-in",
   "/app",
   "/unlock",

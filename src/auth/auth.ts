@@ -6,13 +6,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { eq } from "drizzle-orm";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { defaultAc, userAc } from "better-auth/plugins/admin/access";
-import {
-  admin,
-  bearer,
-  deviceAuthorization,
-  organization,
-  twoFactor,
-} from "better-auth/plugins";
+import { admin, bearer, organization, twoFactor } from "better-auth/plugins";
 import type { BetterAuthRateLimitStorage } from "@better-auth/core";
 import type { Config } from "../config.ts";
 import { deriveKey } from "../crypto/secret-box.ts";
@@ -29,7 +23,7 @@ import { type OpaquePasswords, opaquePasswords } from "./opaque.ts";
 import { ADMIN_ROLES } from "./roles.ts";
 import { SignupPolicy } from "./signup-policy.ts";
 
-/** The OAuth client id the desktop app uses for device authorization and redirect sign-in. */
+/** The OAuth client id the desktop app signs in with by redirect. */
 export const DESKTOP_CLIENT_ID = "cilica-desktop";
 
 export { ADMIN_ROLES, type AdminRole } from "./roles.ts";
@@ -96,7 +90,7 @@ export interface AuthDependencies {
  * - Email verification is required before a password sign-in works, and confirming an email
  *   doesn't sign anyone in, so every sign-in proves the password.
  * - The desktop app signs in by redirect to a loopback address (`desktopSignIn`) and gets a
- *   bearer token. Device authorization is still configured, but the app no longer uses it.
+ *   bearer token.
  * - Admin roles come from the admin plugin; its HTTP endpoints are disabled because the dashboard
  *   and management API go through the server's own service layer, and impersonation is never offered.
  * - Telemetry is off. The server never phones home.
@@ -192,12 +186,6 @@ export async function createAuth(deps: AuthDependencies) {
         "/opaque/login": { window: 60, max: 20 },
         "/opaque/login/finish": { window: 60, max: 20 },
         "/two-factor/*": { window: 60, max: 10 },
-        // The app polls for its token every few seconds while the person approves in the browser
-        "/device/token": { window: 60, max: 120 },
-        "/device/code": { window: 60, max: 10 },
-        // Claiming a code; overrides the plugin's 5 per 10 minutes, which stalls an office behind one address
-        "/device": { window: 60, max: 30 },
-        "/device/*": { window: 60, max: 30 },
         // Redirect sign-in: one answer and one swap per sign-in
         "/desktop/authorize": { window: 60, max: 30 },
         "/desktop/token": { window: 60, max: 10 },
@@ -234,12 +222,6 @@ export async function createAuth(deps: AuthDependencies) {
 
     plugins: [
       bearer(),
-      deviceAuthorization({
-        verificationUri: `${publicUrl.origin}/device`,
-        expiresIn: "10m",
-        interval: "5s",
-        validateClient: (clientId) => clientId === DESKTOP_CLIENT_ID,
-      }),
       // How the desktop app signs in
       desktopSignIn({ clientId: DESKTOP_CLIENT_ID, codeLifetimeSeconds: 60 }),
       // Passwords the server never sees
